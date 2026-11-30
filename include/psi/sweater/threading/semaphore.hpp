@@ -59,6 +59,13 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
+#ifdef PSI_SWEATER_SEMA_STATS
+// What every semaphore of the process counted so far (A/B instrumentation):
+// signals, signals that had to wake a sleeping thread, and sleeps.
+struct semaphore_stats { std::uint64_t signals, wakes, parks; };
+semaphore_stats semaphore_stats_so_far() noexcept;
+#endif // PSI_SWEATER_SEMA_STATS
+
 class semaphore
 {
 public:

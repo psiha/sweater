@@ -221,6 +221,10 @@ if ( GIT_FOUND )
         string( APPEND sweater_bench_revision "-dirty" )
     endif()
 endif()
+file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/threading/semaphore.hpp" sweater_bench_semaphore_hpp )
+if ( sweater_bench_semaphore_hpp MATCHES "semaphore_stats_so_far" )
+    target_compile_definitions( sweater_spread_bench PRIVATE SWEATER_BENCH_SEMAPHORE_STATS )
+endif()
 target_compile_definitions( sweater_spread_bench PRIVATE
     SWEATER_BENCH_SPREAD_MECHANISM=${sweater_bench_mechanism}
     SWEATER_BENCH_REVISION="${sweater_bench_revision}"
