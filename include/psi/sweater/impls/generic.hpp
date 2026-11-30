@@ -41,7 +41,6 @@
 #include <cstdint>
 #include <exception>
 #include <future>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <new>
@@ -593,8 +592,7 @@ private:
 
         void notify() noexcept;
 
-        bool enqueue(                     work_t &&                                         , my_queue & ) noexcept;
-        bool enqueue( std::move_iterator< work_t * >, hardware_concurrency_t number_of_items, my_queue &, bool notify_worker = true ) noexcept;
+        bool enqueue( work_t &&, my_queue & ) noexcept;
 
         // event_ gets its own cache line: the worker side spins/waits on (and
         // CASes) its words while the producer side takes token_mutex_ and

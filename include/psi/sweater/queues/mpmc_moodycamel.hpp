@@ -74,9 +74,6 @@ public:
     template <typename Functor, typename ... Token>
     bool enqueue( Functor && functor, Token const & ... token ) { return queue_.enqueue( token..., std::forward<Functor>( functor ) ); }
 
-    template <typename ... Arguments>
-    bool enqueue_bulk( Arguments && ... arguments ) { return queue_.enqueue_bulk( std::forward<Arguments>( arguments )... ); }
-
     template <typename ... Token>
     bool dequeue( Work & work, Token & ... token ) noexcept( std::is_nothrow_move_assignable<Work>::value ) { return queue_.try_dequeue( token..., work ); }
 

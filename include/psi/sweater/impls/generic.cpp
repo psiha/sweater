@@ -55,7 +55,6 @@ namespace events
     WEAK void worker_work_end          ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
     WEAK void worker_sleep_begin       ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
     WEAK void worker_sleep_end         ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
-    WEAK void worker_bulk_enqueue_begin( hardware_concurrency_t /*number_of_workers*/                                                      ) noexcept {}
 
     WEAK void spread_begin             ( std::uint32_t /*iterations*/                                                                      ) noexcept {}
     WEAK void spread_preexisting_work  (                                          hardware_concurrency_t /*items_in_shop*/                 ) noexcept {}
@@ -1467,21 +1466,6 @@ bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restr
         success = queue.enqueue( std::move( work ), *token_ );
     }
     notify();
-    return success;
-}
-
-bool shop::worker_thread::enqueue( std::move_iterator< work_t * > const p_work, hardware_concurrency_t const number_of_items, my_queue & __restrict queue, bool const notify_worker /*= true*/ ) noexcept
-{
-    BOOST_ASSERT( number_of_items );
-    bool success;
-    {
-        std::scoped_lock<thrd_lite::spin_lock> const token_lock{ token_mutex_ };
-        success = queue.enqueue_bulk( *token_, p_work, number_of_items );
-    }
-    if ( notify_worker )
-    {
-        notify();
-    }
     return success;
 }
 
