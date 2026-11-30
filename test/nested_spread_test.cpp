@@ -38,14 +38,32 @@ namespace test_events
 {
     std::atomic<std::uint64_t> spreads_without_slot{ 0 };
     std::atomic<std::uint64_t> worker_wakes        { 0 };
+
+    // How often this thread asked for workers for a spread it takes part in.
+    constinit thread_local std::uint64_t invites_sent{ 0 };
+    // While set, a thread that asks for workers for a spread first waits for
+    // it to be cleared (for hold_for at most), unless it is let through.
+    std::atomic<bool>           hold_inviters{ false };
+    constinit thread_local bool let_through  { false };
+    constexpr auto              hold_for     { std::chrono::milliseconds{ 300 } };
 } // namespace test_events
 namespace events
 {
     void spread_without_slot( std::uint32_t          iterations   ) noexcept;
     void worker_sleep_end   ( hardware_concurrency_t worker_index ) noexcept;
+    void spread_invite      ( hardware_concurrency_t workers      ) noexcept;
 
     void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
     void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
+    void spread_invite      ( hardware_concurrency_t /*workers*/      ) noexcept
+    {
+        ++test_events::invites_sent;
+        if ( test_events::let_through )
+            return;
+        auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for };
+        while ( test_events::hold_inviters.load( std::memory_order_acquire ) && ( std::chrono::steady_clock::now() < deadline ) )
+            std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
+    }
 } // namespace events
 #else
 #   define SWEATER_TEST_OVERRIDES_EVENTS 0
@@ -1113,6 +1131,45 @@ TEST( NestedSpread, SpreadsOnABusyPoolDoNotLeaveTheWorkersASignalEach )
     EXPECT_LE( waits, std::uint64_t{ 64 } * workers ) << "the workers came back from waiting " << waits << " times after " << spreads << " spreads made while they were busy";
 }
 #endif // SWEATER_TEST_OVERRIDES_EVENTS
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
+// A worker invited to a spread wakes the next ones before it joins, so the
+// caller never waits for a helper that is still waking others. Here the one
+// free worker is held up while it passes the wake on: had it joined first, the
+// caller would wait as long at the end of its spread.
+TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        steady::duration took{};
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, 1,
+                []() noexcept {},
+                [&]
+                {
+                    test_events::let_through = true;
+                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free worker goes to sleep
+                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    auto const start{ steady::now() };
+                    work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept { std::this_thread::sleep_for( std::chrono::milliseconds{ 2 } ); } );
+                    took = steady::now() - start;
+                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::let_through = false;
+                }
+            )
+        ) << "round " << round;
+        EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
 #if PSI_SWEATER_USE_CALLER_THREAD
 // A thread outside the pool that spreads while every worker is taken does the

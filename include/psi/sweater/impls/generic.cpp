@@ -221,9 +221,9 @@ struct shop::stack_spread
 //    without queueing anything, so a thread that spreads over and over leaves
 //    one entry behind, not one per spread,
 //  - an invite is handed to a worker that was just claimed from the idle set,
-//    on that worker's own queue (wake_idle()), so it wakes, takes it first
-//    and joins, and then invites up to two more while seats are left: W
-//    helpers after about log2( W ) wake-ups, with no shared entry on the way
+//    on that worker's own queue (wake_idle()), so it wakes, takes it first,
+//    invites up to two more while seats are left and then joins: W helpers
+//    after about log2( W ) wake-ups, with no shared entry on the way
 //    (the way OpenCV's pool hands each woken worker its job, and the way the
 //    spread used to hand out its slices). A worker returns to the idle set
 //    only after it emptied its own queue, so there is at most one invite per
@@ -246,6 +246,8 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     static_assert( sizeof( hardware_concurrency_t ) <= 2, "joined and seats are 16 bits each" );
 
     static hardware_concurrency_t seats_of( gate_t const gate ) noexcept { return static_cast<hardware_concurrency_t>( ( gate & seats_mask ) >> seats_shift ); }
+
+    hardware_concurrency_t seats() const noexcept { return seats_of( gate.load( std::memory_order_relaxed ) ); }
 
     // The owner side ---------------------------------------------------------
 
@@ -387,19 +389,30 @@ void shop::stack_spread::run_pieces( spread_slot & slot ) const noexcept
 
 void shop::spread_slot::entry::operator()() noexcept
 {
-    auto & slot{ *p_slot };
+    auto & slot  { *p_slot        };
+    auto & parent{ *slot.p_parent };
+    // Pass the wake on before starting: the caller invited one of the idle
+    // workers, and each helper that finds seats left invites two more. An
+    // invited worker does it before it joins, from the gate alone: a helper
+    // that has joined holds the caller at the end of the spread, which must
+    // not wait for it to lock other workers' queues and wake them (a system
+    // call each), however short the spread.
+    if ( !is_ticket )
+    {
+        if ( auto const seats{ slot.seats() }; seats > 1 )
+            parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, static_cast<hardware_concurrency_t>( seats - 1 ) ), false );
+    }
     auto const [ joined, seats_left ]{ slot.enter( is_ticket ) };
     if ( !joined )
         return; // the spread has returned, is full, or has nothing left: only the slot was touched
     auto & spread{ *slot.p_spread };
-    auto & parent{ *slot.p_parent };
     spread.helpers.fetch_add( 1, std::memory_order_relaxed );
-    // Pass the ticket and the wake on before starting: the caller invited
-    // one of the idle workers, and each helper that finds seats and pieces
-    // left invites two more.
-    if ( seats_left && !spread.all_claimed() )
+    // A helper that came by the ticket puts it back while it is joined (only
+    // then can it tell that the spread has pieces left), and the fence of the
+    // wake that follows is the producer half of the idle pairing for it.
+    if ( is_ticket && seats_left && !spread.all_claimed() )
     {
-        auto const ticket_queued{ is_ticket && slot.put_ticket_back() };
+        auto const ticket_queued{ slot.put_ticket_back() };
         if ( ticket_queued )
             parent.queue_ticket( slot );
         parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, seats_left ), ticket_queued );
