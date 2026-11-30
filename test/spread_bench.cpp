@@ -52,7 +52,9 @@
 ///   freed         B3: every thread of the pool held for 5 ms while a 100 ms
 ///                 spread starts: workers that become free must join it.
 ///   fire_busy     F4: fired items while 1 and 4 other threads spread W1.
-///   concurrent    C1-C3: 4, 12 and 80 outside threads spreading W1 at once.
+///   concurrent    C1-C3: 4, 12 and 80 outside threads spreading W1 at once:
+///                 the time of each spread, the spreads completed per ms by
+///                 all callers together, and the threads that ran each one.
 ///   wakes         F5: per fired item (serial and burst) and per small spread,
 ///                 the items the workers ran and how often a worker came back
 ///                 from waiting for work (mostly without having slept), where
@@ -123,6 +125,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined( _WIN32 )
@@ -1143,8 +1146,29 @@ namespace
     }
 
     //--------------------------------------------------------------------------
-    // concurrent (C1-C3): many outside threads spreading W1 at once
+    // concurrent (C1-C3): many outside threads spreading W1 at once. Besides
+    // the time of each spread, the row reports how many spreads all callers
+    // completed per millisecond (from the start signal to the last return),
+    // and per spread how many threads ran its iterations: the time of a
+    // single spread alone does not say whether the pool did more work or
+    // only shared it differently among the callers.
     //--------------------------------------------------------------------------
+    struct spread_participants
+    {
+        std::uint64_t         const id   { next_id.fetch_add( 1, std::memory_order_relaxed ) };
+        std::atomic<unsigned>       count{ 0 };
+
+        // Counts each thread once per spread (a thread that runs pieces of
+        // two spreads in turn and returns to this one counts twice: rare).
+        void note() noexcept
+        {
+            thread_local std::uint64_t seen{ 0 };
+            if ( std::exchange( seen, id ) != id )
+                count.fetch_add( 1, std::memory_order_relaxed );
+        }
+        static inline constinit std::atomic<std::uint64_t> next_id{ 1 };
+    }; // struct spread_participants
+
     void bench_concurrent( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
@@ -1152,36 +1176,48 @@ namespace
         auto const spreads     { opt.reps( 200 ) };
         for ( unsigned const callers : { 4U, 12U, 64U + 16U } )
         {
-            std::vector<std::vector<double>> per_thread( callers );
+            std::vector<std::vector<double>> per_thread    ( callers );
+            std::vector<std::vector<double>> per_thread_par( callers );
             std::atomic<unsigned> ready{ 0 };
             std::atomic<bool    > go   { false };
             auto const no_slot0{ events_seen.spreads_without_slot.load( std::memory_order_relaxed ) };
             auto const a0{ allocations() };
+            clk::time_point t_go;
             {
                 std::vector<std::thread> threads;
                 for ( unsigned c{ 0 }; c < callers; ++c )
                     threads.emplace_back( [&, c]
                     {
-                        auto & t{ per_thread[ c ] };
+                        auto & t{ per_thread    [ c ] };
+                        auto & n{ per_thread_par[ c ] };
                         t.reserve( spreads );
+                        n.reserve( spreads );
                         ready.fetch_add( 1, std::memory_order_release );
                         while ( !go.load( std::memory_order_acquire ) ) std::this_thread::yield();
                         for ( std::uint32_t i{ 0 }; i < spreads; ++i )
                         {
+                            spread_participants who;
                             auto const t0{ clk::now() };
-                            shop.spread_the_sweat( participants, [w1_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto k{ b }; k < e; ++k ) spin_work( w1_rounds ); } );
+                            shop.spread_the_sweat( participants, [w1_rounds, &who]( iterations_t const b, iterations_t const e ) noexcept { who.note(); for ( auto k{ b }; k < e; ++k ) spin_work( w1_rounds ); } );
                             t.push_back( to_ns( clk::now() - t0 ) );
+                            n.push_back( who.count.load( std::memory_order_relaxed ) );
                         }
                     } );
                 while ( ready.load( std::memory_order_acquire ) != callers ) std::this_thread::yield();
+                t_go = clk::now();
                 go.store( true, std::memory_order_release );
                 for ( auto & t : threads ) t.join();
             }
+            auto const row_ns{ to_ns( clk::now() - t_go ) };
             auto const a1{ allocations() };
-            std::vector<double> all;
-            for ( auto const & t : per_thread ) all.insert( all.end(), t.begin(), t.end() );
-            std::println( "concurrent [C callers={} spreads_per_caller={}] spread_{} without_slot={} allocs_per_spread={:.3f}",
-                callers, spreads, fmt_summary( "ns", summarize( all ) ),
+            std::vector<double> all, par;
+            for ( auto const & t : per_thread     ) all.insert( all.end(), t.begin(), t.end() );
+            for ( auto const & n : per_thread_par ) par.insert( par.end(), n.begin(), n.end() );
+            auto const alone{ std::ranges::count( par, 1.0 ) };
+            auto const ps   { summarize( par ) };
+            std::println( "concurrent [C callers={} spreads_per_caller={}] spread_{} spreads_per_ms={:.2f} participants_mean={:.2f} participants_p50={:.0f} participants_p90={:.0f} alone={:.3f} without_slot={} allocs_per_spread={:.3f}",
+                callers, spreads, fmt_summary( "ns", summarize( all ) ), static_cast<double>( all.size() ) * 1e6 / row_ns, ps.mean, ps.p50, ps.p90,
+                static_cast<double>( alone ) / static_cast<double>( par.size() ),
                 events_seen.available ? std::format( "{}", events_seen.spreads_without_slot.load( std::memory_order_relaxed ) - no_slot0 ) : std::string{ "n/a" },
                 static_cast<double>( a1 - a0 ) / static_cast<double>( callers * spreads ) );
             wait_until( [&] { return items( shop ) == 0; }, std::chrono::seconds{ 2 } );
