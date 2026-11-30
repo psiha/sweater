@@ -694,10 +694,20 @@ private:
     thrd_lite::semaphore work_semaphore_;
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
-    std::atomic<hardware_concurrency_t> work_items_ = 0;
-    std::atomic<bool                  > brexit_     = false;
+    // The item counter changes with every item that is queued or done, and
+    // the rotor changes with fired items. They get a cache line of their own,
+    // apart from the members that the workers and the spreads read all the
+    // time and change seldom (the exit flag, the address of the idle set,
+    // the size of the pool): otherwise every change of the counter would take
+    // that line away from their readers.
+    alignas( thrd_lite::destructive_interference_size )
+    std::atomic<hardware_concurrency_t> work_items_     = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     std::atomic<std::uint32_t         > dispatch_rotor_ = 0; // see next_dispatch_target()
+#endif
+    alignas( thrd_lite::destructive_interference_size )
+    std::atomic<bool                  > brexit_         = false;
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
     // The idle set: the workers are divided into groups, each in a word of
     // its own cache line, so that workers that run out of work at the same
     // time (the end of a spread) do not all update the same line.
