@@ -154,3 +154,54 @@ if ( PSI_SWEATER_MODULE AND TARGET psi_sweater_module )
     )
     add_test( NAME sweater_module_smoke_test COMMAND sweater_module_smoke_test )
 endif()
+
+# spread_the_sweat benchmark harness (not a ctest - run manually, see the header
+# of spread_bench.cpp). Built from the same sources on every revision being
+# compared (the file and this block are copied onto the revision's tree), so
+# what the library offers is detected here rather than assumed:
+# SWEATER_BENCH_SPREAD_MECHANISM only labels the output.
+add_executable( sweater_spread_bench EXCLUDE_FROM_ALL spread_bench.cpp )
+target_link_libraries( sweater_spread_bench PRIVATE psi::sweater )
+set_target_properties( sweater_spread_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+if ( WIN32 OR APPLE ) # the library leaves generic.cpp out where a native pool is the default
+    target_sources( sweater_spread_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
+endif()
+file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/impls/generic.hpp" sweater_bench_generic_hpp )
+if ( sweater_bench_generic_hpp MATCHES "invite_helpers" )
+    set( sweater_bench_mechanism 7 ) # 6, and a nested spread leaves the sleepers to the spread around it
+elseif ( sweater_bench_generic_hpp MATCHES "queue_ticket" )
+    set( sweater_bench_mechanism 6 ) # state on the caller's stack, one ticket per slot, invites for idle workers
+elseif ( sweater_bench_generic_hpp MATCHES "spread_publications_" )
+    set( sweater_bench_mechanism 5 ) # workers look for spreads on a board of the active ones
+elseif ( sweater_bench_generic_hpp MATCHES "struct entry_slot" )
+    set( sweater_bench_mechanism 4 ) # one queue entry per spread, put back while it can use workers
+elseif ( sweater_bench_generic_hpp MATCHES "struct spread_slot" )
+    set( sweater_bench_mechanism 3 ) # state on the caller's stack, invitations naming its slot
+elseif ( sweater_bench_generic_hpp MATCHES "struct shared_spread" AND NOT sweater_bench_generic_hpp MATCHES "dispatch_workers" )
+    set( sweater_bench_mechanism 2 ) # every spread shares its iterations
+elseif ( sweater_bench_generic_hpp MATCHES "struct shared_spread" )
+    set( sweater_bench_mechanism 1 ) # only a spread from a busy pool does
+else()
+    set( sweater_bench_mechanism 0 )
+endif()
+find_package( Git QUIET )
+set( sweater_bench_revision "unknown" )
+if ( GIT_FOUND )
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE sweater_bench_revision OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+    )
+    execute_process( # the library itself, not this harness, which is copied onto other revisions
+        COMMAND "${GIT_EXECUTABLE}" status --porcelain -- ../include
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE sweater_bench_library_changes OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+    )
+    if ( sweater_bench_library_changes )
+        string( APPEND sweater_bench_revision "-dirty" )
+    endif()
+endif()
+target_compile_definitions( sweater_spread_bench PRIVATE
+    SWEATER_BENCH_SPREAD_MECHANISM=${sweater_bench_mechanism}
+    SWEATER_BENCH_REVISION="${sweater_bench_revision}"
+)
