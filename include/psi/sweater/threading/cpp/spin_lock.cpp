@@ -65,8 +65,6 @@ void nop() noexcept // 'minimally-hot' spin nop
     asm volatile( "rep; nop" ::: "memory" );
 #elif defined( __aarch64__ )
     asm volatile( "yield" ::: "memory" );
-#elif defined( __ia64__ )
-    asm volatile ( "hint @pause" ::: "memory" );
 #elif defined( __GNUC__ )
     asm volatile( "" ::: "memory" );
 #elif defined( _MSC_VER )

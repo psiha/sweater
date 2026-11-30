@@ -36,8 +36,6 @@
 #       else
 #          define PSI_SWEATER_MAX_HARDWARE_CONCURRENCY 0 // desktop or simulator
 #       endif // arch
-#   elif defined(__WINDOWS_PHONE__)
-#	    define PSI_SWEATER_MAX_HARDWARE_CONCURRENCY 2
 #   else
 #	    define PSI_SWEATER_MAX_HARDWARE_CONCURRENCY 0
 #   endif // platform
