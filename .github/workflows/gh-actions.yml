@@ -27,13 +27,16 @@ jobs:
           # standalone (non-Boost) Outcome fetch path, since that's the one
           # every other lane here would otherwise never exercise.
           - { os: ubuntu-26.04,        name: Clang-Outcome, cc: clang, cxx: clang++, gen: '-G Ninja', outcome: 'ON' }
+          # The library's own pool on the platforms whose default is the OS pool.
+          - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
+          - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }
         build_type: [Debug, Release]
 
     steps:
     - uses: actions/checkout@v4
 
     - name: Setup latest Xcode
-      if: matrix.config.name == 'Apple-Clang'
+      if: runner.os == 'macOS'
       uses: maxim-lobanov/setup-xcode@v1
       with:
         xcode-version: latest
@@ -77,6 +80,7 @@ jobs:
         -DCMAKE_C_COMPILER=${{ matrix.config.cc }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
         -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }}
+        -DPSI_SWEATER_IMPL=${{ matrix.config.impl }}
         -S ${{ steps.strings.outputs.source-dir }}
 
     - name: Build
