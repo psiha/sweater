@@ -253,12 +253,17 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                     // take a token from event_; if it gets one, it wakes an
                     // idle worker to steal (who finds nothing if that token's
                     // item was already taken, by a thief or by this worker).
+                    // With nothing queued anywhere there is nothing to steal
+                    // (the token was the item that is about to run), so
+                    // nobody is woken: whoever queued an item behind this one
+                    // either published it before the signal whose token this
+                    // takes, or sees executing_.
                     auto & self{ parent.pool_[ worker_index ] };
                     if ( !thrd_lite::slow_thread_signals )
                     {
                         self.executing_.exchange( true, std::memory_order_seq_cst );
                         fence_after_rmw();
-                        if ( work_event.try_wait() ) [[ unlikely ]]
+                        if ( work_event.try_wait() && !queue.empty() ) [[ unlikely ]]
                             parent.wake_idle( 1, worker_index );
                     }
 #               endif // EWS
@@ -349,14 +354,18 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                 if ( !thrd_lite::slow_thread_signals )
                 {
                     parent.withdraw_idle( worker_index );
-                    // Freshly woken with work still in flight: continue the
-                    // spread wake tree (see propagate_spread_wake) before
-                    // starting to consume. Keyed off the shop-wide item
-                    // counter, which can be ahead of what the queue shows
-                    // (moodycamel consumers can observe a spuriously empty
-                    // queue while items exist). A false positive (items that
-                    // are merely executing) costs a look at two idle bits.
-                    if ( parent.number_of_items() != 0 )
+                    // Freshly woken with more than one item in the shop:
+                    // continue the wake tree (see propagate_spread_wake)
+                    // before starting to consume. The count includes the
+                    // pieces of a spread that already run, so a spread keeps
+                    // waking the workers its pieces were queued on after
+                    // other workers have taken some of them. With a single
+                    // item in the shop there is nobody else to wake for: a
+                    // worker woken for one fired item that wakes more only
+                    // adds wakes, each of which wakes more in turn. The count
+                    // can be ahead of what the queue shows, which costs a
+                    // wake, not an item.
+                    if ( parent.number_of_items() > 1 )
                         parent.propagate_spread_wake( worker_index );
                 }
 #           endif // EWS
