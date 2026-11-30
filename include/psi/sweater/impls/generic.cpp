@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #include "generic.hpp"
 #include <psi/build/attributes.hpp>
+#include <psi/build/disable_warnings.hpp>
 #include "../dispatch_tracking.hpp"
 //------------------------------------------------------------------------------
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && defined( _WIN32 ) && !defined( _WIN64 )
@@ -995,17 +996,26 @@ void shop::wake_all_workers() noexcept
     }
 }
 
+// The fire path accounts for every item: inlined into the callers (with LTO
+// also into fire_and_forget() in the consumer's translation units), see
+// PSI_SWEATER_LTO_INLINE.
+PSI_WARNING_DISABLE_PUSH()
+PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
 //...mrmlj...allowing underflow/overflow because of late fetch_add in fire_and_forget and concurrent invocation 'races'
+PSI_SWEATER_LTO_INLINE
 void shop::work_added    ( hardware_concurrency_t const items ) noexcept
 {
     work_items_.fetch_add( items, std::memory_order_acquire );
     if ( items ) { detail::in_flight_inc(); }
 }
+PSI_SWEATER_LTO_INLINE
 void shop::work_added_untracked( hardware_concurrency_t const items ) noexcept
 {
     work_items_.fetch_add( items, std::memory_order_acquire );
 }
+PSI_SWEATER_LTO_INLINE
 void shop::work_completed(                                    ) noexcept { /*thrd_lite::detail::underflow_checked_dec( work_items_        );*/ work_items_.fetch_sub( 1    , std::memory_order_release ); }
+PSI_WARNING_DISABLE_POP()
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 shop::worker_thread & shop::next_dispatch_target() noexcept
@@ -1041,7 +1051,11 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
     return *target;
 }
 
+PSI_WARNING_DISABLE_PUSH()
+PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
+PSI_SWEATER_LTO_INLINE
 void shop::worker_thread::notify() noexcept { event_.signal(); }
+PSI_WARNING_DISABLE_POP()
 
 bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restrict queue ) noexcept
 {

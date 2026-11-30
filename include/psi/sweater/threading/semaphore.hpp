@@ -84,6 +84,8 @@ private:
     using signed_futex_value_t = std::make_signed_t< futex::value_type >;
 
     bool try_decrement( signed_futex_value_t & last_value ) noexcept;
+    // signal()'s part that runs only when a waiter is in debt (old_value < 0)
+    void signal_in_debt( signed_futex_value_t old_value, hardware_concurrency_t count ) noexcept;
 
 private:
     // Exact sleeper accounting (see futex_semaphore.cpp's design-doc comment):

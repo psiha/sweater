@@ -20,6 +20,7 @@
 #include "cpp/spin_lock.hpp" // only for nops()
 
 #include <boost/assert.hpp>
+#include <psi/build/disable_warnings.hpp>
 
 #include <algorithm>
 #ifdef PSI_SWEATER_SEMA_STATS
@@ -127,21 +128,35 @@ semaphore::~semaphore() noexcept
 }
 #endif // !NDEBUG
 
+// https://softwareengineering.stackexchange.com/questions/340284/mutex-vs-semaphore-how-to-implement-them-not-in-terms-of-the-other
+// The fire path signals once per item, and with nobody in debt a signal is a
+// single fetch_add: inlined into the callers (with LTO also into those in
+// other translation units), see PSI_SWEATER_LTO_INLINE. The in-debt part
+// stays out of line, so that only the fast path is inlined.
+PSI_WARNING_DISABLE_PUSH()
+PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
+PSI_SWEATER_LTO_INLINE
 void semaphore::signal( hardware_concurrency_t const count /*= 1*/ ) noexcept
 {
-    // https://softwareengineering.stackexchange.com/questions/340284/mutex-vs-semaphore-how-to-implement-them-not-in-terms-of-the-other
-
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( __ANDROID__ )
-    BOOST_ASSUME( count == 1 );
-#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     if ( PSI_UNLIKELY( !count ) )
         return;
 
     PSI_SEMA_COUNT( sema_signals );
     auto const old_value{ value_.fetch_add( static_cast<signed_futex_value_t>( count ), std::memory_order_release ) };
-    if ( old_value >= 0 )
-        return; // nobody in debt -- no sleeper can exist for these tokens
+    if ( old_value < 0 ) [[ unlikely ]]
+        signal_in_debt( old_value, count );
+}
+PSI_WARNING_DISABLE_POP()
 
+// Called with old_value < 0 only: with a non-negative one nobody is in debt,
+// so no sleeper can exist for these tokens.
+BOOST_NOINLINE
+void semaphore::signal_in_debt( signed_futex_value_t const old_value, hardware_concurrency_t const count ) noexcept
+{
+    BOOST_ASSUME( old_value < 0 );
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( __ANDROID__ )
+    BOOST_ASSUME( count == 1 );
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     // Deposit BEFORE reading sleepers_ (the seq_cst store->load half of the
     // Dekker pairing documented above).
     auto const to_wake{ std::min( static_cast<hardware_concurrency_t>( -old_value ), count ) };

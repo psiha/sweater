@@ -219,6 +219,15 @@ endif()
 # platform-independent support TUs (hardware_concurrency.cpp, spread_chunked.cpp, the
 # platform futex backend) are needed everywhere, and an INTERFACE library silently left
 # them uncompiled (undefined symbols for any standalone consumer on Windows / Apple).
+#
+# Link-time optimization: the small functions of the fire path (the producer
+# token lock, the semaphore signal, the work accounting) are defined in the
+# .cpp files and marked PSI_SWEATER_LTO_INLINE (detail/config.hpp), so they
+# reach a consumer's inlined fire_and_forget() only through LTO. A consumer
+# gets it the CMake way, for this target and its own executables alike:
+# CMAKE_INTERPROCEDURAL_OPTIMIZATION ON (or the INTERPROCEDURAL_OPTIMIZATION
+# property on both). Both sides need it: GCC's LTO objects carry no machine
+# code, so an executable linked without -flto cannot use them.
 set( _sweater_header_only FALSE  )
 set( _sweater_scope       PUBLIC )
 add_library( psi_sweater STATIC ${sweater_sources} )

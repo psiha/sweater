@@ -28,4 +28,31 @@
 #   define PSI_UNLIKELY(x) (x)
 #endif
 
+// ── Fire-path inlining across translation units ──────────────────────────────
+// PSI_SWEATER_LTO_INLINE - on the DEFINITION (in a .cpp) of a small function
+// that the fire path calls once per item: hot, and inlined into every caller
+// whose translation unit sees the body - its own one always, every other one
+// with link-time optimization (see sweater.cmake), where the compiler merges
+// the translation units. Without LTO the callers in other translation units
+// call the out-of-line definition, as they would without the attribute.
+// - Only on the definition, never on a declaration in a header: GCC fails a
+//   call that cannot be inlined, "inlining failed in call to 'always_inline'
+//   ...: function body not available", in every translation unit that sees
+//   the attribute but not the body. Clang (and Clang-CL, which goes through
+//   the same branch) takes the attribute from the definition at link time as
+//   well.
+// - GCC warns "always_inline function might not be inlinable unless also
+//   declared inline" (-Wattributes) on the definition: such a definition
+//   cannot be `inline` (the out-of-line symbol is what a translation unit
+//   without LTO links to), so the .cpp files silence that warning around
+//   these definitions (psi/build/disable_warnings.hpp's
+//   PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) between a push and a pop).
+// - MSVC (cl.exe): __forceinline implies inline, so it has no equivalent;
+//   nothing.
+#if defined( __GNUC__ ) || defined( __clang__ )
+#   define PSI_SWEATER_LTO_INLINE BOOST_ATTRIBUTES( BOOST_HOT, always_inline )
+#else
+#   define PSI_SWEATER_LTO_INLINE
+#endif
+
 //------------------------------------------------------------------------------
