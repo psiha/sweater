@@ -1287,6 +1287,127 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesO
     }
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
+
+// A spread nested in one that can still seat every idle worker leaves the
+// sleepers to the outer spread: it invites nobody at its start. It asks again
+// after each of its pieces, and invites once the outer spread has nothing
+// left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
+// brings helpers either way.
+TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheIdleWorkers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 3 )
+        GTEST_SKIP() << "needs at least three worker threads";
+
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::uint64_t invites_at_start      { 0     };
+        std::uint64_t invites_after_a_piece { 0     };
+        bool          outer_ran_out         { false };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, 1,
+                [&]() noexcept
+                {
+                    // On a held worker, inside a piece of the spread that holds
+                    // the pool: an outer spread, with the one free worker as
+                    // its helper, and in its caller's first piece a nested one.
+                    constexpr std::uint32_t    outer_iterations{ 1024 };
+                    std::atomic<std::uint32_t> outer_ran       { 0     };
+                    std::atomic<bool         > inner_started   { false };
+                    std::atomic<bool         > first_piece_done{ false };
+                    auto const caller{ std::this_thread::get_id() };
+                    bool       nested{ false };
+                    work_shop.spread_the_sweat( outer_iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                    {
+                        if ( ( std::this_thread::get_id() != caller ) || nested )
+                        {
+                            // Keep the outer spread open until the nested one started.
+                            wait_for( [ & ] { return inner_started.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
+                            outer_ran.fetch_add( end - start, std::memory_order_release );
+                            return;
+                        }
+                        nested = true;
+                        auto const own   { end - start };
+                        auto const before{ test_events::invites_sent };
+                        auto       after_first_piece{ before };
+                        bool       first { true };
+                        work_shop.spread_the_sweat( 256, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                        {
+                            if ( std::this_thread::get_id() != caller )
+                            {
+                                wait_for( [ & ] { return first_piece_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
+                                return;
+                            }
+                            if ( !std::exchange( first, false ) )
+                                return;
+                            invites_at_start = test_events::invites_sent - before;
+                            inner_started.store( true, std::memory_order_release );
+                            // The outer spread runs out of pieces: the free worker takes the rest.
+                            outer_ran_out = wait_for( [ & ] { return outer_ran.load( std::memory_order_acquire ) == outer_iterations - own; }, std::chrono::seconds{ 5 } );
+                            after_first_piece = test_events::invites_sent;
+                            first_piece_done.store( true, std::memory_order_release );
+                        } );
+                        invites_after_a_piece = test_events::invites_sent - after_first_piece;
+                        outer_ran.fetch_add( own, std::memory_order_release );
+                    } );
+                },
+                []() noexcept {}
+            )
+        ) << "round " << round;
+        ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of pieces, round " << round;
+        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could seat every idle worker, round " << round;
+        EXPECT_GT( invites_after_a_piece, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// A spread nested in one that is narrower than the idle set invites at its
+// start: the outer spread cannot seat the sleepers, whether or not it is
+// still open. Its helper is held up before it joins, so that the outer spread
+// still has its seats when the nested one starts.
+TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
+{
+    shop work_shop;
+    constexpr std::uint32_t free_workers{ 8 };
+    if ( worker_threads( work_shop ) < free_workers + 2 )
+        GTEST_SKIP() << "needs at least ten worker threads";
+
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::uint64_t invites_at_start{ 0 };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, free_workers,
+                [&]() noexcept
+                {
+                    test_events::let_through = true;
+                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free workers go to sleep
+                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    auto const caller{ std::this_thread::get_id() };
+                    std::atomic<bool> nested{ false };
+                    work_shop.spread_the_sweat( 3, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        if ( ( std::this_thread::get_id() != caller ) || nested.exchange( true, std::memory_order_relaxed ) )
+                            return;
+                        auto const before{ test_events::invites_sent };
+                        work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
+                        invites_at_start = test_events::invites_sent - before;
+                    } );
+                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::let_through = false;
+                },
+                []() noexcept {}
+            )
+        ) << "round " << round;
+        EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow one around it, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
 #if PSI_SWEATER_USE_CALLER_THREAD
