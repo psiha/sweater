@@ -375,13 +375,20 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         BOOST_ASSERT( !( last & joined_mask ) );
     }
 
-    // Shared slots only.
+    // Shared slots only. A swap that fails because a worker took or put back
+    // the slot's ticket in the meantime is tried again: only the owned bit
+    // says whether the slot is taken.
     bool take() noexcept
     {
         auto current{ gate.load( std::memory_order_relaxed ) };
         // Acquire: the helpers of the previous owner read p_spread before
         // they left, which that owner saw before it gave the slot back.
-        return !( current & owned_bit ) && gate.compare_exchange_strong( current, current | owned_bit, std::memory_order_acquire, std::memory_order_relaxed );
+        while ( !( current & owned_bit ) )
+        {
+            if ( gate.compare_exchange_weak( current, current | owned_bit, std::memory_order_acquire, std::memory_order_relaxed ) )
+                return true;
+        }
+        return false;
     }
     void give_back() noexcept { gate.fetch_and( ~owned_bit, std::memory_order_release ); }
 
