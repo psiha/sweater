@@ -19,7 +19,6 @@
 
 #include "../queues/mpmc_moodycamel.hpp"
 #include "../dispatch_tracking.hpp"
-#include "../threading/barrier.hpp"
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
 #include "../threading/outcome_future.hpp"
@@ -129,12 +128,14 @@ private:
     // http://www.1024cores.net/home/lock-free-algorithms/eventcounts
     // https://github.com/facebook/folly/blob/master/folly/experimental/EventCount.h
 
+    // A piece of a spread: its participants run the pieces they claim
+    // synchronously and know when they are done, so a piece arrives nowhere
+    // (see spread_slot in generic.cpp).
     struct spread_work_base
     {
         void const         * p_work              ;
         iterations_t         start_iteration     ;
         iterations_t         end_iteration       ;
-        thrd_lite::barrier * p_completion_barrier;
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( _WIN32 ) && !defined( NDEBUG ) && 0 //...mrmlj...only for debugging and overflows work_t's SBO storage
         worker_thread      * p_thread;
 #   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -190,10 +191,8 @@ public:
                 BOOST_ASSUME( start_iteration < end_iteration );
                 auto & __restrict work{ *static_cast<std::decay_t<F> *>( const_cast< void * >( p_work ) ) };
                 work( start_iteration, end_iteration );
-                p_completion_barrier->arrive();
 #           ifndef NDEBUG
                 p_work               = nullptr;
-                p_completion_barrier = nullptr;
                 start_iteration = end_iteration = static_cast<iterations_t>( -1 );
 #           endif // !NDEBUG
             }
@@ -402,8 +401,7 @@ private:
     void perform_caller_work
     (
         iterations_t                   iterations,
-        spread_work_template_t const & work_part_template,
-        thrd_lite::barrier           & completion_barrier
+        spread_work_template_t const & work_part_template
     ) noexcept;
 
     bool spread_work
@@ -414,17 +412,21 @@ private:
     ) noexcept;
 
     // The state of a spread, whose iterations are claimed piece by piece by the
-    // caller and the workers that turn up (see shared_spread in generic.cpp).
-    struct shared_spread;
+    // caller and the workers that turn up: it lives on the caller's stack
+    // (see stack_spread in generic.cpp), and the workers get to it only
+    // through one of the shop's slots (spread_slot).
+    struct stack_spread;
+    struct spread_slot;
 
     bool spread_with_helpers
     (
         spread_work_template_t const & work_part_template,
         iterations_t                   iterations,
         iterations_t                   parallelizable_iterations_count,
-        thrd_lite::barrier           & completion_barrier,
         bool                           caller_is_worker
     ) noexcept;
+
+    spread_slot * take_slot( bool caller_is_worker ) noexcept;
 
     template <typename Functor, typename ... Args>
     bool create_fire_and_destroy( Args && ... args ) noexcept
@@ -705,6 +707,11 @@ private:
     // Invitations to help with a spread that are still queued (see
     // spread_with_helpers()).
     std::atomic<std::uint32_t> queued_helpers_ = 0;
+    // The slots through which the workers reach the spreads (see spread_slot
+    // in generic.cpp): allocated with the pool, so they outlive every queue
+    // entry that names one (the pool drains its queue before it frees them).
+    std::unique_ptr<spread_slot[]> slots_;
+    std::uint32_t                  slot_count_{ 0 };
     // For the last-resort drain of the queue (see stop_and_destroy_pool()).
     my_queue::consumer_token_t consumer_token_;
 
