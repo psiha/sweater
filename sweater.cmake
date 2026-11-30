@@ -237,14 +237,12 @@ endif()
 # CMAKE_INTERPROCEDURAL_OPTIMIZATION ON (or the INTERPROCEDURAL_OPTIMIZATION
 # property on both). Both sides need it: GCC's LTO objects carry no machine
 # code, so an executable linked without -flto cannot use them.
-set( _sweater_header_only FALSE  )
-set( _sweater_scope       PUBLIC )
 add_library( psi_sweater STATIC ${sweater_sources} )
 add_library( psi::sweater ALIAS psi_sweater )
 
-target_include_directories( psi_sweater ${_sweater_scope} "${CMAKE_CURRENT_LIST_DIR}/include" )
+target_include_directories( psi_sweater PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include" )
 if ( build_SOURCE_DIR )
-    target_include_directories( psi_sweater ${_sweater_scope} "${build_SOURCE_DIR}/include" ) # PSI_COLD
+    target_include_directories( psi_sweater PUBLIC "${build_SOURCE_DIR}/include" ) # PSI_COLD
 endif()
 if ( PSI_SWEATER_LIBUV_INCLUDE_DIR )
     target_include_directories( psi_sweater PRIVATE "${PSI_SWEATER_LIBUV_INCLUDE_DIR}" )
@@ -254,12 +252,12 @@ endif()
 # or the ODR checks (and the impl's own types) diverge between the library and
 # its consumers.
 if ( PSI_SWEATER_IMPL )
-    target_compile_definitions( psi_sweater ${_sweater_scope} PSI_SWEATER_IMPL=${PSI_SWEATER_IMPL} )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_IMPL=${PSI_SWEATER_IMPL} )
 endif()
 # PUBLIC for the same ODR reason: semaphore.hpp's layout selection reaches
 # consumers through impls/generic.hpp.
 if ( PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
-    target_compile_definitions( psi_sweater ${_sweater_scope} PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
 endif()
 
 if ( WIN32 )
@@ -268,18 +266,18 @@ if ( WIN32 )
     # missed because nothing on Windows referenced psi::thrd_lite::futex until
     # futex_rw_mutex.hpp (windows/condvar.hpp, mutex.hpp, rw_mutex.hpp are all
     # SRWLOCK/CONDITION_VARIABLE-based and never touch this backend).
-    target_link_libraries( psi_sweater ${_sweater_scope} Synchronization )
+    target_link_libraries( psi_sweater PUBLIC Synchronization )
     # The process shared futex and robust_mutex name their kernel objects with
     # random bits from BCryptGenRandom (windows/kernel_object_name.hpp).
-    target_link_libraries( psi_sweater ${_sweater_scope} bcrypt )
+    target_link_libraries( psi_sweater PUBLIC bcrypt )
 endif()
 
 # Boost (header-only here: config_ex, assert, core, ...). Supplied by the host
 # project as the Boost::boost INTERFACE target; CPM-provided in the standalone
-# build. Linked here (rather than by the consumer) so the INTERFACE vs PUBLIC
-# scope stays correct for both library kinds.
+# build. Linked here (rather than by the consumer), PUBLIC as the public headers
+# include it.
 if ( TARGET Boost::boost )
-    target_link_libraries( psi_sweater ${_sweater_scope} Boost::boost )
+    target_link_libraries( psi_sweater PUBLIC Boost::boost )
 endif()
 
 # psi::vm::fc_vector — fixed-capacity worker pool when
@@ -288,11 +286,11 @@ endif()
 # pulled in there. Prefer an already-built psi_vm target; otherwise a sibling
 # submodule at ../vm (host layout: deps/psiha/vm).
 if ( TARGET psi_vm )
-    target_link_libraries( psi_sweater ${_sweater_scope} psi_vm )
+    target_link_libraries( psi_sweater PUBLIC psi_vm )
 else()
     set( _sweater_vm_sibling "${CMAKE_CURRENT_LIST_DIR}/../vm/include" )
     if ( EXISTS "${_sweater_vm_sibling}/psi/vm/containers/fc_vector.hpp" )
-        target_include_directories( psi_sweater ${_sweater_scope} "${_sweater_vm_sibling}" )
+        target_include_directories( psi_sweater PUBLIC "${_sweater_vm_sibling}" )
     endif()
 endif()
 
@@ -314,9 +312,9 @@ endif()
 #     IDE/vcpkg/system install -- already has it there; no extra fetch, no
 #     second copy of Outcome alongside the host's own).
 if ( PSI_SWEATER_WITH_OUTCOME )
-    target_compile_definitions( psi_sweater ${_sweater_scope} PSI_SWEATER_HAS_OUTCOME=1 )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_HAS_OUTCOME=1 )
     if ( PSI_SWEATER_OUTCOME_STANDALONE )
-        target_compile_definitions( psi_sweater ${_sweater_scope} PSI_SWEATER_OUTCOME_STANDALONE=1 )
+        target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_OUTCOME_STANDALONE=1 )
         # A single amalgamated header is all that's needed (no status-code/
         # wg14_result/doc submodules, no CMake support in that repo) -- fetch
         # it directly, same file(DOWNLOAD) pattern already used above for
@@ -330,9 +328,9 @@ if ( PSI_SWEATER_WITH_OUTCOME )
         )
         add_library( sweater_outcome_standalone INTERFACE )
         target_include_directories( sweater_outcome_standalone INTERFACE "${_sweater_outcome_dir}" )
-        target_link_libraries( psi_sweater ${_sweater_scope} sweater_outcome_standalone )
+        target_link_libraries( psi_sweater PUBLIC sweater_outcome_standalone )
     else()
-        target_compile_definitions( psi_sweater ${_sweater_scope} PSI_SWEATER_OUTCOME_STANDALONE=0 )
+        target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_OUTCOME_STANDALONE=0 )
         if ( NOT TARGET Boost::boost )
             message( FATAL_ERROR "PSI_SWEATER_WITH_OUTCOME=ON with PSI_SWEATER_OUTCOME_STANDALONE=OFF requires an existing Boost::boost target providing boost/outcome.hpp (a full Boost distribution, not the config_ex/assert/container/core/preprocessor aggregate this standalone build assembles)" )
         endif()
@@ -344,13 +342,12 @@ endif()
 # Only the generic implementation pulls Boost.Functionoid (the type-erased
 # work_t backend) and the moodycamel concurrentqueue (the MPMC work queue);
 # both are #included from headers reachable by consumers, hence PUBLIC.
-if ( NOT _sweater_header_only )
-    # Psi.Functionoid: prefer Psi::Functionoid from functionoid.cmake, else
-    # a CPM/FetchContent population (functionoid_SOURCE_DIR) or a sibling
-    # submodule (host layout: deps/psiha/functionoid) — else fetch it.
-    if ( TARGET Psi::Functionoid )
-        target_link_libraries( psi_sweater ${_sweater_scope} Psi::Functionoid )
-    else()
+# Psi.Functionoid: prefer Psi::Functionoid from functionoid.cmake, else
+# a CPM/FetchContent population (functionoid_SOURCE_DIR) or a sibling
+# submodule (host layout: deps/psiha/functionoid) — else fetch it.
+if ( TARGET Psi::Functionoid )
+    target_link_libraries( psi_sweater PUBLIC Psi::Functionoid )
+else()
     set( _sweater_functionoid_sibling "${CMAKE_CURRENT_LIST_DIR}/../functionoid/include" )
     if ( functionoid_SOURCE_DIR AND EXISTS "${functionoid_SOURCE_DIR}/include/psi/functionoid/functionoid.hpp" )
         target_include_directories( psi_sweater PUBLIC "${functionoid_SOURCE_DIR}/include" )
@@ -365,21 +362,20 @@ if ( NOT _sweater_header_only )
         FetchContent_MakeAvailable( functionoid )
         target_include_directories( psi_sweater PUBLIC "${functionoid_SOURCE_DIR}/include" )
     endif()
-    endif()
-
-    # moodycamel concurrentqueue. The sweater includes it as
-    # <concurrentqueue/concurrentqueue.h> (the installed-package layout), so the
-    # populated dir is named `concurrentqueue` and its PARENT is put on the
-    # include path (moodycamel's own target exposes the un-prefixed header).
-    if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
-        include( FetchContent )
-        FetchContent_Declare( concurrentqueue
-            GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
-            GIT_TAG        d655418bb644b7f85159d94c591d7d983949fb81
-            GIT_SHALLOW    FALSE
-            SOURCE_DIR     ${CMAKE_BINARY_DIR}/_deps/cq/concurrentqueue
-        )
-        FetchContent_MakeAvailable( concurrentqueue )
-    endif()
-    target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )
 endif()
+
+# moodycamel concurrentqueue. The sweater includes it as
+# <concurrentqueue/concurrentqueue.h> (the installed-package layout), so the
+# populated dir is named `concurrentqueue` and its PARENT is put on the
+# include path (moodycamel's own target exposes the un-prefixed header).
+if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
+    include( FetchContent )
+    FetchContent_Declare( concurrentqueue
+        GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
+        GIT_TAG        d655418bb644b7f85159d94c591d7d983949fb81
+        GIT_SHALLOW    FALSE
+        SOURCE_DIR     ${CMAKE_BINARY_DIR}/_deps/cq/concurrentqueue
+    )
+    FetchContent_MakeAvailable( concurrentqueue )
+endif()
+target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )
