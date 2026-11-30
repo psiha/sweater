@@ -50,8 +50,9 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-// Windows uses 16 bits on every architecture, so that MSVC and clang-cl, which
-// define different architecture macros, agree on the type.
+// Windows uses 16 bits on every architecture. MSVC and clang-cl, which define
+// different architecture macros, then agree on the type, and ARM64EC objects
+// agree with the x64 objects they can link with.
 #if ( defined( __arm__ ) || defined( __aarch64__ ) || defined( __ANDROID__ ) || defined( __APPLE__ ) ) && !defined( _WIN32 )
 using hardware_concurrency_t = std::uint8_t;
 #else
@@ -65,7 +66,8 @@ using hardware_concurrency_t = std::uint16_t; // e.g. Intel MIC
 // warns against using in headers/ABI. Apple Silicon's is genuinely 128
 // (sysctl hw.cachelinesize; the L2 prefetches line pairs) and 128 is the
 // safe upper bound for other big AArch64 cores too; everything else common
-// today is 64.
+// today is 64. ARM64EC takes the x86-64 value because x64 and ARM64EC object
+// files can link into one binary and have to agree on type layouts.
 inline constexpr std::size_t destructive_interference_size
 {
 #if defined( __aarch64__ ) || defined( _M_ARM64 )

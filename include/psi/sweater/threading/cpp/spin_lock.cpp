@@ -61,14 +61,15 @@ PSI_COLD
 void nop() noexcept // 'minimally-hot' spin nop
 {
     // TODO http://open-std.org/JTC1/SC22/WG21/docs/papers/2016/p0514r0.pdf
-#if   defined( __i386__ ) || defined( __x86_64__ )
-    asm volatile( "rep; nop" ::: "memory" );
-#elif defined( __aarch64__ )
+    // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
+#if   defined( __aarch64__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
     asm volatile( "yield" ::: "memory" );
+#elif defined( __i386__ ) || ( defined( __x86_64__ ) && !defined( _M_ARM64EC ) )
+    asm volatile( "rep; nop" ::: "memory" );
 #elif defined( __GNUC__ )
     asm volatile( "" ::: "memory" );
 #elif defined( _MSC_VER )
-#   if defined( _M_ARM64 )
+#   if defined( _M_ARM64 ) || defined( _M_ARM64EC )
         __yield();
 #   else
         _mm_pause();
