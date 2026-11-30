@@ -460,18 +460,11 @@ private:
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            if ( !thrd_lite::slow_thread_signals )
-            {
-                enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-            }
-            else
-#       endif
-            {
-#       if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
-                enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-                this->work_semaphore_.signal( 1 );
-#       endif
-            }
+            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+#       else
+            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
+            this->work_semaphore_.signal( 1 );
+#       endif // EWS
         }
         else
         {
@@ -517,18 +510,11 @@ private:
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            if ( !thrd_lite::slow_thread_signals )
-            {
-                enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-            }
-            else
-#       endif
-            {
-#       if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
-                enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-                this->work_semaphore_.signal( 1 );
-#       endif
-            }
+            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+#       else
+            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
+            this->work_semaphore_.signal( 1 );
+#       endif // EWS
         }
 
         this->work_added( enqueue_succeeded );
@@ -674,13 +660,6 @@ private:
 
     hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
     bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
-
-#if defined( __ANDROID__ )
-    // Partial fix attempt for slow thread synchronization on older Android
-    // versions (it seems to be related to the OS version rather than the
-    // kernel version).
-    thrd_lite::semaphore work_semaphore_;
-#endif // Android
 #else // PSI_SWEATER_EXACT_WORKER_SELECTION
     using worker_thread = thrd_lite::thread;
 

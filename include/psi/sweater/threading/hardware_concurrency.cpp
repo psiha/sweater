@@ -16,7 +16,6 @@
 #include "hardware_concurrency.hpp"
 //------------------------------------------------------------------------------
 #ifdef __ANDROID__
-#   include <android/api-level.h>
 #   include <unistd.h>
 #endif // __ANDROID__
 #ifdef __EMSCRIPTEN_PTHREADS__
@@ -629,14 +628,6 @@ hardware_concurrency_max_t const hardware_concurrency_max
  __attribute__(( init_priority( 101 ) ))
 #endif
 ;
-
-
-#ifdef __ANDROID__
-slow_thread_signals_t::slow_thread_signals_t() noexcept
-    : value{ android_get_device_api_level() < 24 } {} // pre Android 7 Noughat
-
-slow_thread_signals_t const slow_thread_signals __attribute__(( init_priority( 101 ) ));
-#endif // ANDROID
 
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite

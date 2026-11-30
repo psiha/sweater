@@ -174,18 +174,6 @@ extern struct hardware_concurrency_max_t
     operator hardware_concurrency_t() const noexcept { return value; }
 } const hardware_concurrency_max;
 
-
-#ifdef __ANDROID__
-extern struct slow_thread_signals_t
-{
-    slow_thread_signals_t() noexcept;
-    bool const value;
-    __attribute__(( pure )) operator bool() const noexcept { return value; }
-} const slow_thread_signals;
-#else
-bool constexpr slow_thread_signals{ false };
-#endif // ANDROID
-
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
 //------------------------------------------------------------------------------

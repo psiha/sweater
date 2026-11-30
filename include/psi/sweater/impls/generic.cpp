@@ -96,9 +96,8 @@ namespace
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 #ifdef __ANDROID__
-// The historical Android value, tuned against that platform's slow thread
-// signals -- deliberately untouched by the general-default change below
-// (no Android hardware in the bench fleet to re-tune it on).
+// Android has a value of its own, not tuned together with the general default
+// below.
 std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 #else
 // Small on purpose -- see generic_config.hpp's spin-before-suspension note:
@@ -803,12 +802,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
 #           ifdef __linux__
             parent.pool_[ worker_index ].thread_id_ = ::gettid();
 #           endif // linux
-            auto       & __restrict producer_token{                                   parent.pool_[ worker_index ].token_                          };
-#           ifdef __ANDROID__
-            auto       & __restrict work_event    { !thrd_lite::slow_thread_signals ? parent.pool_[ worker_index ].event_ : parent.work_semaphore_ };
-#           else
-            auto       & __restrict work_event    {                                   parent.pool_[ worker_index ].event_                          };
-#           endif // Android
+            auto       & __restrict producer_token{ parent.pool_[ worker_index ].token_ };
+            auto       & __restrict work_event    { parent.pool_[ worker_index ].event_ };
 #       else // PSI_SWEATER_EXACT_WORKER_SELECTION
             auto       & __restrict work_event    { parent.work_semaphore_ };
 #       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -832,13 +827,10 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                     // idle worker to steal (who finds nothing if that token's
                     // item was already taken, by a thief or by this worker).
                     auto & self{ parent.pool_[ worker_index ] };
-                    if ( !thrd_lite::slow_thread_signals )
-                    {
-                        self.executing_.exchange( true, std::memory_order_seq_cst );
-                        fence_after_rmw();
-                        if ( work_event.try_wait() ) [[ unlikely ]]
-                            parent.wake_idle( 1, worker_index );
-                    }
+                    self.executing_.exchange( true, std::memory_order_seq_cst );
+                    fence_after_rmw();
+                    if ( work_event.try_wait() ) [[ unlikely ]]
+                        parent.wake_idle( 1, worker_index );
 #               endif // EWS
                     events::worker_work_begin( worker_index );
                     work();
@@ -864,11 +856,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
             for ( ; ; )
             {
 #           if PSI_SWEATER_EXACT_WORKER_SELECTION
-                while
-                (
-                    !thrd_lite::slow_thread_signals &&
-                    PSI_LIKELY( queue.dequeue_from_producer( work, *producer_token ) )
-                ) [[ likely ]]
+                while ( PSI_LIKELY( queue.dequeue_from_producer( work, *producer_token ) ) ) [[ likely ]]
                 {
                     run();
                 }
@@ -884,7 +872,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                 // somebody asked for: take it and look, without anything
                 // else (the common case of a stream of items, each of which
                 // signals).
-                if ( !thrd_lite::slow_thread_signals && work_event.try_wait() )
+                if ( work_event.try_wait() )
                     continue;
 #           endif // EWS
                 if ( PSI_UNLIKELY( exit.load( std::memory_order_relaxed ) ) )
@@ -897,20 +885,13 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                 // wake_idle()): set the idle bit, fence, look at the queue
                 // once more.
 #           if PSI_SWEATER_EXACT_WORKER_SELECTION
-                if ( !thrd_lite::slow_thread_signals )
-                {
-                    parent.set_idle( worker_index );
-                    if ( !queue.empty() ) [[ unlikely ]]
-                    {
-                        parent.withdraw_idle( worker_index );
-                        std::this_thread::yield();
-                        continue;
-                    }
-                }
-                else
+                parent.set_idle( worker_index );
 #           endif // EWS
                 if ( !queue.empty() ) [[ unlikely ]]
                 {
+#               if PSI_SWEATER_EXACT_WORKER_SELECTION
+                    parent.withdraw_idle( worker_index );
+#               endif // EWS
                     std::this_thread::yield();
                     continue;
                 }
@@ -924,19 +905,16 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
 #           if PSI_SWEATER_EXACT_WORKER_SELECTION
                 // Woken (by a claim, which cleared the bit, or by a signal sent
                 // to this worker in particular, which did not).
-                if ( !thrd_lite::slow_thread_signals )
-                {
-                    parent.withdraw_idle( worker_index );
-                    // Freshly woken with work still in flight: continue the
-                    // spread wake tree (see propagate_spread_wake) before
-                    // starting to consume. Keyed off the shop-wide item
-                    // counter, which can be ahead of what the queue shows
-                    // (moodycamel consumers can observe a spuriously empty
-                    // queue while items exist). A false positive (items that
-                    // are merely executing) costs a look at two idle bits.
-                    if ( parent.number_of_items() != 0 )
-                        parent.propagate_spread_wake( worker_index );
-                }
+                parent.withdraw_idle( worker_index );
+                // Freshly woken with work still in flight: continue the
+                // spread wake tree (see propagate_spread_wake) before
+                // starting to consume. Keyed off the shop-wide item
+                // counter, which can be ahead of what the queue shows
+                // (moodycamel consumers can observe a spuriously empty
+                // queue while items exist). A false positive (items that
+                // are merely executing) costs a look at two idle bits.
+                if ( parent.number_of_items() != 0 )
+                    parent.propagate_spread_wake( worker_index );
 #           endif // EWS
             }
         }
@@ -1149,8 +1127,7 @@ void shop::create_pool( hardware_concurrency_t const size )
     for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
     {
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
-        if ( !thrd_lite::slow_thread_signals )
-            pool_[ worker_index ].token_.emplace( queue_.producer_token() );
+        pool_[ worker_index ].token_.emplace( queue_.producer_token() );
 #   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
         pool_[ worker_index ] = worker_loop( worker_index );
     }
@@ -1368,20 +1345,11 @@ shop::join_spin_t shop::join_spin( [[ maybe_unused ]] bool const caller_is_worke
 void shop::wake_all_workers() noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    if ( !thrd_lite::slow_thread_signals )
-    {
-        for ( auto & worker : pool_ )
-            worker.notify();
-    }
-    else
-#endif
-    {
-#   if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
-        work_semaphore_.signal( number_of_worker_threads() );
-#   else
-        BOOST_UNREACHABLE();
-#   endif
-    }
+    for ( auto & worker : pool_ )
+        worker.notify();
+#else
+    work_semaphore_.signal( number_of_worker_threads() );
+#endif // EWS
 }
 
 // The fire path accounts for every item: inlined into the callers (with LTO
@@ -1497,7 +1465,6 @@ PSI_WARNING_DISABLE_POP()
 
 bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restrict queue ) noexcept
 {
-    BOOST_ASSUME( !thrd_lite::slow_thread_signals );
     bool success;
     {
         std::scoped_lock<thrd_lite::spin_lock> const token_lock{ token_mutex_ };
@@ -1509,8 +1476,7 @@ bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restr
 
 bool shop::worker_thread::enqueue( std::move_iterator< work_t * > const p_work, hardware_concurrency_t const number_of_items, my_queue & __restrict queue, bool const notify_worker /*= true*/ ) noexcept
 {
-    BOOST_ASSUME( !thrd_lite::slow_thread_signals );
-    BOOST_ASSERT( number_of_items                 );
+    BOOST_ASSERT( number_of_items );
     bool success;
     {
         std::scoped_lock<thrd_lite::spin_lock> const token_lock{ token_mutex_ };
@@ -1556,52 +1522,46 @@ void shop::propagate_spread_wake( hardware_concurrency_t const worker_index ) no
 hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_unused ]] hardware_concurrency_t const skip, [[ maybe_unused ]] spread_slot * const p_slot ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    if ( !thrd_lite::slow_thread_signals )
+    std::atomic_thread_fence( std::memory_order_seq_cst ); // producer half of the idle pairing (see fence_after_rmw()); its partner is set_idle()
+    hardware_concurrency_t woken{ 0 };
+    auto const words{ ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
+    for ( hardware_concurrency_t word_index{ 0 }; ( word_index < words ) && count; ++word_index )
     {
-        std::atomic_thread_fence( std::memory_order_seq_cst ); // producer half of the idle pairing (see fence_after_rmw()); its partner is set_idle()
-        hardware_concurrency_t woken{ 0 };
-        auto const words{ ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
-        for ( hardware_concurrency_t word_index{ 0 }; ( word_index < words ) && count; ++word_index )
+        auto & word{ idle_[ word_index ].bits };
+        auto   idle{ word.load( std::memory_order_relaxed ) };
+        if ( ( skip != no_worker ) && ( skip / idle_group == word_index ) )
+            idle &= ~( std::uint64_t{ 1 } << ( skip % idle_group ) );
+        while ( idle && count )
         {
-            auto & word{ idle_[ word_index ].bits };
-            auto   idle{ word.load( std::memory_order_relaxed ) };
-            if ( ( skip != no_worker ) && ( skip / idle_group == word_index ) )
-                idle &= ~( std::uint64_t{ 1 } << ( skip % idle_group ) );
-            while ( idle && count )
+            auto const bit_index{ static_cast<unsigned>( std::countr_zero( idle ) ) };
+            idle &= idle - 1;
+            auto const worker_index{ static_cast<hardware_concurrency_t>( word_index * idle_group + bit_index ) };
+            if ( claim_idle( worker_index ) )
             {
-                auto const bit_index{ static_cast<unsigned>( std::countr_zero( idle ) ) };
-                idle &= idle - 1;
-                auto const worker_index{ static_cast<hardware_concurrency_t>( word_index * idle_group + bit_index ) };
-                if ( claim_idle( worker_index ) )
+                if ( p_slot )
                 {
-                    if ( p_slot )
+                    work_added_untracked();
+                    p_slot->invite_sent();
+                    if ( !enqueue_on( pool_[ worker_index ], spread_slot::entry{ p_slot, false } ) ) [[ unlikely ]] // signals it all the same
                     {
-                        work_added_untracked();
-                        p_slot->invite_sent();
-                        if ( !enqueue_on( pool_[ worker_index ], spread_slot::entry{ p_slot, false } ) ) [[ unlikely ]] // signals it all the same
-                        {
-                            p_slot->invite_unsent();
-                            work_completed();
-                        }
+                        p_slot->invite_unsent();
+                        work_completed();
                     }
-                    else
-                    {
-                        pool_[ worker_index ].notify();
-                    }
-                    ++woken;
-                    --count;
                 }
+                else
+                {
+                    pool_[ worker_index ].notify();
+                }
+                ++woken;
+                --count;
             }
         }
-        return woken;
     }
-#endif // EWS
-#if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
+    return woken;
+#else
     work_semaphore_.signal( count );
     return count;
-#else
-    BOOST_UNREACHABLE();
-#endif
+#endif // EWS
 }
 
 // One invite for the spread open in the slot (the helpers invite the rest,
@@ -1624,7 +1584,7 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 shop::invite_result shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing, bool const ticket_queued ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    if ( p_enclosing && ( p_enclosing->p_parent == this ) && !thrd_lite::slow_thread_signals )
+    if ( p_enclosing && ( p_enclosing->p_parent == this ) )
     {
         auto const outer_seats{ p_enclosing->seats() };
         if ( outer_seats && ( idle_workers() <= outer_seats ) )
@@ -1666,12 +1626,9 @@ bool shop::pool_sleeps() const noexcept
 hardware_concurrency_t shop::wake_for_spread( [[ maybe_unused ]] spread_slot & slot, hardware_concurrency_t const count, [[ maybe_unused ]] bool const ticket_queued ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    if ( !thrd_lite::slow_thread_signals )
-    {
-        events::spread_invite( count );
-        return wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
-    }
-#endif // EWS
+    events::spread_invite( count );
+    return wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
+#else
     // Which workers are idle is not known here: as if one was woken.
     if ( ticket_queued )
     {
@@ -1679,6 +1636,7 @@ hardware_concurrency_t shop::wake_for_spread( [[ maybe_unused ]] spread_slot & s
         wake_idle( count );
     }
     return count;
+#endif // EWS
 }
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -1700,7 +1658,7 @@ void shop::queue_ticket( spread_slot & slot ) noexcept
     // A worker queues on its own queue, under its token's lock, and signals
     // nobody: the others reach the ticket through the stealing dequeue, which
     // visits every producer, and whoever wants them woken invites them.
-    if ( ( this_threads_shop == this ) && !thrd_lite::slow_thread_signals )
+    if ( this_threads_shop == this )
     {
         auto & self{ pool_[ this_threads_worker ] };
         std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.token_mutex_ };
