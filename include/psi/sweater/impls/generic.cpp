@@ -111,7 +111,17 @@ std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 // ~1k nops captures the catch-the-next-dispatch win (fire flat-to-better,
 // back-to-back small-spread join ~30-40% faster on Apple Silicon) while
 // large counts regress both by oversubscribing the cores after a join.
+#if defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 )
+// A round of the spin is eight nop()s, which x86 makes pause instructions.
+// On a hybrid Intel CPU (Arrow Lake) a pause takes 9 to 39 ns, the efficiency
+// cores being the slow ones, while ARM's yield takes about a cycle. 1000 rounds
+// would therefore spin for 70 to 310 us there. 300 rounds spin for 20 to 90 us,
+// about as long as waking a sleeping worker takes, and use less than half the
+// CPU time of 1000 rounds while the pool is mostly idle.
+std::uint32_t shop::worker_spin_count{ 300 };
+#else
 std::uint32_t shop::worker_spin_count{ 1000 };
+#endif // x86
 #endif // Android
 #if PSI_SWEATER_USE_CALLER_THREAD
 std::uint32_t shop::caller_spin_count{ 100 * 1000 };
