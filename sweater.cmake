@@ -182,7 +182,6 @@ set( sources_threading_posix
     ${src_root}/threading/posix/mutex.hpp
     ${src_root}/threading/posix/robust_mutex.cpp
     ${src_root}/threading/posix/rw_mutex.hpp
-    ${src_root}/threading/posix/semaphore.hpp
     ${src_root}/threading/posix/thread.cpp
     ${src_root}/threading/posix/thread.hpp
 )
