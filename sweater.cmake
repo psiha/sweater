@@ -83,6 +83,7 @@ set( sources_threading
     ${src_root}/threading/hardware_concurrency.cpp
     ${src_root}/threading/hardware_concurrency.hpp
     ${src_root}/threading/condvar.hpp
+    ${src_root}/threading/condvar_wait_until.hpp
     ${src_root}/threading/future.hpp
     ${src_root}/threading/mutex.hpp
     ${src_root}/threading/rw_mutex.hpp
@@ -172,6 +173,7 @@ endif()
 
 
 set( sources_threading_posix
+    ${src_root}/threading/posix/condvar.cpp
     ${src_root}/threading/posix/condvar.hpp
     ${src_root}/threading/posix/mutex.hpp
     ${src_root}/threading/posix/rw_mutex.hpp
@@ -187,6 +189,7 @@ endif()
 
 
 set( sources_threading_windows
+    ${src_root}/threading/windows/condvar.cpp
     ${src_root}/threading/windows/condvar.hpp
     ${src_root}/threading/windows/futex.cpp
     ${src_root}/threading/windows/mutex.hpp
