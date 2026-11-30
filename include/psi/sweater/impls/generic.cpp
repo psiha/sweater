@@ -694,6 +694,12 @@ void shop::spread_slot::entry::operator()() noexcept
     // queues a new entry and then joins as an invited helper does. The fence
     // of the wake that follows is the producer half of the idle pairing for
     // that entry.
+    // Waking up to two sleepers per step is what oneTBB's
+    // private_server::wake_some(), Rayon's sub_inactive_thread() and
+    // Chromium's thread group do:
+    // https://github.com/uxlfoundation/oneTBB/blob/master/src/tbb/private_server.cpp
+    // https://github.com/rayon-rs/rayon/blob/main/rayon-core/src/sleep/counters.rs
+    // https://github.com/chromium/chromium/blob/main/base/task/thread_pool/thread_group_impl.cc
     auto ticket_put_back{ false };
     if ( auto const seats{ slot.seats() }; seats > 1 )
     {
@@ -1488,6 +1494,11 @@ bool shop::claim_idle( hardware_concurrency_t const worker_index ) noexcept
 // thief per item that worker starts, so without this the rest of the burst
 // waits behind its first item. A false positive (items that are merely
 // executing) costs a look at two idle bits.
+// Prior art: oneTBB's "chain reaction", in which each woken thread wakes up to
+// two more (private_server::propagate_chain_reaction()), and the binary fan-out
+// of OpenXLA's Worker::Parallelize():
+// https://github.com/uxlfoundation/oneTBB/blob/master/src/tbb/private_server.cpp
+// https://github.com/openxla/xla/blob/main/xla/backends/cpu/runtime/work_queue.h
 void shop::propagate_spread_wake( hardware_concurrency_t const worker_index ) noexcept
 {
     auto const workers{ number_of_worker_threads() };
