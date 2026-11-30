@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #include "spin_lock.hpp"
 #include <psi/build/attributes.hpp>
+#include <psi/build/disable_warnings.hpp>
 
 #include "../hardware_concurrency.hpp"
 
@@ -80,9 +81,15 @@ void nop() noexcept // 'minimally-hot' spin nop
 void nops( std::uint8_t const count ) noexcept { for ( auto i{ 0 }; i < count; ++i ) nop(); }
 
 // http://locklessinc.com/articles/locks
-void spin_lock::lock    () noexcept { while ( PSI_UNLIKELY( !try_lock() ) ) [[ unlikely ]] { nop(); } }
-bool spin_lock::try_lock() noexcept { return !flag_.test_and_set( std::memory_order_acquire ); }
-void spin_lock::unlock  () noexcept { flag_.clear( std::memory_order_release ); }
+// Every enqueue of the fire path takes and releases a producer token's lock:
+// inlined into the callers (with LTO also into those in other translation
+// units), see PSI_SWEATER_LTO_INLINE.
+PSI_WARNING_DISABLE_PUSH()
+PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
+PSI_SWEATER_LTO_INLINE void spin_lock::lock    () noexcept { while ( PSI_UNLIKELY( !try_lock() ) ) [[ unlikely ]] { nop(); } }
+PSI_SWEATER_LTO_INLINE bool spin_lock::try_lock() noexcept { return !flag_.test_and_set( std::memory_order_acquire ); }
+PSI_SWEATER_LTO_INLINE void spin_lock::unlock  () noexcept { flag_.clear( std::memory_order_release ); }
+PSI_WARNING_DISABLE_POP()
 
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
