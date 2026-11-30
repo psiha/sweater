@@ -235,6 +235,15 @@ if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
     target_link_libraries     ( sweater_shop_bench PRIVATE "${SWEATER_LIBUV_LIBRARY}" )
 endif()
 
+# The generic pool against the platform's own one, with the same scenarios
+# (not a ctest - run manually, see the header of platform_bench.cpp).
+add_executable( sweater_platform_bench EXCLUDE_FROM_ALL platform_bench.cpp )
+target_link_libraries( sweater_platform_bench PRIVATE psi::sweater )
+set_target_properties( sweater_platform_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
+    target_sources( sweater_platform_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
+endif()
+
 # Module correctness smoke test (module.cmake, PSI_SWEATER_MODULE) — only built when the option
 # is on, so it adds nothing to the default (off) CI matrix.
 if ( PSI_SWEATER_MODULE AND TARGET psi_sweater_module )
