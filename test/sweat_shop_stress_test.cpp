@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -413,6 +414,61 @@ TEST( SweatShopStress, ProbeFiredWhileTheLastFreeWorkerFinishesAnItemIsNotStrand
         ASSERT_TRUE( spin_for( [ & ] { return done.load( std::memory_order_acquire ) == 2 * ( i + 1 ); }, std::chrono::seconds{ 2 } ) )
             << "iteration " << i << ": " << 2 * ( i + 1 ) - done.load() << " items stayed queued";
     }
+}
+
+// A burst fired at a sleeping pool: every item of it may land on the same
+// worker, which is signalled but still waking up when the rest of the burst
+// arrives, so no worker looks busy to the producer and nobody else is woken
+// by the fire calls. The worker that wakes up has to wake others for the items
+// queued behind the one it takes. Each item here waits until all items of its
+// burst have started, so a burst ends only if as many workers run it at once.
+// One round in twenty may miss: if the fire calls are delayed until the first
+// worker is awake, the generic pool wakes the others along a tree over the
+// worker indices, which in a pool of three workers can reach only two of them.
+// A pool that loses the wake-up misses every round.
+TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
+{
+    constexpr unsigned burst { 3  };
+    constexpr unsigned rounds{ 20 };
+    std::atomic<unsigned> started { 0     }; // outlive the shop (see above)
+    std::atomic<unsigned> finished{ 0     };
+    std::atomic<bool    > give_up { false };
+    shop work_shop;
+    struct give_up_guard
+    {
+        std::atomic<bool> & flag;
+        ~give_up_guard() { flag.store( true, std::memory_order_release ); }
+    } const guard{ give_up };
+    if ( fire_workers( work_shop ) < burst )
+        GTEST_SKIP() << "needs at least " << burst << " worker threads";
+    unsigned    missed{ 0 };
+    std::string misses;
+    for ( auto round{ 0u }; round < rounds; ++round )
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // the pool falls asleep
+        auto const everyone{ burst * ( round + 1 ) };
+        for ( auto i{ 0u }; i < burst; ++i )
+        {
+            work_shop.fire_and_forget( [ &, everyone ]() noexcept
+            {
+                started.fetch_add( 1, std::memory_order_acq_rel );
+                while ( ( started.load( std::memory_order_acquire ) < everyone ) && !give_up.load( std::memory_order_acquire ) )
+                    std::this_thread::yield();
+                finished.fetch_add( 1, std::memory_order_release );
+            } );
+        }
+        auto const together{ spin_for( [ & ] { return started.load( std::memory_order_acquire ) == everyone; }, std::chrono::seconds{ 2 } ) };
+        auto const at_once { started.load( std::memory_order_acquire ) - ( everyone - burst ) };
+        if ( !together )
+        {
+            ++missed;
+            give_up.store( true, std::memory_order_release );
+            misses += " round " + std::to_string( round ) + ": " + std::to_string( at_once ) + " of " + std::to_string( burst ) + " at once;";
+        }
+        ASSERT_TRUE( spin_for( [ & ] { return finished.load( std::memory_order_acquire ) == everyone; }, stress_deadline ) ) << "round " << round;
+        give_up.store( false, std::memory_order_release );
+    }
+    EXPECT_LE( missed, 1u ) << "of " << rounds << " bursts did not run on " << burst << " workers at once:" << misses;
 }
 
 // The same cases with the whole process on one CPU, where the pool is sized
