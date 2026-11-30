@@ -1047,6 +1047,110 @@ TEST( NestedSpread, HelpersArriveWhileTheCallerIsInItsFirstPiece )
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
 
+// A spread's pieces shrink as it drains: the first ones are half a
+// participant's share, the last ones a sixteenth of it, so that the
+// participants run out of pieces close together. The pieces cover every
+// iteration exactly once, whatever the number of iterations.
+TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    auto const participants{ worker_threads( work_shop ) + 1 }; // an outside caller and every worker
+    for ( std::uint32_t const iterations : { 1U, 2U, participants - 1, participants, participants + 1, 3 * participants, 16 * participants - 1, 16 * participants, 64 * participants + 7, 100'000U } )
+    {
+        if ( !iterations )
+            continue;
+        // The workers of the spread before must be idle again, or the caller
+        // finds nobody to invite and runs this one alone in larger claims.
+        ASSERT_TRUE( settles( work_shop ) );
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } );
+        std::mutex                                         pieces_mutex;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pieces;
+        std::set<std::thread::id>                          threads;
+        std::unique_ptr<std::atomic<std::uint32_t>[]>      ran{ new std::atomic<std::uint32_t>[ iterations ]{} };
+        work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            {
+                std::scoped_lock const lock{ pieces_mutex };
+                pieces.emplace_back( start, end );
+                threads.insert( std::this_thread::get_id() );
+            }
+            for ( auto i{ start }; i < end; ++i )
+                ran[ i ].fetch_add( 1, std::memory_order_relaxed );
+        } );
+        std::uint32_t wrong{ 0 };
+        for ( std::uint32_t i{ 0 }; i < iterations; ++i )
+            wrong += ( ran[ i ].load( std::memory_order_relaxed ) != 1 );
+        EXPECT_EQ( wrong, 0U ) << iterations << " iterations";
+
+        std::ranges::sort( pieces );
+        ASSERT_FALSE( pieces.empty() );
+        EXPECT_EQ( pieces.front().first, 0U );
+        EXPECT_EQ( pieces.back ().second, iterations );
+        for ( std::size_t i{ 1 }; i < pieces.size(); ++i )
+            EXPECT_EQ( pieces[ i - 1 ].second, pieces[ i ].first ) << iterations << " iterations, piece " << i;
+
+        // A spread that ran on its caller alone (no shared slot free, or no
+        // helper in time) is one piece; otherwise the first piece is half a
+        // share and the last one about a sixteenth.
+        if ( ( iterations >= 16 * participants ) && ( pieces.size() > 1 ) && ( threads.size() > 1 ) )
+        {
+            auto const first{ pieces.front().second - pieces.front().first };
+            auto const last { pieces.back ().second - pieces.back ().first };
+            EXPECT_GE( first, iterations / 2 / participants     ) << iterations << " iterations";
+            EXPECT_LE( first, iterations / 2 / participants + 1 ) << iterations << " iterations";
+            EXPECT_LE( last, iterations / ( 16 * participants ) + 1 ) << iterations << " iterations";
+            EXPECT_GT( first, 4 * last ) << iterations << " iterations";
+        }
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// A thread that spreads over the same range again and again finds the
+// participants on the same parts of it: each piece of the rounds that halve
+// the range has an owner, who takes it first. Pieces claimed in the order the
+// participants come would put a different thread on most of them every time,
+// and the data a thread worked on before would be in another core's cache.
+// The test looks at the pieces of the first round. It uses at most 8 threads:
+// a worker that is kept off its core loses its pieces to the others, as it
+// should, and on a machine whose cores are busy with other work a pool of
+// every hardware thread would measure that load (on a 48 thread machine under
+// a load of about 50, 26% of the pieces stayed on their threads).
+TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
+{
+    shop work_shop;
+    work_shop.set_max_allowed_threads( std::min<hardware_concurrency_t>( work_shop.number_of_workers(), 8 ) );
+    if ( worker_threads( work_shop ) < 3 )
+        GTEST_SKIP() << "needs at least three worker threads";
+
+    auto const participants{ worker_threads( work_shop ) + 1 };
+    auto const iterations  { participants * 64 };
+    auto const share       { iterations / 2 / participants }; // the size of a piece of the first round
+    std::unique_ptr<std::atomic<std::thread::id>[]> ran_by  { new std::atomic<std::thread::id>[ participants ]{} };
+    std::vector<std::thread::id>                    previous( participants );
+    unsigned same{ 0 }, compared{ 0 };
+    for ( auto round{ 0 }; round < 40; ++round )
+    {
+        work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            if ( ( start < share * participants ) && ( start % share == 0 ) )
+                ran_by[ start / share ].store( std::this_thread::get_id(), std::memory_order_relaxed );
+            auto const until{ steady::now() + std::chrono::microseconds{ 20 } * ( end - start ) };
+            while ( steady::now() < until ) {}
+        } );
+        for ( unsigned piece{ 0 }; piece < participants; ++piece )
+        {
+            auto const by{ ran_by[ piece ].load( std::memory_order_relaxed ) };
+            if ( round > 0 ) { same += ( by == previous[ piece ] ); ++compared; }
+            previous[ piece ] = by;
+        }
+    }
+    EXPECT_GE( same * 2, compared ) << same << " of " << compared << " pieces of the first round ran on the thread that ran them the time before";
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
 // Spreads nested in an outer spread that has every thread of the pool inside
 // one of its pieces cannot get a helper, and they leave nothing to pile up:
 // one ticket per thread, reused by each of its next spreads.
