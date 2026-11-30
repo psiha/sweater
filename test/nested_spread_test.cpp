@@ -1080,6 +1080,40 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
 
+#if SWEATER_TEST_OVERRIDES_EVENTS
+// Spreads made while every worker is busy do not leave the workers a signal
+// each to wake up for later: once the pool is free again the workers look for
+// work a number of times that does not grow with the number of those spreads.
+TEST( NestedSpread, SpreadsOnABusyPoolDoNotLeaveTheWorkersASignalEach )
+{
+    shop work_shop;
+    auto const workers{ worker_threads( work_shop ) };
+    if ( workers < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    constexpr std::uint32_t spreads{ 20'000 };
+    std::uint64_t           waits_before{ 0 };
+    ASSERT_TRUE
+    (
+        with_every_worker_taken
+        (
+            work_shop,
+            []() noexcept {},
+            [&]
+            {
+                for ( std::uint32_t spread{ 0 }; spread < spreads; ++spread )
+                    work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
+                waits_before = test_events::worker_wakes.load();
+            }
+        )
+    );
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    std::this_thread::sleep_for( std::chrono::milliseconds{ 300 } );
+    auto const waits{ test_events::worker_wakes.load() - waits_before };
+    EXPECT_LE( waits, std::uint64_t{ 64 } * workers ) << "the workers came back from waiting " << waits << " times after " << spreads << " spreads made while they were busy";
+}
+#endif // SWEATER_TEST_OVERRIDES_EVENTS
+
 #if PSI_SWEATER_USE_CALLER_THREAD
 // A thread outside the pool that spreads while every worker is taken does the
 // work itself instead of waiting for the workers.

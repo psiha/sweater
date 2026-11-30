@@ -598,6 +598,10 @@ private:
     // shop.
     void queue_ticket( spread_slot & ) noexcept;
 
+    // Wakes up to count workers for the spread open in the slot, given
+    // whether its ticket was queued just now (see generic.cpp).
+    void wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
+
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
     // self_destructed_work wrapper pairs every increment here with an
