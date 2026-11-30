@@ -20,7 +20,9 @@
 ///   after_spreads bursts of small spreads on an idle pool, then one fired item:
 ///                 the queue entries a spread leaves behind (invitations to help
 ///                 that nobody took before the caller finished) show up as the
-///                 latency of that item and as the peak of number_of_items().
+///                 latency of that item and as the peak of number_of_items();
+///                 the time of the burst, and from its start to the start of
+///                 the fired item, show what the burst itself cost.
 ///   busy          every participant is held by a spread whose parts block; one
 ///                 (and then four concurrent) external threads spread meanwhile.
 ///                 Reports the spread latency while held, the peak number of
@@ -534,12 +536,14 @@ namespace
 
         for ( std::uint32_t burst : { 0U, 1U, 8U } ) // 0 = the control: the same rounds without spreads
         {
-            std::vector<double> latency; latency.reserve( rounds );
+            std::vector<double> latency, burst_ns, burst_and_fire_ns; latency.reserve( rounds ); burst_ns.reserve( rounds ); burst_and_fire_ns.reserve( rounds );
             std::uint32_t peak_stale{ 0 };
             std::uint64_t sum_stale{ 0 };
             for ( std::uint32_t r{ 0 }; r < rounds; ++r )
             {
+                auto const t_burst{ clk::now() };
                 for ( std::uint32_t s{ 0 }; s < burst; ++s ) shop.spread_the_sweat( participants, work );
+                burst_ns.push_back( to_ns( clk::now() - t_burst ) );
                 auto const stale{ items( shop ) };
                 peak_stale = std::max( peak_stale, stale );
                 sum_stale += stale;
@@ -547,12 +551,17 @@ namespace
                 auto const t_fire{ clk::now() };
                 while ( !shop.fire_and_forget( probe ) ) std::this_thread::yield();
                 wait_until( [&] { return started_at.load( std::memory_order_acquire ) != 0; }, std::chrono::seconds{ 2 } );
-                latency.push_back( to_ns( clk::duration{ started_at.load( std::memory_order_relaxed ) } - t_fire.time_since_epoch() ) );
+                latency          .push_back( to_ns( clk::duration{ started_at.load( std::memory_order_relaxed ) } - t_fire .time_since_epoch() ) );
+                burst_and_fire_ns.push_back( to_ns( clk::duration{ started_at.load( std::memory_order_relaxed ) } - t_burst.time_since_epoch() ) );
                 wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 100 } );
             }
-            std::println( "after_spreads [burst={} iterations={} rounds={}] fire_{} stale_peak={} stale_mean={:.2f}",
+            // The latency of the fired item alone favours a revision whose
+            // spreads return later: their helpers have had more time to take
+            // what the spreads left queued. The burst and the time from its
+            // start to the fired item's start show the whole.
+            std::println( "after_spreads [burst={} iterations={} rounds={}] fire_{} stale_peak={} stale_mean={:.2f} burst_{} burst_and_fire_{}",
                 burst, participants, rounds, fmt_summary( "ns", summarize( std::move( latency ) ) ), peak_stale,
-                static_cast<double>( sum_stale ) / rounds );
+                static_cast<double>( sum_stale ) / rounds, fmt_summary( "ns", summarize( std::move( burst_ns ) ) ), fmt_summary( "ns", summarize( std::move( burst_and_fire_ns ) ) ) );
         }
     }
 
