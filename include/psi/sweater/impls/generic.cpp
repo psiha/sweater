@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <limits>
 #include <new>
 #include <thread>
 //------------------------------------------------------------------------------
@@ -90,6 +91,13 @@ namespace
     {
         this_threads_shop   = &parent;
         this_threads_worker = worker_index;
+    }
+
+    // The events receive the number of items as a hardware_concurrency_t, so a
+    // larger count is clamped to the largest value of that type.
+    hardware_concurrency_t event_items( std::uint32_t const items ) noexcept
+    {
+        return static_cast<hardware_concurrency_t>( std::min<std::uint32_t>( items, std::numeric_limits<hardware_concurrency_t>::max() ) );
     }
 } // anonymous namespace
 
@@ -1093,7 +1101,7 @@ void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
     create_pool( max_threads - PSI_SWEATER_USE_CALLER_THREAD );
 }
 
-hardware_concurrency_t shop::number_of_items() const noexcept
+std::uint32_t shop::number_of_items() const noexcept
 {
     return work_items_.load( std::memory_order_acquire );
 }
@@ -1215,9 +1223,9 @@ bool shop::spread_work
     // like any other.
     auto const caller_is_worker{ this_threads_shop == this };
     if ( PSI_UNLIKELY( caller_is_worker ) ) [[ unlikely ]]
-        events::spread_recursive_call( this_threads_worker, number_of_items() );
+        events::spread_recursive_call( this_threads_worker, event_items( number_of_items() ) );
     else if ( auto const items_in_shop{ number_of_items() } ) [[ unlikely ]]
-        events::spread_preexisting_work( items_in_shop );
+        events::spread_preexisting_work( event_items( items_in_shop ) );
     return spread_with_helpers( work_part_template, iterations, parallelizable_iterations_count, caller_is_worker );
 }
 
