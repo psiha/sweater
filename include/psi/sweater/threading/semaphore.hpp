@@ -78,6 +78,9 @@ public:
     // never use for correctness decisions.
     std::int32_t pending() const noexcept { return static_cast<std::int32_t>( value_.load( std::memory_order_relaxed ) ); }
 
+    // Takes a signaled token if one is available, never blocks.
+    bool try_wait() noexcept;
+
 #if !PSI_SWEATER_CONDVAR_SEMAPHORE // futex impl //////////////////////////////
 
 private:

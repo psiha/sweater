@@ -183,6 +183,17 @@ void semaphore::wait() noexcept
     }
 }
 
+bool semaphore::try_wait() noexcept
+{
+    auto value{ static_cast<signed_futex_value_t>( value_.load( std::memory_order_relaxed ) ) };
+    while ( value > 0 )
+    {
+        if ( try_decrement( value ) )
+            return true;
+    }
+    return false;
+}
+
 void semaphore::wait( std::uint32_t const spin_count ) noexcept
 {
     // Spin only on the token word -- never on credits_, which belongs to

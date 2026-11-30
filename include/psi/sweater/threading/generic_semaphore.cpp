@@ -101,6 +101,17 @@ void semaphore::signal( hardware_concurrency_t const count ) noexcept
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 }
 
+bool semaphore::try_wait() noexcept
+{
+    auto value{ value_.load( std::memory_order_relaxed ) };
+    while ( value > 0 )
+    {
+        if ( value_.compare_exchange_weak( value, value - 1, std::memory_order_acquire, std::memory_order_relaxed ) )
+            return true;
+    }
+    return false;
+}
+
 void semaphore::wait( std::uint32_t const spin_count ) noexcept // TODO: deduplicate generic spinning code
 {
     // waiting for atomic_ref
