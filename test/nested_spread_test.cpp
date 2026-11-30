@@ -40,8 +40,10 @@ namespace test_events
     std::atomic<std::uint64_t> spreads_without_slot{ 0 };
     std::atomic<std::uint64_t> worker_wakes        { 0 };
 
-    // How often this thread asked for workers for a spread it takes part in.
-    constinit thread_local std::uint64_t invites_sent{ 0 };
+    // How often this thread asked for workers for a spread it takes part in,
+    // and how many it asked for the last time.
+    constinit thread_local std::uint64_t          invites_sent   { 0 };
+    constinit thread_local hardware_concurrency_t workers_invited{ 0 };
     // While set, a thread that asks for workers for a spread first waits for
     // it to be cleared (for hold_for at most), unless it is let through.
     std::atomic<bool>           hold_inviters{ false };
@@ -57,9 +59,10 @@ namespace events
 
     void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
     void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
-    void spread_invite      ( hardware_concurrency_t /*workers*/      ) noexcept
+    void spread_invite      ( hardware_concurrency_t workers          ) noexcept
     {
         ++test_events::invites_sent;
+        test_events::workers_invited = workers;
         if ( test_events::let_through || !test_events::hold_inviters.load( std::memory_order_acquire ) )
             return;
         test_events::held.fetch_add( 1, std::memory_order_acq_rel );
@@ -1438,6 +1441,127 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesO
     }
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
+
+// A spread nested in one that can still seat every idle worker leaves the
+// sleepers to the outer spread: it invites nobody at its start. It asks again
+// after each of its pieces, and invites once the outer spread has nothing
+// left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
+// brings helpers either way.
+TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheIdleWorkers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 3 )
+        GTEST_SKIP() << "needs at least three worker threads";
+
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::uint64_t invites_at_start      { 0     };
+        std::uint64_t invites_after_a_piece { 0     };
+        bool          outer_ran_out         { false };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, 1,
+                [&]() noexcept
+                {
+                    // On a held worker, inside a piece of the spread that holds
+                    // the pool: an outer spread, with the one free worker as
+                    // its helper, and in its caller's first piece a nested one.
+                    constexpr std::uint32_t    outer_iterations{ 1024 };
+                    std::atomic<std::uint32_t> outer_ran       { 0     };
+                    std::atomic<bool         > inner_started   { false };
+                    std::atomic<bool         > first_piece_done{ false };
+                    auto const caller{ std::this_thread::get_id() };
+                    bool       nested{ false };
+                    work_shop.spread_the_sweat( outer_iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                    {
+                        if ( ( std::this_thread::get_id() != caller ) || nested )
+                        {
+                            // Keep the outer spread open until the nested one started.
+                            wait_for( [ & ] { return inner_started.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
+                            outer_ran.fetch_add( end - start, std::memory_order_release );
+                            return;
+                        }
+                        nested = true;
+                        auto const own   { end - start };
+                        auto const before{ test_events::invites_sent };
+                        auto       after_first_piece{ before };
+                        bool       first { true };
+                        work_shop.spread_the_sweat( 256, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                        {
+                            if ( std::this_thread::get_id() != caller )
+                            {
+                                wait_for( [ & ] { return first_piece_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
+                                return;
+                            }
+                            if ( !std::exchange( first, false ) )
+                                return;
+                            invites_at_start = test_events::invites_sent - before;
+                            inner_started.store( true, std::memory_order_release );
+                            // The outer spread runs out of pieces: the free worker takes the rest.
+                            outer_ran_out = wait_for( [ & ] { return outer_ran.load( std::memory_order_acquire ) == outer_iterations - own; }, std::chrono::seconds{ 5 } );
+                            after_first_piece = test_events::invites_sent;
+                            first_piece_done.store( true, std::memory_order_release );
+                        } );
+                        invites_after_a_piece = test_events::invites_sent - after_first_piece;
+                        outer_ran.fetch_add( own, std::memory_order_release );
+                    } );
+                },
+                []() noexcept {}
+            )
+        ) << "round " << round;
+        ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of pieces, round " << round;
+        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could seat every idle worker, round " << round;
+        EXPECT_GT( invites_after_a_piece, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// A spread nested in one that is narrower than the idle set invites at its
+// start: the outer spread cannot seat the sleepers, whether or not it is
+// still open. Its helper is held up before it joins, so that the outer spread
+// still has its seats when the nested one starts.
+TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
+{
+    shop work_shop;
+    constexpr std::uint32_t free_workers{ 8 };
+    if ( worker_threads( work_shop ) < free_workers + 2 )
+        GTEST_SKIP() << "needs at least ten worker threads";
+
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::uint64_t invites_at_start{ 0 };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, free_workers,
+                [&]() noexcept
+                {
+                    test_events::let_through = true;
+                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free workers go to sleep
+                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    auto const caller{ std::this_thread::get_id() };
+                    std::atomic<bool> nested{ false };
+                    work_shop.spread_the_sweat( 3, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        if ( ( std::this_thread::get_id() != caller ) || nested.exchange( true, std::memory_order_relaxed ) )
+                            return;
+                        auto const before{ test_events::invites_sent };
+                        work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
+                        invites_at_start = test_events::invites_sent - before;
+                    } );
+                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::let_through = false;
+                },
+                []() noexcept {}
+            )
+        ) << "round " << round;
+        EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow one around it, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
 #if PSI_SWEATER_USE_CALLER_THREAD
@@ -1485,7 +1609,157 @@ TEST( NestedSpread, AnOutsideCallerDoesNotWaitForABusyPool )
     EXPECT_EQ  ( counts.not_run_exactly_once(), 0u );
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+// A caller that finds every worker busy claims more iterations at a time while
+// nobody joins it, up to the shares of four participants (16 pieces): a spread
+// of 64 iterations per participant then takes about one claim for every four
+// participants instead of four claims per participant.
+TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    auto const                 participants{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const                 iterations  { participants * 64 };
+    iteration_counts           counts{ iterations };
+    std::atomic<std::uint32_t> pieces{ 0 };
+    std::atomic<bool>          alone { true };
+    std::atomic<std::int64_t>  first_piece_ns{ 0 };
+    std::thread::id            caller_id;
+    std::thread                caller;
+    ASSERT_TRUE( settles( work_shop ) );
+    auto const pool_was_taken
+    {
+        with_every_worker_taken
+        (
+            work_shop,
+            []() noexcept {},
+            [&]
+            {
+                caller = std::thread
+                {
+                    [&]
+                    {
+                        caller_id = std::this_thread::get_id();
+                        work_shop.spread_the_sweat( iterations, [&]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                        {
+                            if ( std::this_thread::get_id() != caller_id )
+                                alone.store( false, std::memory_order_relaxed );
+                            auto const began{ std::chrono::steady_clock::now() };
+                            auto const first{ pieces.fetch_add( 1, std::memory_order_relaxed ) == 0 };
+                            counts.ran( start, end );
+                            if ( first )
+                                first_piece_ns.store( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - began ).count(), std::memory_order_relaxed );
+                        } );
+                    }
+                };
+                caller.join();
+            }
+        )
+    };
+    ASSERT_TRUE( pool_was_taken );
+    EXPECT_EQ( counts.not_run_exactly_once(), 0u );
+    // Piece by piece the spread has 5 pieces per participant (three halving
+    // rounds and a last one of twice as many). Alone the caller takes its own
+    // piece of each halving round and then the rest of that round in
+    // growing claims, so it makes at least two claims in each of those rounds
+    // and one in the last: 7 however few participants there are.
+    constexpr std::uint32_t claims_in_the_smallest_spread{ 7 };
+    auto const              claims_allowed{ 2 * participants + claims_in_the_smallest_spread };
+    // The caller takes more pieces at a time only after a first piece that
+    // took under 5 us (a slow one, a Debug build or a preempted thread, means
+    // that a worker may be free by now), so a slow first piece proves nothing.
+    constexpr std::int64_t short_first_piece_ns{ 2000 };
+    auto const             first_piece_was_short{ first_piece_ns.load() < short_first_piece_ns };
+    if ( alone.load() && first_piece_was_short && ( 5 * participants > claims_allowed ) ) // a worker that became free in the meantime may have joined
+        EXPECT_LE( pieces.load(), claims_allowed ) << "the caller claimed piece by piece although nobody could join it";
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 #endif // PSI_SWEATER_USE_CALLER_THREAD
+
+#if SWEATER_TEST_OVERRIDES_EVENTS
+#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+// On x86, a spread that finds the whole pool asleep wakes every helper it has
+// a seat for itself, so that they arrive together instead of one level of
+// invites after the other.
+TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+    auto const iterations{ worker_threads( work_shop ) + unsigned{ PSI_SWEATER_USE_CALLER_THREAD } };
+    for ( auto round{ 0 }; round < 3; ++round )
+    {
+        ASSERT_TRUE( settles( work_shop ) );
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 100 } ); // every worker goes to sleep
+        auto const before{ test_events::invites_sent };
+        work_shop.spread_the_sweat( iterations, []( std::uint32_t, std::uint32_t ) noexcept { std::this_thread::sleep_for( std::chrono::microseconds{ 500 } ); } );
+        EXPECT_EQ( test_events::invites_sent - before, 1u ) << "round " << round;
+        EXPECT_EQ( test_events::workers_invited, iterations - 1 ) << "round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+#endif // x86
+
+// While a worker runs, a spread invites one worker and the helpers pass the
+// wake on: here one worker is held by a fired item while the others sleep.
+TEST( NestedSpread, ASpreadInvitesOneWorkerWhileAnotherRuns )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 3 )
+        GTEST_SKIP() << "needs at least three worker threads";
+    auto const iterations{ worker_threads( work_shop ) + unsigned{ PSI_SWEATER_USE_CALLER_THREAD } };
+    for ( auto round{ 0 }; round < 3; ++round )
+    {
+        hardware_concurrency_t invited{ 0 };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, worker_threads( work_shop ) - 1,
+                []() noexcept {},
+                [&]
+                {
+                    std::this_thread::sleep_for( std::chrono::milliseconds{ 100 } ); // the free workers go to sleep
+                    test_events::let_through = true;
+                    work_shop.spread_the_sweat( iterations, []( std::uint32_t, std::uint32_t ) noexcept { std::this_thread::sleep_for( std::chrono::microseconds{ 500 } ); } );
+                    test_events::let_through = false;
+                    invited = test_events::workers_invited;
+                }
+            )
+        ) << "round " << round;
+        EXPECT_EQ( invited, 1u ) << "round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+#endif // SWEATER_TEST_OVERRIDES_EVENTS
+
+// number_of_items() counts every item that was fired and has not completed,
+// also when there are more of them than hardware_concurrency_t can number (the
+// type is 8 bits wide on Apple and on Arm outside Windows).
+TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "no worker threads";
+    std::uint32_t const items{ 300 };
+    std::atomic<bool> release{ false };
+    std::uint32_t fired{ 0 };
+    for ( ; fired < items; ++fired )
+    {
+        if ( !work_shop.fire_and_forget( [&release]() noexcept { wait_for( [&] { return release.load( std::memory_order_acquire ); } ); } ) )
+            break;
+    }
+    // None has completed: the ones that run wait for the release.
+    auto const counted{ static_cast<std::uint32_t>( work_shop.number_of_items() ) };
+    release.store( true, std::memory_order_release );
+    ASSERT_EQ( fired, items );
+    EXPECT_EQ( counted, items );
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
 
 //------------------------------------------------------------------------------
 } // namespace psi::sweater::generic
