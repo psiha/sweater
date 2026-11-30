@@ -78,36 +78,6 @@ class shop
 public:
     using iterations_t = std::uint32_t;
 
-#if PSI_SWEATER_HMP
-    static bool hmp;
-
-    struct hmp_clusters_info
-    {
-        static auto constexpr max_clusters{ 3 }; // big - medium - little / turbo - big - little (Android state of affairs)
-
-        hardware_concurrency_t cores[ max_clusters ];
-        float                  power[ max_clusters ]; // 'capacity' as in capacity aware scheduling
-    }; // struct hmp_clusters_info
-
-private:
-    struct hmp_config
-    {
-        static auto constexpr max_clusters{ hmp_clusters_info::max_clusters };
-        static auto constexpr max_power   { 128 };
-
-        hardware_concurrency_t cores[ max_clusters ];
-        std::uint8_t           power[ max_clusters ]; // 'capacity' as in capacity aware scheduling
-
-        std::uint8_t number_of_clusters;
-    }; // struct hmp_config
-
-    static hmp_config hmp_clusters;
-
-public:
-#else
-    static bool constexpr hmp{ false };
-#endif
-
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     static std::uint32_t worker_spin_count;
 #if PSI_SWEATER_USE_CALLER_THREAD
@@ -403,10 +373,6 @@ public:
     void set_max_allowed_threads( hardware_concurrency_t max_threads );
 
     hardware_concurrency_t number_of_items() const noexcept;
-
-#if PSI_SWEATER_HMP
-    void configure_hmp( hmp_clusters_info config, std::uint8_t number_of_clusters );
-#endif // PSI_SWEATER_HMP
 
 private:
     void create_pool( hardware_concurrency_t size );

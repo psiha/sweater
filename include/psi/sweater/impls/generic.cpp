@@ -94,11 +94,6 @@ namespace
     }
 } // anonymous namespace
 
-#if PSI_SWEATER_HMP
-bool shop::hmp = true;
-shop::hmp_config shop::hmp_clusters;
-#endif
-
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 #ifdef __ANDROID__
 // The historical Android value, tuned against that platform's slow thread
@@ -1020,10 +1015,6 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
 #if defined( __linux ) // also on Android
     if ( !success )
     {
-#   if PSI_SWEATER_HMP // Disable HMP to get all workers queried
-        auto hmp_setting{ hmp };
-        hmp = false;
-#   endif // PSI_SWEATER_HMP
 #   if PSI_SWEATER_USE_CALLER_THREAD
         auto const caller_id{ ::gettid() };
 #   endif // PSI_SWEATER_USE_CALLER_THREAD
@@ -1045,9 +1036,6 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
                 }
             }
         );
-#   if PSI_SWEATER_HMP
-        hmp = hmp_setting;
-#   endif // PSI_SWEATER_HMP
     }
 #endif // __linux
     return success;
@@ -1071,10 +1059,6 @@ bool shop::bind_worker
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
         succeeded |= thrd_lite::thread::bind_to_cpu( thread.thread_id_, mask );
 #       else
-#       if PSI_SWEATER_HMP // Disable HMP to get all workers queried
-        auto hmp_setting{ hmp };
-        hmp = false;
-#       endif // PSI_SWEATER_HMP
         int result{ 2 };
         spread_the_sweat
         (
@@ -1090,9 +1074,6 @@ bool shop::bind_worker
                 }
             }
         );
-#       if PSI_SWEATER_HMP
-        hmp = hmp_setting;
-#       endif // PSI_SWEATER_HMP
         BOOST_ASSERT( result != 2 );
         succeeded |= ( result == 1 ); // the bool of thread::bind_to_cpu()
 #       endif // EWS or spread version
@@ -1125,7 +1106,6 @@ void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
         tickets += ( slots_[ slot ].gate.load( std::memory_order_relaxed ) & spread_slot::ticket_bit ) != 0;
 #endif // !NDEBUG
     BOOST_ASSERT_MSG( queue_.empty() || ( number_of_items() <= tickets + number_of_worker_threads() ), "Cannot change parallelism level while items are in queue." );
-    BOOST_ASSERT_MSG( !hmp          , "Cannot change number of workers directly when HMP is enabled" );
     stop_and_destroy_pool();
     create_pool( max_threads - PSI_SWEATER_USE_CALLER_THREAD );
 }
@@ -1138,51 +1118,6 @@ hardware_concurrency_t shop::number_of_items() const noexcept
     return work_items_.load( std::memory_order_acquire );
 #endif
 }
-
-#if PSI_SWEATER_HMP
-PSI_COLD
-void shop::configure_hmp( hmp_clusters_info const config, std::uint8_t const number_of_clusters )
-{
-    BOOST_ASSERT( number_of_clusters <= config.max_clusters );
-    hmp_clusters.number_of_clusters = number_of_clusters;
-
-    hardware_concurrency_t number_of_cores{ 0 };
-
-    float cluster_capacities[ config.max_clusters ];
-    float total_power{ 0 };
-    for ( auto cluster{ 0 }; cluster < number_of_clusters; ++cluster )
-    {
-        hmp_clusters.cores[ cluster ] = config.cores[ cluster ];
-        cluster_capacities[ cluster ] = config.power[ cluster ];
-        number_of_cores += hmp_clusters.cores[ cluster ];
-        total_power     += cluster_capacities[ cluster ];
-    }
-
-    std::uint8_t final_total_power{ 0 };
-    for ( auto cluster{ 0 }; cluster < number_of_clusters; ++cluster )
-    {
-        hmp_clusters.power[ cluster ] = static_cast<std::uint8_t>( cluster_capacities[ cluster ] / total_power * hmp_config::max_power );
-        final_total_power += hmp_clusters.power[ cluster ];
-    }
-    BOOST_ASSERT // max integer rounding error
-    (
-        final_total_power >= ( hmp_config::max_power - ( number_of_clusters - 1 ) ) &&
-        final_total_power <= ( hmp_config::max_power + ( number_of_clusters - 1 ) )
-    );
-    auto const  overflow_err{ static_cast<std::uint8_t>( std::max( 0, final_total_power     - hmp_config::max_power ) ) };
-    auto const underflow_err{ static_cast<std::uint8_t>( std::max( 0, hmp_config::max_power - final_total_power     ) ) };
-    hmp_clusters.power[ number_of_clusters - 1 ] -=  overflow_err;
-    hmp_clusters.power[ 0                      ] += underflow_err;
-
-    final_total_power -=  overflow_err;
-    final_total_power += underflow_err;
-    BOOST_ASSERT( final_total_power == hmp_config::max_power );
-
-    hmp = !thrd_lite::slow_thread_signals;
-
-    create_pool( number_of_cores - PSI_SWEATER_USE_CALLER_THREAD );
-}
-#endif // PSI_SWEATER_HMP
 
 PSI_COLD
 void shop::create_pool( hardware_concurrency_t const size )
