@@ -23,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 //------------------------------------------------------------------------------
@@ -1201,6 +1202,60 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
         auto const above{ peak_items.load() - std::min( peak_items.load(), baseline.load() ) };
         EXPECT_LE( above, 2 * everyone ) << "entries piled up: a ticket and a running spread per thread are expected";
         break;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// A spread nested in an outer spread that is narrower than the pool (here two
+// iterations, one helper) gets the idle workers that the outer one leaves:
+// the first inner spread starts, as a rule, before the outer one has its
+// helper, its pieces wait until three threads took part in it, and the other
+// outer iteration waits for that too, so its caller never gets to a second
+// piece and nobody else runs out of work: only helpers that it invites at its
+// start can make it.
+TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 6 )
+        GTEST_SKIP() << "needs at least six worker threads";
+
+    constexpr unsigned wanted    { 3 };
+    auto const         iterations{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) * 16 };
+    for ( auto round{ 0 }; round < 20; ++round )
+    {
+        ASSERT_TRUE( settles( work_shop ) );
+        std::atomic<bool> first    { true  };
+        std::atomic<bool> timed_out{ false };
+        thread_set        first_inner, second_inner;
+        auto const inner{ [ & ]( thread_set & threads ) noexcept
+        {
+            work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+            {
+                threads.add_current();
+                if ( !wait_for( [ & ] { return threads.size() >= wanted; }, std::chrono::seconds{ 5 } ) )
+                    timed_out.store( true, std::memory_order_relaxed );
+            } );
+        } };
+        work_shop.spread_the_sweat( 2, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            for ( auto outer{ start }; outer < end; ++outer )
+            {
+                if ( first.exchange( false, std::memory_order_acq_rel ) )
+                {
+                    inner( first_inner );
+                }
+                else
+                {
+                    wait_for( [ & ] { return first_inner.size() >= wanted; }, std::chrono::seconds{ 5 } );
+                    inner( second_inner );
+                }
+            }
+        } );
+        EXPECT_GE( first_inner .size(), wanted ) << "round " << round;
+        EXPECT_GE( second_inner.size(), wanted ) << "round " << round;
+        // A spread that invited nobody at its start gets its helpers only after
+        // its caller gave up waiting in the first piece.
+        EXPECT_FALSE( timed_out.load() ) << "a piece waited in vain for three threads, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }

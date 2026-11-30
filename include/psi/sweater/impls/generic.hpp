@@ -614,8 +614,14 @@ private:
     void queue_ticket( spread_slot & ) noexcept;
 
     // Wakes up to count workers for the spread open in the slot, given
-    // whether its ticket was queued just now (see generic.cpp).
-    void wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
+    // whether its ticket was queued just now (see generic.cpp). Returns how
+    // many it woke.
+    hardware_concurrency_t wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
+
+    // The nesting rule (see generic.cpp): whether it invited a worker, left
+    // the idle workers to the spread around this one, or found none idle.
+    enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
+    invite_result invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
@@ -699,6 +705,9 @@ private:
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
     void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+
+    hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
+    bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
 
 #if defined( __ANDROID__ )
     // Partial fix attempt for slow thread synchronization on older Android
