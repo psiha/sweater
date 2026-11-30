@@ -33,9 +33,6 @@
 #elif defined( _WIN32 ) && !defined( PSI_SWEATER_IMPL )
 #   define PSI_SWEATER_IMPL windows
 #	include "impls/windows.hpp"
-#elif defined( _OPENMP ) && !defined( PSI_SWEATER_IMPL )
-#   define PSI_SWEATER_IMPL openmp
-#	include "impls/openmp.hpp"
 #elif defined( PSI_SWEATER_IMPL )
 #include <boost/preprocessor/stringize.hpp>
 #	include BOOST_PP_STRINGIZE( impls/PSI_SWEATER_IMPL.hpp )

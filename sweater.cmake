@@ -28,7 +28,6 @@ set( sources_impls
     ${src_root}/impls/generic_config.hpp
     ${src_root}/impls/libuv.cpp
     ${src_root}/impls/libuv.hpp
-    ${src_root}/impls/openmp.hpp
     ${src_root}/impls/single_threaded.hpp
     ${src_root}/impls/windows.hpp
 )
@@ -38,7 +37,7 @@ list( APPEND sweater_sources ${sources_impls} )
 # its own (PSI_SWEATER_IMPL=generic to run the own thread pool on Windows /
 # Apple, say, to compare it against the native one). Only then does the generic
 # pool's .cpp have to be compiled on those platforms.
-set( PSI_SWEATER_IMPL "" CACHE STRING "Override the psi::sweater implementation (generic/windows/apple/libuv/openmp/single_threaded); empty = let the platform choose" )
+set( PSI_SWEATER_IMPL "" CACHE STRING "Override the psi::sweater implementation (generic/windows/apple/libuv/single_threaded); empty = let the platform choose" )
 if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     # Windows and Apple use native impls (windows.hpp / apple.hpp); the generic
     # thread pool's .cpp is excluded from compilation on those platforms.
