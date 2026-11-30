@@ -97,21 +97,25 @@ public:
     bool try_wait() noexcept;
 
 private:
-    using signed_futex_value_t = std::make_signed_t< typename basic_futex<Sharing>::value_type >;
+    // A worker's semaphore holds one token for every item queued on the worker
+    // while the worker runs something else, so the count needs more bits than a
+    // worker index. The futex word has the width of a worker index on Windows,
+    // and nothing waits on value_, so value_ does not use the futex word's type.
+    using token_count_t = std::int32_t;
     // The sleepers of a shared semaphore may come from many processes, more
     // than a worker index counts.
     using sleeper_count_t = std::conditional_t< Sharing == sharing::process_private, hardware_concurrency_t, std::uint32_t >;
 
-    bool try_decrement( signed_futex_value_t & last_value ) noexcept;
+    bool try_decrement( token_count_t & last_value ) noexcept;
     // signal()'s part that runs only when a waiter is in debt (old_value < 0)
-    void signal_in_debt( signed_futex_value_t old_value, hardware_concurrency_t count ) noexcept;
+    void signal_in_debt( token_count_t old_value, hardware_concurrency_t count ) noexcept;
 
 private:
     // Exact sleeper accounting (see futex_semaphore.cpp's design-doc comment):
     // tokens and wake credits are SEPARATE words -- spinners/arrivals contend
     // only on value_, parked workers are woken through credits_ which only the
     // sleep path consumes.
-    std::atomic<signed_futex_value_t>   value_    = 0    ; // token count; negative = sleepers in debt
+    std::atomic<token_count_t>   value_    = 0    ; // token count; negative = sleepers in debt
     basic_futex<Sharing>         credits_  = { 0 }; // wake credits, consumed only by the sleep path
     std::atomic<sleeper_count_t> sleepers_ = 0    ; // exact count of workers parked (or committed to park) on credits_
 }; // class basic_futex_semaphore

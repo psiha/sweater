@@ -143,6 +143,9 @@ if ( NOT ANDROID AND NOT EMSCRIPTEN )
     set_tests_properties( sweater_shared_memory_test PROPERTIES TIMEOUT 300 )
 endif()
 
+# psi::thrd_lite::semaphore: a token count that holds many more tokens than threads.
+sweater_add_test( sweater_semaphore_test semaphore_test.cpp )
+
 # Pool sizing: follows the process's affinity mask (the test re-launches itself restricted).
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
