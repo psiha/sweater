@@ -47,9 +47,7 @@ semaphore_stats semaphore_stats_so_far() noexcept { return { sema_signals.load( 
 #ifndef NDEBUG
 semaphore::~semaphore() noexcept
 {
-#if 0 // need not hold on early destruction (when workers exit before waiting)
-    BOOST_ASSUME( value_   == 0 );
-#endif
+    // value_ need not be zero: on early destruction workers exit before waiting.
     BOOST_ASSUME( waiters_ == 0 );
 }
 #endif // !NDEBUG
@@ -63,9 +61,8 @@ void semaphore::signal( hardware_concurrency_t const count ) noexcept
     auto const old_value{ value_.fetch_add( count, std::memory_order_release ) };
     if ( old_value > 0 )
     {
-#   if 0 // for tiny work waiters_ can already increment/appear after the fetch_add
-        BOOST_ASSUME( waiters_ == 0 );
-#   endif // disabled
+        // waiters_ need not be zero: for tiny work a waiter can appear after the
+        // fetch_add.
         return;
     }
 #if PSI_SWEATER_EXACT_WORKER_SELECTION

@@ -52,9 +52,6 @@
 #include <span>
 #endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <type_traits>
-#if 0 // sacrifice standard conformance to avoid the overhead of system_error
-#include <system_error>
-#endif // disabled
 //------------------------------------------------------------------------------
 
 // This impl owns its worker threads and so offers a per-worker thread-init hook
@@ -107,9 +104,6 @@ private:
         void const         * p_work              ;
         iterations_t         start_iteration     ;
         iterations_t         end_iteration       ;
-#   if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( _WIN32 ) && !defined( NDEBUG ) && 0 //...mrmlj...only for debugging and overflows work_t's SBO storage
-        worker_thread      * p_thread;
-#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     }; // struct spread_work_base
 
     using work_t = psi::functionoid::callable<void(), worker_traits>;
@@ -155,10 +149,6 @@ public:
         {
             void operator()() noexcept
             {
-#           if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( _WIN32 ) && !defined( NDEBUG ) && 0 //...mrmlj...todo
-                auto const tid{ ::gettid() };
-                BOOST_ASSERT( tid == p_thread->thread_id );
-#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                 BOOST_ASSUME( start_iteration < end_iteration );
                 auto & __restrict work{ *static_cast<std::decay_t<F> *>( const_cast< void * >( p_work ) ) };
                 work( start_iteration, end_iteration );

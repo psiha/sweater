@@ -121,9 +121,7 @@ semaphore_stats semaphore_stats_so_far() noexcept { return { sema_signals.load( 
 template <sharing Sharing>
 basic_futex_semaphore<Sharing>::~basic_futex_semaphore() noexcept
 {
-#if 0 // need not hold on early destruction (when workers exit before waiting)
-    BOOST_ASSUME( value_   == 0 );
-#endif
+    // value_ need not be zero: on early destruction workers exit before waiting.
 #if !defined( _MSC_VER ) // TODO investigate: known to fail on process termination/global shop destruction
     // A shared semaphore keeps the registrations of processes that died while
     // they waited.

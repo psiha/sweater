@@ -1090,11 +1090,7 @@ void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
 
 hardware_concurrency_t shop::number_of_items() const noexcept
 {
-#if 0
-    return queue_.depth();
-#else
     return work_items_.load( std::memory_order_acquire );
-#endif
 }
 
 PSI_COLD
@@ -1370,7 +1366,7 @@ void shop::work_added_untracked( hardware_concurrency_t const items ) noexcept
     work_items_.fetch_add( items, std::memory_order_acquire );
 }
 PSI_SWEATER_LTO_INLINE
-void shop::work_completed(                                    ) noexcept { /*thrd_lite::detail::underflow_checked_dec( work_items_        );*/ work_items_.fetch_sub( 1    , std::memory_order_release ); }
+void shop::work_completed(                                    ) noexcept { work_items_.fetch_sub( 1    , std::memory_order_release ); }
 PSI_WARNING_DISABLE_POP()
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION

@@ -109,13 +109,7 @@ bool thread_impl::set_priority( priority const new_priority ) noexcept
 
 bool thread_impl::bind_to_cpu( [[ maybe_unused ]] affinity_mask const mask ) noexcept
 {
-    // Android does not have pthread_setaffinity_np or pthread_attr_setaffinity_np
-    // and there seems to be no way of detecting its presence.
-#if 0
-    return pthread_setaffinity_np( get_id(), sizeof( mask.value_ ), &mask.value_ ) == 0;
-#elif 0
-    return bind_to_cpu( pthread_getthreadid_np( get_id() ), mask ) == 0;
-#elif defined( __APPLE__ )
+#ifdef __APPLE__
     // Best effort (see affinity_mask): the advisory affinity tag. Honored (as
     // a hint) on Intel Macs; Apple Silicon returns KERN_NOT_SUPPORTED.
     ::thread_affinity_policy_data_t policy{ .affinity_tag = mask.tag_ };
@@ -126,6 +120,9 @@ bool thread_impl::bind_to_cpu( [[ maybe_unused ]] affinity_mask const mask ) noe
         THREAD_AFFINITY_POLICY_COUNT
     ) == KERN_SUCCESS;
 #else
+    // pthread_setaffinity_np is not used: Android has neither it nor
+    // pthread_attr_setaffinity_np and there seems to be no way of detecting its
+    // presence. On Linux a thread is bound by its id (the overload below).
     return false;
 #endif
 }
