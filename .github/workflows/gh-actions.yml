@@ -78,15 +78,24 @@ jobs:
         echo "source-dir=${GITHUB_WORKSPACE}" >> "$GITHUB_OUTPUT"
 
     - name: Configure CMake
-      run: >
-        cmake -B ${{ steps.strings.outputs.build-output-dir }}
-        ${{ matrix.config.gen }}
-        -DCMAKE_CXX_COMPILER=${{ matrix.config.cxx }}
-        -DCMAKE_C_COMPILER=${{ matrix.config.cc }}
-        -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }}
-        -DPSI_SWEATER_IMPL=${{ matrix.config.impl }}
-        -S ${{ steps.strings.outputs.source-dir }}
+      # Configuring downloads dependencies from GitHub, which sometimes answers
+      # with an HTTP error when many jobs ask at once. A failed download leaves
+      # an empty file behind, so a retry starts from an empty build directory.
+      shell: bash
+      run: |
+        for attempt in 1 2 3 4; do
+          cmake -B "${{ steps.strings.outputs.build-output-dir }}" \
+            ${{ matrix.config.gen }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.config.cxx }} \
+            -DCMAKE_C_COMPILER=${{ matrix.config.cc }} \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }} \
+            -DPSI_SWEATER_IMPL=${{ matrix.config.impl }} \
+            -S "${{ steps.strings.outputs.source-dir }}" && exit 0
+          rm -rf "${{ steps.strings.outputs.build-output-dir }}"
+          sleep $(( attempt * 20 ))
+        done
+        exit 1
 
     - name: Build
       run: cmake --build ${{ steps.strings.outputs.build-output-dir }} --config ${{ matrix.build_type }} -j
