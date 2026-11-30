@@ -35,6 +35,10 @@
 
 #include <cstdint>
 #include <type_traits>
+
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif // Apple
 //------------------------------------------------------------------------------
 namespace psi::sweater::queues
 {
@@ -55,7 +59,11 @@ private:
         static constexpr size_t INITIAL_IMPLICIT_PRODUCER_HASH_SIZE = 16;
 
         static constexpr size_t EXPLICIT_CONSUMER_CONSUMPTION_QUOTA_BEFORE_ROTATE = 128;
-#   if !defined( __linux__ ) || defined( __ANDROID__ ) // leave the huge default for servers
+        // With a limit, fire_and_forget() fails once a worker's sub-queue is
+        // full, which happens when all workers stay busy. Desktops and servers
+        // keep moodycamel's practically unlimited default. Android and Apple's
+        // embedded systems keep the limit to bound the memory of the queue.
+#   if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && !TARGET_OS_OSX )
         static constexpr size_t MAX_SUBQUEUE_SIZE = 4096;
 #   endif
 
