@@ -580,9 +580,15 @@ private:
     // shared semaphore to signal, signals count. Waking a sleeping worker is
     // a system call, signalling one that is awake is not. The queued work the
     // caller wants them for has to be queued before the call (see the idle
-    // set).
+    // set). With a slot, each claimed worker is handed an invitation to the
+    // spread open in it, on its own queue, instead of a bare signal.
     static constexpr hardware_concurrency_t no_worker{ static_cast<hardware_concurrency_t>( -1 ) };
-    hardware_concurrency_t wake_idle( hardware_concurrency_t count, hardware_concurrency_t skip = no_worker ) noexcept;
+    hardware_concurrency_t wake_idle( hardware_concurrency_t count, hardware_concurrency_t skip = no_worker, spread_slot * p_slot = nullptr ) noexcept;
+
+    // Queues the slot's one ticket (see spread_slot in generic.cpp): on the
+    // calling worker's own queue, without a signal, if it is a worker of this
+    // shop.
+    void queue_ticket( spread_slot & ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
@@ -593,10 +599,11 @@ private:
     // matching in_flight_dec() anywhere (spread_the_sweat is synchronous --
     // the caller is blocked until every iteration has run, so there is no
     // fire-and-move-on window for in_flight_count()/wait_until_idle() to
-    // observe). What a spread may leave queued after it returns are
-    // invitations to help (see spread_with_helpers()): they are counted in
-    // number_of_items() until a worker discards them, and they run none of
-    // the caller's work. Routing spread through the tracked
+    // observe). What a spread may leave queued after it returns is the
+    // ticket of its slot (see spread_with_helpers()): it is counted in
+    // number_of_items() until a worker discards it (or uses it for the next
+    // spread in the slot), and it runs none of the caller's work. Routing
+    // spread through the tracked
     // work_added() above would increment the counter once per dispatched part
     // (or once per call, depending on the code path) with nothing to ever
     // decrement it back -- a permanent leak.
@@ -641,8 +648,8 @@ private:
     // dispatch path. For the same reason an item must never be left queued
     // only behind a worker that is busy running something else while other
     // workers sleep: enqueue_on() then wakes an idle one, which steals it (see
-    // the idle set below). spread_the_sweat is unaffected: it targets workers
-    // explicitly and wakes the first one it uses (which wakes the rest).
+    // the idle set below). spread_the_sweat is unaffected: it hands its
+    // invites to idle workers explicitly (see wake_idle()).
     worker_thread & next_dispatch_target() noexcept;
     bool            enqueue_fire        ( work_t && ) noexcept;
     bool            enqueue_on          ( worker_thread &, work_t && ) noexcept;
@@ -663,7 +670,7 @@ private:
     // item: executing_ does (see enqueue_on()).
     void set_idle             ( hardware_concurrency_t worker_index ) noexcept; // followed by a fence
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
-    bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it and signals it
+    bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
     void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
 
 #if defined( __ANDROID__ )
@@ -704,9 +711,6 @@ private:
     ///                                       (12.10.2016.) (Domagoj Saric)
     my_queue queue_;
 
-    // Invitations to help with a spread that are still queued (see
-    // spread_with_helpers()).
-    std::atomic<std::uint32_t> queued_helpers_ = 0;
     // The slots through which the workers reach the spreads (see spread_slot
     // in generic.cpp): allocated with the pool, so they outlive every queue
     // entry that names one (the pool drains its queue before it frees them).
