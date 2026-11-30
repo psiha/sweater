@@ -1169,6 +1169,69 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
     }
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
+
+// A worker that was busy when a spread started takes the spread's ticket once
+// it is free. While seats are left it puts the ticket back and wakes the next
+// workers before it joins, so the caller never waits for a helper that is
+// waking others. Here the one free worker is busy with a fired item when the
+// spread starts (so the spread has nobody to invite), is let go by the
+// spread's first piece, and is held up while it passes the wake on: had it
+// joined first, the caller would wait as long at the end of its spread.
+TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesOthers )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+
+    // The fired item outlives the spread, so its flags outlive the rounds,
+    // and each round waits for the item to finish before the next one
+    // starts.
+    std::atomic<bool> busy     { false };
+    std::atomic<bool> let_go   { false };
+    std::atomic<bool> fired    { false };
+    std::atomic<bool> item_done{ false };
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        steady::duration took{};
+        busy     .store( false, std::memory_order_relaxed );
+        let_go   .store( false, std::memory_order_relaxed );
+        fired    .store( false, std::memory_order_relaxed );
+        item_done.store( false, std::memory_order_relaxed );
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, 1,
+                []() noexcept {},
+                [&]
+                {
+                    test_events::let_through = true;
+                    fired.store( work_shop.fire_and_forget( [&]() noexcept
+                    {
+                        busy.store( true, std::memory_order_release );
+                        wait_for( [&] { return let_go.load( std::memory_order_acquire ); }, std::chrono::seconds{ 2 } );
+                        item_done.store( true, std::memory_order_release );
+                    } ), std::memory_order_relaxed );
+                    wait_for( [&] { return busy.load( std::memory_order_acquire ); }, std::chrono::seconds{ 2 } );
+                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    auto const start{ steady::now() };
+                    work_shop.spread_the_sweat( 8, [&]( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        let_go.store( true, std::memory_order_release );
+                        std::this_thread::sleep_for( std::chrono::milliseconds{ 2 } );
+                    } );
+                    took = steady::now() - start;
+                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::let_through = false;
+                }
+            )
+        ) << "round " << round;
+        EXPECT_TRUE( wait_for( [&] { return item_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 4 } ) ) << "the fired item did not finish, round " << round;
+        EXPECT_TRUE( fired.load( std::memory_order_relaxed ) && busy.load( std::memory_order_relaxed ) ) << "round " << round;
+        EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
 #if PSI_SWEATER_USE_CALLER_THREAD
