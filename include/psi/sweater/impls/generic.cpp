@@ -282,6 +282,23 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     // after this.
     void close_to_newcomers() noexcept { gate.fetch_and( ~seats_mask, std::memory_order_relaxed ); }
 
+    // Called by a participant that sees fewer unclaimed pieces than seats: a
+    // helper that joins needs a piece of its own, and a helper that is woken
+    // for a seat passes the wake on to as many more as there are seats. So
+    // the seats follow the cursor down, and a spread of tiny pieces that its
+    // participants have nearly claimed wakes nobody else. Returns the seats
+    // left, which only ever go down while the spread runs.
+    hardware_concurrency_t limit_seats( hardware_concurrency_t const most ) noexcept
+    {
+        auto current{ gate.load( std::memory_order_relaxed ) };
+        while ( seats_of( current ) > most )
+        {
+            if ( gate.compare_exchange_weak( current, ( current & ~seats_mask ) | ( gate_t{ most } << seats_shift ), std::memory_order_relaxed, std::memory_order_relaxed ) )
+                return most;
+        }
+        return seats_of( current );
+    }
+
     // Closes the slot to newcomers (if the last piece did not already see to
     // it) and waits for the helpers that joined to leave. A thread that is
     // not a worker spins first (a short spread is done by the time it would
@@ -391,6 +408,12 @@ void shop::stack_spread::run_pieces( spread_slot & slot, spread_slot const * qui
 {
     auto const enclosing{ spread_slot::running_in };
     spread_slot::running_in = &slot;
+    // The seats are lowered in halving steps, so that the participants write
+    // the gate a few times per spread and not once per piece: a spread keeps
+    // at most twice as many seats as it has unclaimed pieces. The test is
+    // made in iterations, so that a piece costs a multiplication and not a
+    // division.
+    auto seats_bound{ slot.seats() };
     for ( ; ; )
     {
         auto const start{ next.fetch_add( piece_size, std::memory_order_relaxed ) };
@@ -398,7 +421,14 @@ void shop::stack_spread::run_pieces( spread_slot & slot, spread_slot const * qui
             break;
         auto const piece_end{ std::min<cursor_t>( start + piece_size, end ) };
         if ( piece_end == end )
+        {
             slot.close_to_newcomers();
+            seats_bound = 0;
+        }
+        else if ( auto const unclaimed_iterations{ end - piece_end }; unclaimed_iterations <= cursor_t{ seats_bound / 2U } * piece_size )
+        {
+            seats_bound = slot.limit_seats( static_cast<hardware_concurrency_t>( ( unclaimed_iterations + piece_size - 1 ) / piece_size ) );
+        }
         auto   claimed{ piece };
         auto & setup  { claimed.target_as<spread_work_base>() };
         setup.start_iteration = static_cast<iterations_t>( start );
