@@ -30,6 +30,27 @@ namespace psi::sweater::generic
 {
 //------------------------------------------------------------------------------
 
+// Where the shop's events are weak symbols (see generic.cpp), the tests
+// override some of them to count what the shop did.
+#if defined( __GNUC__ )
+#   define SWEATER_TEST_OVERRIDES_EVENTS 1
+namespace test_events
+{
+    std::atomic<std::uint64_t> spreads_without_slot{ 0 };
+    std::atomic<std::uint64_t> worker_wakes        { 0 };
+} // namespace test_events
+namespace events
+{
+    void spread_without_slot( std::uint32_t          iterations   ) noexcept;
+    void worker_sleep_end   ( hardware_concurrency_t worker_index ) noexcept;
+
+    void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
+    void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
+} // namespace events
+#else
+#   define SWEATER_TEST_OVERRIDES_EVENTS 0
+#endif
+
 namespace
 {
     using steady = std::chrono::steady_clock;
@@ -209,6 +230,29 @@ namespace
         void TearDown() override { std::printf( "attempts at taking the pool that had to be repeated: %u\n", repeated_attempts.load() ); }
     }; // class repeated_attempts_report
     [[ maybe_unused ]] auto const * const report{ ::testing::AddGlobalTestEnvironment( new repeated_attempts_report ) };
+
+    // One spread, from a frame of its own: the caller's state of the spread is
+    // at the same address every time it is called from the same frame.
+    BOOST_NOINLINE
+    void spread_once( shop & work_shop, std::uint32_t const iterations, std::atomic<std::uint32_t> & ran, std::atomic<bool> const & returned, std::atomic<std::uint32_t> & after_return ) noexcept
+    {
+        work_shop.spread_the_sweat( iterations, [&]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            if ( returned.load( std::memory_order_acquire ) )
+                after_return.fetch_add( 1, std::memory_order_relaxed );
+            ran.fetch_add( end - start, std::memory_order_relaxed );
+        } );
+    }
+
+    // Overwrites the stack below the caller's frame, where the frames of a
+    // spread it just returned from were.
+    BOOST_NOINLINE
+    void scribble_over_the_stack() noexcept
+    {
+        volatile unsigned char trap[ 8192 ];
+        for ( auto & byte : trap )
+            byte = 0xA5;
+    }
 
     // Runs work on one of the pool's workers and waits for it.
     template <typename Work>
@@ -521,9 +565,8 @@ TEST( NestedSpread, SpreadsFromOutsideAndFromWorkersMix )
     auto const iterations     { std::uint32_t{ 512 } };
     auto const spreaders      { std::min( worker_threads( work_shop ), 2u ) };
     auto const outside_spreads{ 2000 };
-    // A spreader also stops by itself: a caller that waits for its own spread
-    // takes items from the queue, so a spreader may end up running on this
-    // thread, which then is not there to tell it to stop.
+    // A spreader also stops by itself, so that the test ends even if this
+    // thread fails before it tells the spreaders to stop.
     auto const nested_limit   { 20000 };
 
     std::atomic<bool>          stop          { false };
@@ -606,6 +649,179 @@ TEST( NestedSpread, SpreadingOverAndOverOnABusyPoolLeavesNothingBehind )
         } );
         EXPECT_GT( threads.size(), 1u );
     }
+}
+
+// Spreads made while every worker is taken leave their queue entries behind
+// until long after the spreads have returned, and the workers get to them while
+// the same caller, from the same stack frame, is in the middle of later spreads.
+// The state of a spread is on its caller's stack (see stack_spread in
+// generic.cpp), at the same address every time round the loop here, and the
+// stack is overwritten after every return: no piece may run after its spread
+// returned, and no spread may return while one of its pieces still runs.
+TEST( NestedSpread, NoWorkerTouchesTheStateOfASpreadThatReturned )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    constexpr std::uint32_t spreads   { 20'000 };
+    constexpr std::uint32_t iterations{ 64     };
+    struct record
+    {
+        std::atomic<std::uint32_t> ran     { 0     };
+        std::atomic<bool         > returned{ false };
+    };
+    auto const                 records{ std::make_unique<record[]>( spreads ) };
+    std::atomic<std::uint32_t> made           { 0 };
+    std::atomic<std::uint32_t> after_return   { 0 };
+    std::atomic<std::uint32_t> wrong_when_done{ 0 };
+    std::thread                caller;
+    ASSERT_TRUE( settles( work_shop ) );
+    auto const pool_was_taken
+    {
+        with_every_worker_taken
+        (
+            work_shop,
+            []() noexcept {},
+            [&]
+            {
+                caller = std::thread
+                {
+                    [&]
+                    {
+                        for ( std::uint32_t spread{ 0 }; spread < spreads; ++spread )
+                        {
+                            auto & mine{ records[ spread ] };
+                            spread_once( work_shop, iterations, mine.ran, mine.returned, after_return );
+                            scribble_over_the_stack();
+                            if ( mine.ran.load( std::memory_order_relaxed ) != iterations )
+                                wrong_when_done.fetch_add( 1, std::memory_order_relaxed );
+                            mine.returned.store( true, std::memory_order_release );
+                            made.store( spread + 1, std::memory_order_release );
+                        }
+                    }
+                };
+                // Let the workers go while the caller is still at it.
+                wait_for( [&] { return made.load( std::memory_order_acquire ) >= spreads / 4; } );
+            }
+        )
+    };
+    if ( caller.joinable() )
+        caller.join();
+    ASSERT_TRUE( pool_was_taken );
+    EXPECT_EQ  ( after_return   .load(), 0u ) << "pieces ran after their spread had returned";
+    EXPECT_EQ  ( wrong_when_done.load(), 0u ) << "spreads returned before all their pieces had run";
+    std::uint32_t wrong_in_the_end{ 0 };
+    for ( std::uint32_t spread{ 0 }; spread < spreads; ++spread )
+        wrong_in_the_end += ( records[ spread ].ran.load( std::memory_order_relaxed ) != iterations );
+    EXPECT_EQ  ( wrong_in_the_end, 0u );
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+namespace
+{
+    // A spread of fan_out iterations, each of which is a spread one level
+    // further down, levels deep; a leaf yields to keep the spreads above it
+    // open a little longer.
+    struct binary_nest
+    {
+        shop             & work_shop;
+        iteration_counts & counts;
+        unsigned           fan_out{ 2 };
+
+        void operator()( unsigned const level, std::uint32_t const prefix ) const noexcept
+        {
+            work_shop.spread_the_sweat( fan_out, [ &, level, prefix ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+            {
+                for ( auto i{ start }; i < end; ++i )
+                {
+                    auto const index{ prefix * fan_out + i };
+                    if ( level == 1 )
+                    {
+                        counts.ran( index, index + 1 );
+                        std::this_thread::yield();
+                    }
+                    else
+                        ( *this )( level - 1, index );
+                }
+            } );
+        }
+    }; // struct binary_nest
+} // anonymous namespace
+
+// Spreads nested deeper than the shop keeps slots for one thread (see
+// spread_slot in generic.cpp): the deeper ones run on their callers, and every
+// leaf still runs exactly once, whether the outermost one starts outside the
+// pool or on one of its workers.
+TEST( NestedSpread, SpreadsDeeperThanAThreadsSlotsRunEveryLeafOnce )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    constexpr unsigned levels{ 10 };
+    constexpr auto     leaves{ std::uint32_t{ 1 } << levels };
+    for ( auto round{ 0 }; round < 10; ++round )
+    {
+        iteration_counts  counts{ leaves };
+        binary_nest const spread{ work_shop, counts };
+        if ( round % 2 )
+            ASSERT_TRUE( run_on_a_worker( work_shop, [ & ]() noexcept { spread( levels, 0 ); } ) ) << "round " << round;
+        else
+            spread( levels, 0 );
+        EXPECT_EQ( counts.not_run_exactly_once(), 0u ) << "round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// More threads outside the pool spread at once, each a spread inside a spread,
+// than the shop has slots for them (64): those that find none run on their
+// callers, and every leaf runs exactly once.
+TEST( NestedSpread, MoreOutsideThreadsThanSharedSlotsSpreadToo )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+
+    constexpr unsigned      outsiders { 64 + 8 };
+    constexpr std::uint32_t fan_out   { 2 };
+    constexpr std::uint32_t leaves    { fan_out * fan_out };
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::vector<std::unique_ptr<iteration_counts>> counts;
+        for ( unsigned outsider{ 0 }; outsider < outsiders; ++outsider )
+            counts.push_back( std::make_unique<iteration_counts>( leaves ) );
+        // A leaf waits (for a bounded time) until every outsider has reached
+        // one, so that the outsiders' spreads are all open at once.
+        std::atomic<unsigned>    at_a_leaf{ 0 };
+        std::vector<std::thread> threads;
+        for ( unsigned outsider{ 0 }; outsider < outsiders; ++outsider )
+        {
+            threads.emplace_back( [ &, outsider ]
+            {
+                auto &            mine{ *counts[ outsider ] };
+                std::atomic<bool> first{ true };
+                work_shop.spread_the_sweat( fan_out, [ & ]( std::uint32_t const outer_start, std::uint32_t const outer_end ) noexcept
+                {
+                    for ( auto outer{ outer_start }; outer < outer_end; ++outer )
+                    {
+                        work_shop.spread_the_sweat( fan_out, [ &, outer ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                        {
+                            if ( first.exchange( false, std::memory_order_relaxed ) ) // once per outsider, on whichever thread runs its first leaf
+                                at_a_leaf.fetch_add( 1, std::memory_order_release );
+                            wait_for( [ & ] { return at_a_leaf.load( std::memory_order_acquire ) >= outsiders; }, std::chrono::seconds{ 2 } );
+                            mine.ran( outer * fan_out + start, outer * fan_out + end );
+                        } );
+                    }
+                } );
+            } );
+        }
+        for ( auto & thread : threads )
+            thread.join();
+        for ( unsigned outsider{ 0 }; outsider < outsiders; ++outsider )
+            EXPECT_EQ( counts[ outsider ]->not_run_exactly_once(), 0u ) << "round " << round << ", outsider " << outsider;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
 
 #if PSI_SWEATER_USE_CALLER_THREAD
