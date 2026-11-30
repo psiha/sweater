@@ -439,20 +439,49 @@ namespace
     //--------------------------------------------------------------------------
     struct nest
     {
-        shop_t                   & shop;
-        unsigned                   fanout;
-        std::atomic<std::uint64_t> leaves{ 0 };
-        std::atomic<std::uint64_t> spreads{ 0 };
+        // A counter per thread (one cache line each): an add to one shared
+        // counter costs more than a 35 ns leaf as soon as a few threads run
+        // leaves at once, and the row would time that counter instead of the
+        // spreads. A piece can be a single leaf, so counting per piece does
+        // not help.
+        struct alignas( 64 ) leaf_count { std::atomic<std::uint64_t> n{ 0 }; };
+        static constexpr unsigned counters{ 256 };
+
+        shop_t                        & shop;
+        unsigned                        fanout;
+        std::unique_ptr<leaf_count[]>   leaf_counts{ std::make_unique<leaf_count[]>( counters ) };
+        // Every spread adds one: apart from the members above, which every
+        // piece reads.
+        alignas( 64 ) std::atomic<std::uint64_t> spreads{ 0 };
+
+        static unsigned counter_of_this_thread() noexcept
+        {
+            static constinit std::atomic<unsigned> next{ 0 };
+            thread_local unsigned const mine{ next.fetch_add( 1, std::memory_order_relaxed ) % counters };
+            return mine;
+        }
+
+        // The leaves run since the last call (not while a spread runs).
+        std::uint64_t take_leaves() noexcept
+        {
+            std::uint64_t sum{ 0 };
+            for ( unsigned i{ 0 }; i < counters; ++i ) sum += leaf_counts[ i ].n.exchange( 0, std::memory_order_relaxed );
+            return sum;
+        }
 
         void level( unsigned const remaining ) noexcept
         {
             spreads.fetch_add( 1, std::memory_order_relaxed );
             shop.spread_the_sweat( fanout, [this, remaining]( iterations_t const b, iterations_t const e ) noexcept
             {
-                for ( auto i{ b }; i < e; ++i )
+                if ( remaining == 1 )
                 {
-                    if ( remaining == 1 ) { spin_work( 32 ); leaves.fetch_add( 1, std::memory_order_relaxed ); }
-                    else                  level( remaining - 1 );
+                    for ( auto i{ b }; i < e; ++i ) spin_work( 32 );
+                    leaf_counts[ counter_of_this_thread() ].n.fetch_add( e - b, std::memory_order_relaxed );
+                }
+                else
+                {
+                    for ( auto i{ b }; i < e; ++i ) level( remaining - 1 );
                 }
             } );
         }
@@ -473,13 +502,13 @@ namespace
             std::uint32_t errors{ 0 };
             n.spreads.store( 0, std::memory_order_relaxed );
             auto const a0{ allocations() };
+            n.take_leaves();
             for ( std::uint32_t r{ 0 }; r < reps; ++r )
             {
-                n.leaves.store( 0, std::memory_order_relaxed );
                 auto const t0{ clk::now() };
                 n.level( c.depth );
                 t.push_back( to_ns( clk::now() - t0 ) );
-                if ( n.leaves.load( std::memory_order_relaxed ) != expected ) ++errors;
+                if ( n.take_leaves() != expected ) ++errors;
             }
             auto const a1{ allocations() };
             auto const total_spreads{ n.spreads.load( std::memory_order_relaxed ) };
