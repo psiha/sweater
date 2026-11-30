@@ -594,6 +594,9 @@ private:
     // whether its ticket was queued just now (see generic.cpp).
     void wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
 
+    // The nesting rule (see generic.cpp): returns whether it invited.
+    bool invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
+
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
     // self_destructed_work wrapper pairs every increment here with an
@@ -676,6 +679,8 @@ private:
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
     void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+
+    hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
 
 #if defined( __ANDROID__ )
     // Partial fix attempt for slow thread synchronization on older Android

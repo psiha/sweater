@@ -175,8 +175,11 @@ struct shop::stack_spread
     // Whoever claims the last piece closes the slot to newcomers: a worker
     // that would join later finds nothing to do, and the caller would have to
     // wait for it to leave all the same (for however long it is kept off its
-    // core).
-    void run_pieces( spread_slot & slot ) const noexcept;
+    // core). The caller of a nested spread that has not invited anybody yet
+    // passes the slot of the spread it is nested in: after each of its pieces
+    // it invites as soon as the nesting rule lets it (see
+    // shop::invite_helpers()).
+    void run_pieces( spread_slot & slot, spread_slot const * quiet_inside = nullptr ) const noexcept;
 
     spread_work_template_t const & piece     ;
     cursor_t               const   end       ;
@@ -247,6 +250,10 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     static_assert( sizeof( hardware_concurrency_t ) <= 2, "joined and seats are 16 bits each" );
 
     static hardware_concurrency_t seats_of( gate_t const gate ) noexcept { return static_cast<hardware_concurrency_t>( ( gate & seats_mask ) >> seats_shift ); }
+
+    // The slot of the spread whose piece this thread runs, if any (set
+    // around stack_spread::run_pieces()).
+    static constinit thread_local spread_slot const * running_in;
 
     hardware_concurrency_t seats() const noexcept { return seats_of( gate.load( std::memory_order_relaxed ) ); }
 
@@ -378,8 +385,12 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     thrd_lite::semaphore done               ; // the owner sleeps here for its helpers to leave
 }; // struct spread_slot
 
-void shop::stack_spread::run_pieces( spread_slot & slot ) const noexcept
+constinit thread_local shop::spread_slot const * shop::spread_slot::running_in{ nullptr };
+
+void shop::stack_spread::run_pieces( spread_slot & slot, spread_slot const * quiet_inside ) const noexcept
 {
+    auto const enclosing{ spread_slot::running_in };
+    spread_slot::running_in = &slot;
     for ( ; ; )
     {
         auto const start{ next.fetch_add( piece_size, std::memory_order_relaxed ) };
@@ -393,7 +404,13 @@ void shop::stack_spread::run_pieces( spread_slot & slot ) const noexcept
         setup.start_iteration = static_cast<iterations_t>( start );
         setup.  end_iteration = static_cast<iterations_t>( piece_end );
         claimed();
+        if ( quiet_inside && !all_claimed() ) [[ unlikely ]]
+        {
+            if ( slot.p_parent->invite_helpers( slot, quiet_inside, false ) )
+                quiet_inside = nullptr;
+        }
     }
+    spread_slot::running_in = enclosing;
 }
 
 void shop::spread_slot::entry::operator()() noexcept
@@ -1082,13 +1099,12 @@ bool shop::spread_with_helpers
     auto const ticket_queued{ slot.publish( spread, wanted ) };
     if ( ticket_queued )
         queue_ticket( slot );
-    // One invite: the helpers invite the rest (see spread_slot::entry). Its
-    // leading fence is the producer half of the idle pairing for the ticket.
-    wake_for_spread( slot, 1, ticket_queued );
+    auto const p_enclosing{ spread_slot::running_in };
+    auto const invited    { invite_helpers( slot, p_enclosing, ticket_queued ) };
 
     events::caller_work_begin( iterations );
     work_added_untracked();
-    spread.run_pieces( slot );
+    spread.run_pieces( slot, invited ? nullptr : p_enclosing );
     work_completed      ();
     events::caller_work_end();
 
@@ -1334,6 +1350,34 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 #endif
 }
 
+// One invite for the spread open in the slot (the helpers invite the rest,
+// see spread_slot::entry), unless the spread that it is nested in can still
+// seat every idle worker: the sleepers then belong to the outer spread, whose
+// invites are on their way to them and whose pieces are the coarser ones, and
+// a ticket of the inner spread is queued for any worker that runs out of work.
+// The caller tests again after each of its pieces (see
+// stack_spread::run_pieces()), so the inner spread turns to inviting within
+// one of its pieces once the outer one is full or has nothing left. An outer
+// spread that is narrower than the idle set leaves workers for the inner one
+// at once. Returns whether it invited.
+// The leading fence of wake_idle() is the producer half of the idle pairing
+// for the ticket queued just before: a top-level spread, and one whose outer
+// spread is closed, always take it. Only the quiet case reads the idle set
+// without it, which is bounded by the test after each piece.
+bool shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing, bool const ticket_queued ) noexcept
+{
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    if ( p_enclosing && ( p_enclosing->p_parent == this ) && !thrd_lite::slow_thread_signals )
+    {
+        auto const outer_seats{ p_enclosing->seats() };
+        if ( outer_seats && ( idle_workers() <= outer_seats ) )
+            return false;
+    }
+#endif // EWS
+    wake_for_spread( slot, 1, ticket_queued );
+    return true;
+}
+
 // With exact worker selection every claimed idle worker is handed an invite.
 // Otherwise the ticket is the only entry and the workers share one semaphore,
 // which is signalled only for a ticket that was queued just now: a ticket that
@@ -1356,6 +1400,17 @@ void shop::wake_for_spread( [[ maybe_unused ]] spread_slot & slot, hardware_conc
         wake_idle( count );
     }
 }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+hardware_concurrency_t shop::idle_workers() const noexcept
+{
+    unsigned idle{ 0 };
+    auto const words{ ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
+    for ( hardware_concurrency_t word{ 0 }; word < words; ++word )
+        idle += static_cast<unsigned>( std::popcount( idle_[ word ].bits.load( std::memory_order_relaxed ) ) );
+    return static_cast<hardware_concurrency_t>( idle );
+}
+#endif // EWS
 
 void shop::queue_ticket( spread_slot & slot ) noexcept
 {
