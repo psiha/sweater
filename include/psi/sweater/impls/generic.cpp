@@ -60,6 +60,7 @@ namespace events
     WEAK void spread_recursive_call    ( hardware_concurrency_t /*worker_index*/, hardware_concurrency_t /*items_in_shop*/                 ) noexcept {}
     WEAK void spread_end               ( hardware_concurrency_t /*helpers*/         , bool /*caller_used*/                                 ) noexcept {}
     WEAK void spread_without_slot      (                                          std::uint32_t /*iterations*/                             ) noexcept {}
+    WEAK void spread_invite            ( hardware_concurrency_t /*workers*/                                                                ) noexcept {}
 
     WEAK void worker_thread_init       ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
 
@@ -398,9 +399,10 @@ void shop::spread_slot::entry::operator()() noexcept
     // left invites two more.
     if ( seats_left && !spread.all_claimed() )
     {
-        if ( is_ticket && slot.put_ticket_back() )
+        auto const ticket_queued{ is_ticket && slot.put_ticket_back() };
+        if ( ticket_queued )
             parent.queue_ticket( slot );
-        parent.wake_idle( std::min<hardware_concurrency_t>( 2, seats_left ), ( this_threads_shop == &parent ) ? this_threads_worker : no_worker, &slot );
+        parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, seats_left ), ticket_queued );
     }
     spread.run_pieces( slot );
     slot.leave();
@@ -1041,11 +1043,12 @@ bool shop::spread_with_helpers
     // A few pieces per participant, see spread_pieces_per_participant.
     auto const piece_size{ std::max<iterations_t>( 1, iterations / ( static_cast<iterations_t>( wanted + 1 ) * spread_pieces_per_participant ) ) };
     stack_spread const spread{ .piece = work_part_template, .end = iterations, .piece_size = piece_size };
-    if ( slot.publish( spread, wanted ) )
+    auto const ticket_queued{ slot.publish( spread, wanted ) };
+    if ( ticket_queued )
         queue_ticket( slot );
     // One invite: the helpers invite the rest (see spread_slot::entry). Its
     // leading fence is the producer half of the idle pairing for the ticket.
-    wake_idle( 1, caller_is_worker ? this_threads_worker : no_worker, p_slot );
+    wake_for_spread( slot, 1, ticket_queued );
 
     events::caller_work_begin( iterations );
     work_added_untracked();
@@ -1293,6 +1296,29 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 #else
     BOOST_UNREACHABLE();
 #endif
+}
+
+// With exact worker selection every claimed idle worker is handed an invite.
+// Otherwise the ticket is the only entry and the workers share one semaphore,
+// which is signalled only for a ticket that was queued just now: a ticket that
+// was already queued was signalled when it was, and a worker that takes a
+// signal empties the queue before it waits again. So spreads made while every
+// worker is busy leave one signal behind, not one each.
+void shop::wake_for_spread( [[ maybe_unused ]] spread_slot & slot, hardware_concurrency_t const count, [[ maybe_unused ]] bool const ticket_queued ) noexcept
+{
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    if ( !thrd_lite::slow_thread_signals )
+    {
+        events::spread_invite( count );
+        wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
+        return;
+    }
+#endif // EWS
+    if ( ticket_queued )
+    {
+        events::spread_invite( count );
+        wake_idle( count );
+    }
 }
 
 void shop::queue_ticket( spread_slot & slot ) noexcept
