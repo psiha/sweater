@@ -30,6 +30,11 @@ jobs:
           # The library's own pool on the platforms whose default is the OS pool.
           - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
           - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }
+          # Windows on Arm. The runner also runs ARM64EC binaries natively.
+          - { os: windows-11-arm, name: MSVC-ARM64-Generic,    cc: msvc, cxx: msvc, gen: '',                         impl: generic }
+          - { os: windows-11-arm, name: Clang-CL-ARM64,        cc: msvc, cxx: msvc, gen: '-T ClangCL'                              }
+          - { os: windows-11-arm, name: MSVC-ARM64EC-Generic,  cc: msvc, cxx: msvc, gen: '-A ARM64EC',               impl: generic }
+          - { os: windows-11-arm, name: Clang-CL-ARM64EC,      cc: msvc, cxx: msvc, gen: '-A ARM64EC -T ClangCL'                   }
         build_type: [Debug, Release]
 
     steps:
