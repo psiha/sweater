@@ -111,6 +111,7 @@ namespace
     } const sema_stats_printer_instance;
 } // anonymous namespace
 #define PSI_SEMA_COUNT( which ) which.fetch_add( 1, std::memory_order_relaxed )
+semaphore_stats semaphore_stats_so_far() noexcept { return { sema_signals.load( std::memory_order_relaxed ), sema_wake_syscalls.load( std::memory_order_relaxed ), sema_parks.load( std::memory_order_relaxed ) }; }
 #else
 #define PSI_SEMA_COUNT( which )
 #endif // PSI_SWEATER_SEMA_STATS

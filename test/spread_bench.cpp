@@ -36,25 +36,42 @@
 ///                 iterations of 1 us: spreads of real work.
 ///   ramp          W3: one spread of 50 us, 200 us, 1 ms and 10 ms in all, as
 ///                 many iterations as participants: how fast helpers arrive.
+///                 The work and ramp rows run twice, on a pool whose workers
+///                 still spin after the previous repetition (pool=spinning: a
+///                 loop that spreads again and again) and on one whose workers
+///                 have gone to sleep (pool=parked, --settle-us before each
+///                 repetition: how fast helpers arrive at a sleeping pool).
 ///   nested_work   N4: depth 2, fan-out = participants, 20 us leaves; N5: depth
 ///                 3, fan-out 8, 100 us leaves; N6: an outer spread of 4, each
 ///                 an inner one of 256 x 20 us (the outer one narrower than the
 ///                 pool: the inner ones must use the rest).
 ///   after_short   B2: a 10 us spread, then at once a 10 ms one: what an earlier
 ///                 spread leaves behind must not cost the next one its helpers.
+///                 Each repetition starts on a parked pool (--settle-us), so
+///                 that the row does not depend on the scenario run before it.
 ///   freed         B3: every thread of the pool held for 5 ms while a 100 ms
 ///                 spread starts: workers that become free must join it.
 ///   fire_busy     F4: fired items while 1 and 4 other threads spread W1.
 ///   concurrent    C1-C3: 4, 12 and 80 outside threads spreading W1 at once.
-///   wakes         F5: worker wake-ups and items run per fired item (serial and
-///                 burst) and per small spread, where the shop's events can be
-///                 overridden (weak symbols: not on Windows).
+///   wakes         F5: per fired item (serial and burst) and per small spread,
+///                 the items the workers ran and how often a worker came back
+///                 from waiting for work (mostly without having slept), where
+///                 the shop's events can be overridden (weak symbols: not on
+///                 Windows); and, in a build with PSI_SWEATER_SEMA_STATS, how
+///                 often a thread went to sleep on a semaphore and how often a
+///                 signal had to wake one (a system call each).
 /// Every scenario also reports heap allocations (operator new calls, counted by
 /// the replacement operators below) per spread or per fired item. Every spread
 /// row with work in it reports its participants (threads that ran at least one
 /// iteration: mean, p10, min) and when the 2nd, the half-th and the last of
-/// them ran their first iteration (ns after the call, p50/p99/max).
+/// them ran their first iteration (ns after the call, p50/p99/max), and, where
+/// the shop's events can be overridden, how long the caller waited for its
+/// helpers after its own last piece (caller_join_ns).
 /// Work is spin_work() calibrated at start-up to the stated ns per iteration.
+/// The speedup columns divide that nominal one-thread time of the work by the
+/// measured time. The work is a dependent multiply chain, which both hardware
+/// threads of a core run at nearly full speed, so it scales with the hardware
+/// threads, not the cores: compare it between revisions, not to a core count.
 ///
 /// Output: one line per result, `scenario [params] key=value ...`, so that two
 /// runs can be diffed or grepped. The header line names the git revision and
@@ -73,6 +90,8 @@
 ///   --background-load=N  N threads spinning at the default priority for the
 ///                  whole run: the arm in which preemption shows (run the other
 ///                  arm under SCHED_FIFO, e.g. chrt -f 50)
+///   --settle-us=N  how long the parked rows sleep before each repetition so
+///                  that the workers go to sleep (default 3000)
 /// For an A/B: build both revisions with the same compiler and flags (copy this
 /// file and its block in test/CMakeLists.txt onto each), run them alternately on
 /// the same quiet machine, compare medians (p50) first, and count a difference
@@ -131,6 +150,13 @@
 // 7 = 6, and a nested spread leaves the sleepers to the spread around it.
 #ifndef SWEATER_BENCH_SPREAD_MECHANISM
 #   define SWEATER_BENCH_SPREAD_MECHANISM 0
+#endif
+// Set by test/CMakeLists.txt where the library can report its semaphores'
+// counts so far (only a build with PSI_SWEATER_SEMA_STATS counts).
+#if defined( SWEATER_BENCH_SEMAPHORE_STATS ) && defined( PSI_SWEATER_SEMA_STATS )
+#   define SWEATER_BENCH_SLEEPS 1
+#else
+#   define SWEATER_BENCH_SLEEPS 0
 #endif
 #if defined( __GNUC__ )
 #   define SWEATER_BENCH_EVENTS 1
@@ -213,8 +239,11 @@ namespace
         std::atomic<std::uint64_t> worker_wakes        { 0 };
         std::atomic<std::uint64_t> worker_items        { 0 };
         std::atomic<std::uint64_t> spreads_without_slot{ 0 };
+        std::atomic<bool>          time_joins          { false };
+        std::vector<double>        join_ns; // written by the one thread whose joins are timed
     }; // struct shop_events
-    constinit shop_events events_seen{ .available = defined_events };
+    shop_events events_seen{ .available = defined_events };
+    thread_local std::chrono::steady_clock::time_point join_started;
 } // anonymous namespace
 
 #if SWEATER_BENCH_EVENTS
@@ -223,10 +252,14 @@ namespace psi::sweater::generic::events
     void worker_sleep_end   ( hardware_concurrency_t ) noexcept;
     void worker_work_begin  ( hardware_concurrency_t ) noexcept;
     void spread_without_slot( std::uint32_t          ) noexcept;
+    void caller_join_begin  ( bool                   ) noexcept;
+    void caller_join_end    (                        ) noexcept;
 
     void worker_sleep_end   ( hardware_concurrency_t ) noexcept { events_seen.worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
     void worker_work_begin  ( hardware_concurrency_t ) noexcept { events_seen.worker_items        .fetch_add( 1, std::memory_order_relaxed ); }
     void spread_without_slot( std::uint32_t          ) noexcept { events_seen.spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
+    void caller_join_begin  ( bool                   ) noexcept { if ( events_seen.time_joins.load( std::memory_order_relaxed ) ) join_started = std::chrono::steady_clock::now(); }
+    void caller_join_end    (                        ) noexcept { if ( events_seen.time_joins.load( std::memory_order_relaxed ) ) events_seen.join_ns.push_back( std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - join_started ).count() ); }
 } // namespace psi::sweater::generic::events
 #endif // SWEATER_BENCH_EVENTS
 
@@ -246,6 +279,7 @@ namespace
         std::string only;
         std::uint64_t seed      { 0 };
         unsigned    background{ 0 };
+        unsigned    settle_us { 3000 };
 
         bool wants( std::string_view const name ) const
         {
@@ -878,7 +912,9 @@ namespace
     //--------------------------------------------------------------------------
     // work (W1, W2): spreads of real work
     //--------------------------------------------------------------------------
-    void bench_work_row( shop_t & shop, options const & opt, char const * const id, iterations_t const iterations, double const ns_per_iteration, std::uint32_t const reps_wanted )
+    enum class pool_state { spinning, parked };
+
+    void bench_work_row( shop_t & shop, options const & opt, char const * const id, iterations_t const iterations, double const ns_per_iteration, std::uint32_t const reps_wanted, pool_state const state )
     {
         auto const rounds{ rounds_for( ns_per_iteration ) };
         auto const body  { [rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( rounds ); } };
@@ -890,22 +926,32 @@ namespace
         allocs = 0;
         std::vector<double> t; t.reserve( reps );
         participation p{ half };
+        events_seen.join_ns.clear(); events_seen.join_ns.reserve( reps );
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
+            // A settle time lets the workers park: the spread then starts on a sleeping pool.
+            if ( state == pool_state::parked ) std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } );
+            events_seen.time_joins.store( true, std::memory_order_relaxed );
             t.push_back( timed_spread( shop, *a, allocs, iterations, body ) );
+            events_seen.time_joins.store( false, std::memory_order_relaxed );
             p.add( a->collect( half ) );
         }
         auto const serial{ ns_per_iteration * iterations };
         auto const s{ summarize( t ) };
-        std::println( "work [{} iterations={} ns_per_iteration={:.0f} reps={}] {} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
-            id, iterations, ns_per_iteration, reps, fmt_summary( "ns", s ), serial / s.p50, p.format(), static_cast<double>( allocs ) / reps );
+        std::println( "work [{} iterations={} ns_per_iteration={:.0f} reps={} pool={}] {} speedup_p50={:.2f} {} allocs_per_spread={:.3f} {}",
+            id, iterations, ns_per_iteration, reps, ( state == pool_state::parked ) ? std::format( "parked settle_us={}", opt.settle_us ) : std::string{ "spinning" },
+            fmt_summary( "ns", s ), serial / s.p50, p.format(), static_cast<double>( allocs ) / reps,
+            fmt_summary( "caller_join_ns", summarize( events_seen.join_ns ) ) );
     }
 
     void bench_work( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
-        bench_work_row( shop, opt, "W1", participants, 20'000, 300 );
-        bench_work_row( shop, opt, "W2", 1024        ,  1'000, 300 );
+        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+        {
+            bench_work_row( shop, opt, "W1", participants, 20'000, 300, state );
+            bench_work_row( shop, opt, "W2", 1024        ,  1'000, 300, state );
+        }
     }
 
     // ramp (W3): one spread of a given total length, as many iterations as
@@ -914,8 +960,9 @@ namespace
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
         struct { char const * id; double total_ns; std::uint32_t reps; } const cases[]{ { "W3_50us", 50e3, 400 }, { "W3_200us", 200e3, 300 }, { "W3_1ms", 1e6, 200 }, { "W3_10ms", 10e6, 40 } };
-        for ( auto const c : cases )
-            bench_work_row( shop, opt, c.id, participants, c.total_ns / participants, c.reps );
+        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+            for ( auto const c : cases )
+                bench_work_row( shop, opt, c.id, participants, c.total_ns / participants, c.reps, state );
     }
 
     //--------------------------------------------------------------------------
@@ -1003,16 +1050,17 @@ namespace
         std::uint64_t allocs{ 0 };
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
+            wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 20 } );
+            std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } ); // the workers park
             auto const a0{ allocations() };
             shop.spread_the_sweat( participants, [short_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( short_rounds ); } );
             allocs += allocations() - a0;
             t.push_back( timed_spread( shop, *a, allocs, participants, [long_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( long_rounds ); } ) );
             p.add( a->collect( participants / 2 ) );
-            wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 20 } );
         }
         auto const s{ summarize( t ) };
-        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
-            participants, reps, fmt_summary( "ns", s ), 10e6 / s.p50, p.format(), static_cast<double>( allocs ) / ( 2.0 * reps ) );
+        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={} pool=parked settle_us={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
+            participants, reps, opt.settle_us, fmt_summary( "ns", s ), 10e6 / s.p50, p.format(), static_cast<double>( allocs ) / ( 2.0 * reps ) );
     }
 
     //--------------------------------------------------------------------------
@@ -1141,50 +1189,78 @@ namespace
     }
 
     //--------------------------------------------------------------------------
-    // wakes (F5): worker wake-ups per fired item and per spread, where the
-    // shop's events can be overridden
+    // wakes (F5): per fired item and per spread, the items the workers ran,
+    // the returns from a worker's wait for work (where the shop's events can
+    // be overridden), and the sleeps on and wakes by a semaphore (in a build
+    // that counts them)
     //--------------------------------------------------------------------------
+    struct wake_counts
+    {
+        std::uint64_t wait_returns, items_run, sleeps, wakes;
+
+        static wake_counts now() noexcept
+        {
+#       if SWEATER_BENCH_SLEEPS
+            auto const semaphores{ psi::thrd_lite::semaphore_stats_so_far() };
+#       endif
+            return
+            {
+                events_seen.worker_wakes.load( std::memory_order_relaxed ),
+                events_seen.worker_items.load( std::memory_order_relaxed ),
+#           if SWEATER_BENCH_SLEEPS
+                semaphores.parks, semaphores.wakes
+#           else
+                0, 0
+#           endif
+            };
+        }
+        std::string per( wake_counts const & before, std::uint64_t const n, std::string_view const what ) const
+        {
+            auto const each{ [&]( std::uint64_t const after, std::uint64_t const start ) { return static_cast<double>( after - start ) / static_cast<double>( n ); } };
+            auto line{ std::format( "wait_returns_per_{0}={1:.3f} items_run_per_{0}={2:.3f}", what, each( wait_returns, before.wait_returns ), each( items_run, before.items_run ) ) };
+            if constexpr ( SWEATER_BENCH_SLEEPS )
+                line += std::format( " sleeps_per_{0}={1:.3f} wakes_per_{0}={2:.3f}", what, each( sleeps, before.sleeps ), each( wakes, before.wakes ) );
+            return line;
+        }
+    }; // struct wake_counts
+
     void bench_wakes( shop_t & shop, options const & opt )
     {
         if ( !events_seen.available ) { std::println( "wakes skipped (the shop's events cannot be overridden on this platform)" ); return; }
         auto const n{ opt.reps( 20'000 ) };
-        auto const snapshot{ [] { return std::pair{ events_seen.worker_wakes.load( std::memory_order_relaxed ), events_seen.worker_items.load( std::memory_order_relaxed ) }; } };
         std::atomic<std::uint32_t> done{ 0 };
         auto const work{ [&done]() noexcept { done.fetch_add( 1, std::memory_order_relaxed ); } };
         // A serial stream: each item fired once the previous one ran.
         {
-            auto const [ w0, i0 ]{ snapshot() };
+            auto const before{ wake_counts::now() };
             for ( std::uint32_t i{ 0 }; i < n; ++i )
             {
                 while ( !shop.fire_and_forget( work ) ) std::this_thread::yield();
                 wait_until( [&] { return done.load( std::memory_order_acquire ) == i + 1; }, std::chrono::seconds{ 2 } );
             }
-            auto const [ w1, i1 ]{ snapshot() };
-            std::println( "wakes [F5 serial_fire n={}] wakes_per_item={:.3f} items_run_per_item={:.3f}", n, static_cast<double>( w1 - w0 ) / n, static_cast<double>( i1 - i0 ) / n );
+            std::println( "wakes [F5 serial_fire n={}] {}", n, wake_counts::now().per( before, n, "item" ) );
         }
         // A burst.
         {
             done.store( 0, std::memory_order_relaxed );
-            auto const [ w0, i0 ]{ snapshot() };
+            auto const before{ wake_counts::now() };
             for ( std::uint32_t i{ 0 }; i < n; ++i ) while ( !shop.fire_and_forget( work ) ) std::this_thread::yield();
             wait_until( [&] { return done.load( std::memory_order_acquire ) == n; }, std::chrono::seconds{ 10 } );
             wait_until( [&] { return items( shop ) == 0; }, std::chrono::seconds{ 2 } );
-            auto const [ w1, i1 ]{ snapshot() };
-            std::println( "wakes [F5 burst_fire n={}] wakes_per_item={:.3f} items_run_per_item={:.3f}", n, static_cast<double>( w1 - w0 ) / n, static_cast<double>( i1 - i0 ) / n );
+            std::println( "wakes [F5 burst_fire n={}] {}", n, wake_counts::now().per( before, n, "item" ) );
         }
         // Small spreads on an idle pool: the queue entries (items) a spread
-        // makes the workers run, and the wake-ups it costs.
+        // makes the workers run, and the sleeps and wake-ups it costs.
         {
             auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
             auto const spreads{ opt.reps( 5'000 ) };
-            auto const [ w0, i0 ]{ snapshot() };
+            auto const before{ wake_counts::now() };
             for ( std::uint32_t i{ 0 }; i < spreads; ++i )
             {
                 shop.spread_the_sweat( participants, []( iterations_t const b, iterations_t const e ) noexcept { for ( auto k{ b }; k < e; ++k ) spin_work( 16 ); } );
                 wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 20 } );
             }
-            auto const [ w1, i1 ]{ snapshot() };
-            std::println( "wakes [F5 small_spread spreads={}] wakes_per_spread={:.3f} items_run_per_spread={:.3f}", spreads, static_cast<double>( w1 - w0 ) / spreads, static_cast<double>( i1 - i0 ) / spreads );
+            std::println( "wakes [F5 small_spread spreads={}] {}", spreads, wake_counts::now().per( before, spreads, "spread" ) );
         }
     }
 
@@ -1218,9 +1294,10 @@ namespace
             else if ( auto const v{ value( "--reps-scale=" ) }; !v.empty() ) o.reps_scale = std::strtod( std::string{ v }.c_str(), nullptr );
             else if ( auto const v{ value( "--seed="       ) }; !v.empty() ) o.seed       = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
             else if ( auto const v{ value( "--background-load=" ) }; !v.empty() ) o.background = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
+            else if ( auto const v{ value( "--settle-us="  ) }; !v.empty() ) o.settle_us  = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
             else
             {
-                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N]", argv[ 0 ] );
+                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N]", argv[ 0 ] );
                 std::exit( 2 );
             }
         }
@@ -1240,8 +1317,8 @@ int main( int const argc, char const * const * const argv )
     background_load const load{ opt.background };
 
     constexpr char const * mechanisms[]{ "barrier-parts", "parts-or-shared-when-busy", "shared-spread", "stack-slots-invitations", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
-    std::println( "sweater_spread_bench revision={} mechanism={} participants={} hardware_threads={} quick={} seed={} background_load={} spin_ns_per_round={:.4f} spin_20us_measured_ns={:.0f} events={}",
-        SWEATER_BENCH_REVISION, mechanisms[ SWEATER_BENCH_SPREAD_MECHANISM ], participants, std::thread::hardware_concurrency(), opt.quick, opt.seed, opt.background, g_ns_per_round, check_20us(), events_seen.available );
+    std::println( "sweater_spread_bench revision={} mechanism={} participants={} hardware_threads={} quick={} seed={} background_load={} spin_ns_per_round={:.4f} spin_20us_measured_ns={:.0f} events={} semaphore_counts={}",
+        SWEATER_BENCH_REVISION, mechanisms[ SWEATER_BENCH_SPREAD_MECHANISM ], participants, std::thread::hardware_concurrency(), opt.quick, opt.seed, opt.background, g_ns_per_round, check_20us(), events_seen.available, bool{ SWEATER_BENCH_SLEEPS } );
 
     struct scenario { char const * name; void ( * run )( shop_t &, options const & ); };
     std::vector<scenario> scenarios
