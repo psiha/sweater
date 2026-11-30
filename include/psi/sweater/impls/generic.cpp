@@ -250,7 +250,8 @@ struct shop::stack_spread
 //             join, zeroed by whoever claims the last piece and by the owner
 //             once its own claim failed,
 //  - ticket : the slot's ticket is queued (or about to be): set by whoever
-//             queues it, cleared by whoever dequeues it,
+//             queues it, cleared by whoever dequeues it and does not put it
+//             back,
 //  - sleeper: the owner sleeps on done until joined drops to zero (set only
 //             after seats were zeroed), so the last one to leave signals it,
 //  - owned  : a slot shared by the threads that are not workers is taken,
@@ -266,11 +267,11 @@ struct shop::stack_spread
 // Two kinds of entry name a slot, for two kinds of worker:
 //  - the ticket, at most one per slot, is for workers that are busy when the
 //    spread starts and run out of work while it still runs: it is an item of
-//    the queue among the others, and a worker that joins by it puts it back
-//    while seats are left, for the next one. A ticket outlives its spread only
-//    until a worker gets to it, and the next spread in the slot reuses it
-//    without queueing anything, so a thread that spreads over and over leaves
-//    one entry behind, not one per spread,
+//    the queue among the others, and a worker that takes it while seats are
+//    left puts it back before it joins, for the next one. A ticket outlives
+//    its spread only until a worker gets to it, and the next spread in the
+//    slot reuses it without queueing anything, so a thread that spreads over
+//    and over leaves one entry behind, not one per spread,
 //  - an invite is handed to a worker that was just claimed from the idle set,
 //    on that worker's own queue (wake_idle()), so it wakes, takes it first,
 //    invites up to two more while seats are left and then joins: W helpers
@@ -409,9 +410,10 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         }
     }
 
-    // A helper that came by the ticket and found seats left puts it back
-    // (before it starts on the pieces), for the next worker that runs out of
-    // other work. Returns whether it has to be queued.
+    // A helper that came by the ticket, gave up the ticket bit and joined
+    // with seats left puts it back (before it starts on the pieces), for the
+    // next worker that runs out of other work. Returns whether it has to be
+    // queued.
     bool put_ticket_back() noexcept { return !( gate.fetch_or( ticket_bit, std::memory_order_relaxed ) & ticket_bit ); }
 
     // The last touch of the spread's state happened before this.
@@ -551,26 +553,40 @@ void shop::spread_slot::entry::operator()() noexcept
 {
     auto & slot  { *p_slot        };
     auto & parent{ *slot.p_parent };
-    // Pass the wake on before starting: the caller invited one of the idle
-    // workers, and each helper that finds seats left invites two more. An
-    // invited worker does it before it joins, from the gate alone: a helper
-    // that has joined holds the caller at the end of the spread, which must
-    // not wait for it to lock other workers' queues and wake them (a system
-    // call each), however short the spread.
-    if ( !is_ticket )
+    // A helper passes the wake on before it joins: the caller invited one of
+    // the idle workers, and each helper that finds seats left invites two
+    // more. The seats are all that a helper needs to see for that, because
+    // they are not zero while the spread has pieces left. A helper that has
+    // joined holds the caller at the end of the spread, so it must not lock
+    // other workers' queues and wake them (a system call each) while it is
+    // joined. A worker woken onto the waker's core can take that core over
+    // and spin there for work before it sleeps, and the caller would wait for
+    // the waker all that time.
+    // A helper that came by the ticket first puts the ticket back, for the
+    // next worker that runs out of other work: it leaves the ticket bit set,
+    // queues a new entry and then joins as an invited helper does. The fence
+    // of the wake that follows is the producer half of the idle pairing for
+    // that entry.
+    auto ticket_put_back{ false };
+    if ( auto const seats{ slot.seats() }; seats > 1 )
     {
-        if ( auto const seats{ slot.seats() }; seats > 1 )
-            parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, static_cast<hardware_concurrency_t>( seats - 1 ) ), false );
+        if ( is_ticket )
+        {
+            parent.queue_ticket( slot );
+            ticket_put_back = true;
+        }
+        parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, static_cast<hardware_concurrency_t>( seats - 1 ) ), ticket_put_back );
     }
-    auto const [ joined, seats_left ]{ slot.enter( is_ticket ) };
+    auto const [ joined, seats_left ]{ slot.enter( is_ticket && !ticket_put_back ) };
     if ( !joined )
         return; // the spread has returned, is full, or has nothing left: only the slot was touched
     auto & spread{ *slot.p_spread };
     spread.helpers.fetch_add( 1, std::memory_order_relaxed );
-    // A helper that came by the ticket puts it back while it is joined (only
-    // then can it tell that the spread has pieces left), and the fence of the
-    // wake that follows is the producer half of the idle pairing for it.
-    if ( is_ticket && seats_left && !spread.all_claimed() )
+    // A ticket that saw no seats to spare can still find seats when it joins,
+    // because the next spread in the slot opened in between. The helper gave
+    // up the ticket bit, which that spread counts on (its owner saw the bit
+    // set and queued nothing), so it puts the ticket back now, while joined.
+    if ( is_ticket && !ticket_put_back && seats_left && !spread.all_claimed() ) [[ unlikely ]]
     {
         auto const ticket_queued{ slot.put_ticket_back() };
         if ( ticket_queued )
