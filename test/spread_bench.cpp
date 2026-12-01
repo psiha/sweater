@@ -101,7 +101,15 @@
 /// the same quiet machine, compare medians (p50) first, and count a difference
 /// only where the ranges over the rounds do not overlap; the p99 and max
 /// columns of the busy and after_spreads scenarios are where queue entries
-/// left behind by a spread show up.
+/// left behind by a spread show up. Use at least 10 rounds, rotate the order of
+/// the revisions and give every revision of a round the same --seed.
+/// Measure both with SCHED_FIFO and with --background-load: a SCHED_FIFO thread
+/// is never preempted, so only the background load shows what a caller loses
+/// when a thread that holds a part of its spread is taken off its core.
+/// Under SCHED_FIFO with more spinning threads than cores, the thread that runs
+/// the harness itself can wait behind a spreading thread that never sleeps
+/// (fire_busy), so a run can take many times its usual length, and its figures
+/// then include that wait.
 ///
 /// Not counted: the moodycamel queue's block allocations go through
 /// boost::alignment::aligned_alloc, not operator new (they are amortized: a
