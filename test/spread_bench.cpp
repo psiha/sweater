@@ -91,9 +91,10 @@
 ///   --max-mb=M     the largest locality array (default 1024 MiB)
 ///   --reps-scale=F multiplies every repetition count
 ///   --seed=S       the order of the scenarios (shuffled; printed in the header)
-///   --background-load=N  N threads spinning at the default priority for the
-///                  whole run: the arm in which preemption shows (run the other
-///                  arm under SCHED_FIFO, e.g. chrt -f 50)
+///   --background-load=N  N threads spinning at the default priority (also in a
+///                  run started under SCHED_FIFO) for the whole run: the arm in
+///                  which preemption shows (run the other arm under SCHED_FIFO,
+///                  e.g. chrt -f 50)
 ///   --settle-us=N  how long the parked rows sleep before each repetition so
 ///                  that the workers go to sleep (default 3000)
 /// For an A/B: build both revisions with the same compiler and flags (copy this
@@ -107,9 +108,9 @@
 /// is never preempted, so only the background load shows what a caller loses
 /// when a thread that holds a part of its spread is taken off its core.
 /// Under SCHED_FIFO with more spinning threads than cores, the thread that runs
-/// the harness itself can wait behind a spreading thread that never sleeps
-/// (fire_busy), so a run can take many times its usual length, and its figures
-/// then include that wait.
+/// the harness itself can wait for a core behind spreading threads that never
+/// sleep (fire_busy, whose spreaders only yield between spreads), so a run can
+/// take many times its usual length, and its figures then include that wait.
 ///
 /// Not counted: the moodycamel queue's block allocations go through
 /// boost::alignment::aligned_alloc, not operator new (they are amortized: a
@@ -142,9 +143,13 @@
 #   include <windows.h>
 #   include <malloc.h>
 #elif defined( __APPLE__ )
+#   include <pthread.h>
+#   include <sched.h>
 #   include <sys/sysctl.h>
 #   include <unistd.h>
 #else
+#   include <pthread.h>
+#   include <sched.h>
 #   include <unistd.h>
 #endif
 
@@ -1170,6 +1175,10 @@ namespace
                     {
                         shop.spread_the_sweat( participants, [w1_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( w1_rounds ); } );
                         spreads.fetch_add( 1, std::memory_order_relaxed );
+                        // A spreader need not ever sleep. Under SCHED_FIFO on
+                        // a machine with few CPUs the thread that fires the
+                        // items would then never run again without this.
+                        std::this_thread::yield();
                     }
                 } );
             std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } );
@@ -1350,6 +1359,16 @@ namespace
     // Background load: threads that spin at the default priority for the
     // whole run (the arm in which preemption tails show)
     //--------------------------------------------------------------------------
+    // A new thread inherits SCHED_FIFO from its creator, and as many such
+    // threads as CPUs would never let the run proceed.
+    void use_default_priority() noexcept
+    {
+#   if !defined( _WIN32 )
+        sched_param const parameters{};
+        ::pthread_setschedparam( ::pthread_self(), SCHED_OTHER, &parameters );
+#   endif
+    }
+
     struct background_load
     {
         std::atomic<bool>        stop{ false };
@@ -1357,7 +1376,12 @@ namespace
         explicit background_load( unsigned const n )
         {
             for ( unsigned i{ 0 }; i < n; ++i )
-                threads.emplace_back( [this] { std::uint64_t x{ 1 }; while ( !stop.load( std::memory_order_relaxed ) ) { for ( int k{ 0 }; k < 1000; ++k ) x = x * 6364136223846793005ULL + 1; escape( &x ); } } );
+                threads.emplace_back( [this]
+                {
+                    use_default_priority();
+                    std::uint64_t x{ 1 };
+                    while ( !stop.load( std::memory_order_relaxed ) ) { for ( int k{ 0 }; k < 1000; ++k ) x = x * 6364136223846793005ULL + 1; escape( &x ); }
+                } );
         }
         ~background_load() { stop.store( true, std::memory_order_relaxed ); for ( auto & t : threads ) t.join(); }
     }; // struct background_load
