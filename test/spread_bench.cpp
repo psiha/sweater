@@ -56,7 +56,16 @@
 ///   fire_busy     F4: fired items while 1 and 4 other threads spread W1.
 ///   concurrent    C1-C3: 4, 12 and 80 outside threads spreading W1 at once:
 ///                 the time of each spread, the spreads completed per ms by
-///                 all callers together, and the threads that ran each one.
+///                 all callers together, and the threads that ran each one;
+///                 the CPU time of the process per spread, how long the callers
+///                 waited for their helpers after their own last piece (mean,
+///                 and per 1000 spreads how often for more than 50 us, where
+///                 the shop's events can be overridden), and how long a caller
+///                 was off its core: the spreads that ran alone, and the share
+///                 of the time of the slowest 1% of the spreads (Windows: 0).
+///                 The spreads per ms of all callers fix the mean time of a
+///                 spread (callers / throughput): a median below that mean
+///                 means that the spreads were shared unevenly.
 ///   wakes         F5: per fired item (serial and burst) and per small spread,
 ///                 the items the workers ran and how often a worker came back
 ///                 from waiting for work (mostly without having slept), where
@@ -97,6 +106,9 @@
 ///                  e.g. chrt -f 50)
 ///   --settle-us=N  how long the parked rows sleep before each repetition so
 ///                  that the workers go to sleep (default 3000)
+///   --caller-spin=N  shop::caller_spin_count before the run (where the
+///                  revision has it): how long a caller that is not a worker
+///                  spins for its helpers
 /// For an A/B: build both revisions with the same compiler and flags (copy this
 /// file and its block in test/CMakeLists.txt onto each), run them alternately on
 /// the same quiet machine, compare medians (p50) first, and count a difference
@@ -145,11 +157,13 @@
 #elif defined( __APPLE__ )
 #   include <pthread.h>
 #   include <sched.h>
+#   include <sys/resource.h>
 #   include <sys/sysctl.h>
 #   include <unistd.h>
 #else
 #   include <pthread.h>
 #   include <sched.h>
+#   include <sys/resource.h>
 #   include <unistd.h>
 #endif
 
@@ -258,6 +272,10 @@ namespace
         std::atomic<std::uint64_t> worker_items        { 0 };
         std::atomic<std::uint64_t> spreads_without_slot{ 0 };
         std::atomic<bool>          time_joins          { false };
+        std::atomic<bool>          sum_joins           { false }; // concurrent rows: every caller's joins, summed
+        std::atomic<std::uint64_t> join_sum_ns         { 0 };
+        std::atomic<std::uint64_t> join_count          { 0 };
+        std::atomic<std::uint64_t> join_long           { 0 }; // joins over 50 us
         std::vector<double>        join_ns; // written by the one thread whose joins are timed
     }; // struct shop_events
     shop_events events_seen{ .available = defined_events };
@@ -276,8 +294,18 @@ namespace psi::sweater::generic::events
     void worker_sleep_end   ( hardware_concurrency_t ) noexcept { events_seen.worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
     void worker_work_begin  ( hardware_concurrency_t ) noexcept { events_seen.worker_items        .fetch_add( 1, std::memory_order_relaxed ); }
     void spread_without_slot( std::uint32_t          ) noexcept { events_seen.spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
-    void caller_join_begin  ( bool                   ) noexcept { if ( events_seen.time_joins.load( std::memory_order_relaxed ) ) join_started = std::chrono::steady_clock::now(); }
-    void caller_join_end    (                        ) noexcept { if ( events_seen.time_joins.load( std::memory_order_relaxed ) ) events_seen.join_ns.push_back( std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - join_started ).count() ); }
+    void caller_join_begin  ( bool                   ) noexcept { if ( events_seen.time_joins.load( std::memory_order_relaxed ) || events_seen.sum_joins.load( std::memory_order_relaxed ) ) join_started = std::chrono::steady_clock::now(); }
+    void caller_join_end    (                        ) noexcept
+    {
+        if ( events_seen.time_joins.load( std::memory_order_relaxed ) ) events_seen.join_ns.push_back( std::chrono::duration<double, std::nano>( std::chrono::steady_clock::now() - join_started ).count() );
+        else if ( events_seen.sum_joins.load( std::memory_order_relaxed ) )
+        {
+            auto const ns{ static_cast<std::uint64_t>( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - join_started ).count() ) };
+            events_seen.join_sum_ns.fetch_add( ns, std::memory_order_relaxed );
+            events_seen.join_count .fetch_add( 1 , std::memory_order_relaxed );
+            if ( ns > 50'000 ) events_seen.join_long.fetch_add( 1, std::memory_order_relaxed );
+        }
+    }
 } // namespace psi::sweater::generic::events
 #endif // SWEATER_BENCH_EVENTS
 
@@ -298,6 +326,7 @@ namespace
         std::uint64_t seed      { 0 };
         unsigned    background{ 0 };
         unsigned    settle_us { 3000 };
+        long        caller_spin{ -1 };
 
         bool wants( std::string_view const name ) const
         {
@@ -1208,6 +1237,33 @@ namespace
     // single spread alone does not say whether the pool did more work or
     // only shared it differently among the callers.
     //--------------------------------------------------------------------------
+    // CPU time of the whole process (workers, callers and any background load).
+    double process_cpu_ns() noexcept
+    {
+#   ifdef _WIN32
+        FILETIME c, e, k, u;
+        if ( !::GetProcessTimes( ::GetCurrentProcess(), &c, &e, &k, &u ) ) return 0;
+        auto const t{ [] ( FILETIME const f ) { return static_cast<double>( ( std::uint64_t{ f.dwHighDateTime } << 32 ) | f.dwLowDateTime ) * 100; } };
+        return t( k ) + t( u );
+#   else
+        rusage r{};
+        ::getrusage( RUSAGE_SELF, &r );
+        return ( static_cast<double>( r.ru_utime.tv_sec + r.ru_stime.tv_sec ) * 1e9 ) + ( static_cast<double>( r.ru_utime.tv_usec + r.ru_stime.tv_usec ) * 1e3 );
+#   endif
+    }
+
+    // CPU time of the calling thread (0 where it is not available).
+    double thread_cpu_ns() noexcept
+    {
+#   ifdef _WIN32
+        return 0;
+#   else
+        timespec t{};
+        ::clock_gettime( CLOCK_THREAD_CPUTIME_ID, &t );
+        return static_cast<double>( t.tv_sec ) * 1e9 + static_cast<double>( t.tv_nsec );
+#   endif
+    }
+
     struct spread_participants
     {
         std::uint64_t         const id   { next_id.fetch_add( 1, std::memory_order_relaxed ) };
@@ -1233,10 +1289,15 @@ namespace
         {
             std::vector<std::vector<double>> per_thread    ( callers );
             std::vector<std::vector<double>> per_thread_par( callers );
+            std::vector<std::vector<double>> per_thread_off( callers ); // spreads that ran alone: time the caller was off its core
+            std::vector<std::vector<double>> per_thread_offall( callers ); // every spread: time the caller was off its core
             std::atomic<unsigned> ready{ 0 };
             std::atomic<bool    > go   { false };
             auto const no_slot0{ events_seen.spreads_without_slot.load( std::memory_order_relaxed ) };
             auto const a0{ allocations() };
+            auto const cpu0{ process_cpu_ns() };
+            events_seen.join_sum_ns.store( 0 ); events_seen.join_count.store( 0 ); events_seen.join_long.store( 0 );
+            events_seen.sum_joins.store( true );
             clk::time_point t_go;
             {
                 std::vector<std::thread> threads;
@@ -1245,6 +1306,8 @@ namespace
                     {
                         auto & t{ per_thread    [ c ] };
                         auto & n{ per_thread_par[ c ] };
+                        auto & o{ per_thread_off[ c ] };
+                        auto & oa{ per_thread_offall[ c ] };
                         t.reserve( spreads );
                         n.reserve( spreads );
                         ready.fetch_add( 1, std::memory_order_release );
@@ -1252,10 +1315,13 @@ namespace
                         for ( std::uint32_t i{ 0 }; i < spreads; ++i )
                         {
                             spread_participants who;
+                            auto const c0{ thread_cpu_ns() };
                             auto const t0{ clk::now() };
                             shop.spread_the_sweat( participants, [w1_rounds, &who]( iterations_t const b, iterations_t const e ) noexcept { who.note(); for ( auto k{ b }; k < e; ++k ) spin_work( w1_rounds ); } );
                             t.push_back( to_ns( clk::now() - t0 ) );
                             n.push_back( who.count.load( std::memory_order_relaxed ) );
+                            oa.push_back( std::max( 0.0, t.back() - ( thread_cpu_ns() - c0 ) ) );
+                            if ( n.back() == 1 ) o.push_back( oa.back() );
                         }
                     } );
                 while ( ready.load( std::memory_order_acquire ) != callers ) std::this_thread::yield();
@@ -1264,17 +1330,35 @@ namespace
                 for ( auto & t : threads ) t.join();
             }
             auto const row_ns{ to_ns( clk::now() - t_go ) };
+            events_seen.sum_joins.store( false );
+            auto const cpu1{ process_cpu_ns() };
             auto const a1{ allocations() };
             std::vector<double> all, par;
             for ( auto const & t : per_thread     ) all.insert( all.end(), t.begin(), t.end() );
             for ( auto const & n : per_thread_par ) par.insert( par.end(), n.begin(), n.end() );
+            std::vector<double> off;
+            for ( auto const & o : per_thread_off ) off.insert( off.end(), o.begin(), o.end() );
+            std::vector<double> alone_ns; // the time of the spreads that ran alone
+            for ( unsigned c{ 0 }; c < callers; ++c )
+                for ( std::size_t i{ 0 }; i < per_thread[ c ].size(); ++i )
+                    if ( per_thread_par[ c ][ i ] == 1 ) alone_ns.push_back( per_thread[ c ][ i ] );
+            auto const tail_alone{ [&] { if ( all.empty() ) return 0.0; auto v{ all }; std::ranges::sort( v ); auto const p99{ v[ ( v.size() * 99 ) / 100 ] }; std::size_t k{ 0 }, a{ 0 };
+                for ( unsigned c{ 0 }; c < callers; ++c ) for ( std::size_t i{ 0 }; i < per_thread[ c ].size(); ++i ) if ( per_thread[ c ][ i ] >= p99 ) { ++k; a += per_thread_par[ c ][ i ] == 1; }
+                return k ? static_cast<double>( a ) / static_cast<double>( k ) : 0.0; }() };
+            auto const tail_off{ [&] { if ( all.empty() ) return 0.0; auto v{ all }; std::ranges::sort( v ); auto const p99{ v[ ( v.size() * 99 ) / 100 ] }; double w{ 0 }, o{ 0 };
+                for ( unsigned c{ 0 }; c < callers; ++c ) for ( std::size_t i{ 0 }; i < per_thread[ c ].size(); ++i ) if ( per_thread[ c ][ i ] >= p99 ) { w += per_thread[ c ][ i ]; o += per_thread_offall[ c ][ i ]; }
+                return w > 0 ? o / w : 0.0; }() };
             auto const alone{ std::ranges::count( par, 1.0 ) };
             auto const ps   { summarize( par ) };
-            std::println( "concurrent [C callers={} spreads_per_caller={}] spread_{} spreads_per_ms={:.2f} participants_mean={:.2f} participants_p50={:.0f} participants_p90={:.0f} alone={:.3f} without_slot={} allocs_per_spread={:.3f}",
+            std::println( "concurrent [C callers={} spreads_per_caller={}] spread_{} spreads_per_ms={:.2f} participants_mean={:.2f} participants_p50={:.0f} participants_p90={:.0f} alone={:.3f} without_slot={} allocs_per_spread={:.3f} cpu_us_per_spread={:.1f} join_mean_ns={:.0f} join_long_per_k={:.1f} alone_{} alone_off_cpu_{} alone_share_of_slowest_percent={:.2f} off_cpu_share_of_slowest_percent={:.2f}",
                 callers, spreads, fmt_summary( "ns", summarize( all ) ), static_cast<double>( all.size() ) * 1e6 / row_ns, ps.mean, ps.p50, ps.p90,
                 static_cast<double>( alone ) / static_cast<double>( par.size() ),
                 events_seen.available ? std::format( "{}", events_seen.spreads_without_slot.load( std::memory_order_relaxed ) - no_slot0 ) : std::string{ "n/a" },
-                static_cast<double>( a1 - a0 ) / static_cast<double>( callers * spreads ) );
+                static_cast<double>( a1 - a0 ) / static_cast<double>( callers * spreads ),
+                ( cpu1 - cpu0 ) / 1e3 / static_cast<double>( callers * spreads ),
+                events_seen.join_count.load() ? static_cast<double>( events_seen.join_sum_ns.load() ) / static_cast<double>( events_seen.join_count.load() ) : 0.0,
+                1e3 * static_cast<double>( events_seen.join_long.load() ) / static_cast<double>( callers * spreads ),
+                fmt_summary( "ns", summarize( alone_ns ) ), fmt_summary( "ns", summarize( off ) ), tail_alone, tail_off );
             wait_until( [&] { return items( shop ) == 0; }, std::chrono::seconds{ 2 } );
         }
     }
@@ -1401,9 +1485,10 @@ namespace
             else if ( auto const v{ value( "--seed="       ) }; !v.empty() ) o.seed       = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
             else if ( auto const v{ value( "--background-load=" ) }; !v.empty() ) o.background = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
             else if ( auto const v{ value( "--settle-us="  ) }; !v.empty() ) o.settle_us  = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
+            else if ( auto const v{ value( "--caller-spin=" ) }; !v.empty() ) o.caller_spin = std::strtol( std::string{ v }.c_str(), nullptr, 10 );
             else
             {
-                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N]", argv[ 0 ] );
+                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N] [--caller-spin=N]", argv[ 0 ] );
                 std::exit( 2 );
             }
         }
@@ -1419,6 +1504,9 @@ int main( int const argc, char const * const * const argv )
 
     shop_t shop;
     if ( opt.threads ) shop.set_max_allowed_threads( opt.threads );
+#if PSI_SWEATER_SPIN_BEFORE_SUSPENSION && PSI_SWEATER_USE_CALLER_THREAD
+    if ( opt.caller_spin >= 0 ) shop_t::caller_spin_count = static_cast<std::uint32_t>( opt.caller_spin );
+#endif
     auto const participants{ static_cast<iterations_t>( shop.number_of_workers() ) };
     calibrate();
     background_load const load{ opt.background };
