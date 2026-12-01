@@ -15,6 +15,8 @@
 //------------------------------------------------------------------------------
 #include "futex_barrier.hpp"
 
+#if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX // Apple's embedded OSes may have only the shared futex (see futex.hpp)
+
 #include "cpp/spin_lock.hpp" //...mrmlj...check adders
 
 #include <boost/assert.hpp>
@@ -25,34 +27,41 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-futex_barrier::futex_barrier() noexcept : futex_barrier( 0 ) {}
-futex_barrier::futex_barrier( hardware_concurrency_t const initial_value ) noexcept : counter_{ initial_value } {}
+template <sharing Sharing> basic_futex_barrier<Sharing>::basic_futex_barrier() noexcept : basic_futex_barrier( 0 ) {}
+template <sharing Sharing> basic_futex_barrier<Sharing>::basic_futex_barrier( arrival_count_t const initial_value ) noexcept : counter_{ initial_value } {}
 #ifndef NDEBUG
-futex_barrier::~futex_barrier() noexcept { BOOST_ASSERT( counter_ == 0 ); }
+template <sharing Sharing> basic_futex_barrier<Sharing>::~basic_futex_barrier() noexcept { BOOST_ASSERT( counter_ == 0 ); }
 #endif
-void futex_barrier::initialize( hardware_concurrency_t const initial_value ) noexcept
+template <sharing Sharing>
+void basic_futex_barrier<Sharing>::initialize( arrival_count_t const initial_value ) noexcept
 {
     BOOST_ASSERT_MSG( counter_ == 0, "Already initialized" );
     counter_.store( initial_value, std::memory_order_release );
 }
 
-void futex_barrier::add_expected_arrival() noexcept { detail::overflow_checked_add( counter_, futex::value_type{ 1 } ); }
+template <sharing Sharing>
+void basic_futex_barrier<Sharing>::add_expected_arrival() noexcept { detail::overflow_checked_add( counter_, typename basic_futex<Sharing>::value_type{ 1 } ); }
 
-hardware_concurrency_t futex_barrier::actives         () const noexcept { return static_cast<hardware_concurrency_t>( counter_.load( std::memory_order_acquire ) ); }
-bool                   futex_barrier::everyone_arrived() const noexcept { return actives() == 0; }
+template <sharing Sharing> typename basic_futex_barrier<Sharing>::arrival_count_t basic_futex_barrier<Sharing>::actives         () const noexcept { return static_cast<arrival_count_t>( counter_.load( std::memory_order_acquire ) ); }
+template <sharing Sharing> bool                                                   basic_futex_barrier<Sharing>::everyone_arrived() const noexcept { return actives() == 0; }
 
 #if PSI_SWEATER_USE_CALLER_THREAD
-void futex_barrier::use_spin_wait( bool const value ) noexcept { spin_wait_ = value; }
+template <sharing Sharing>
+void basic_futex_barrier<Sharing>::use_spin_wait( bool const value ) noexcept requires( Sharing == sharing::process_private ) { spin_wait_ = value; }
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
-void futex_barrier::arrive() noexcept
+template <sharing Sharing>
+void basic_futex_barrier<Sharing>::arrive() noexcept
 {
     BOOST_ASSERT( counter_ > 0 );
 #if PSI_SWEATER_USE_CALLER_THREAD
-    if ( PSI_LIKELY( spin_wait_ ) )
+    if constexpr ( Sharing == sharing::process_private )
     {
-        detail::underflow_checked_dec( counter_ );
-        return;
+        if ( PSI_LIKELY( spin_wait_ ) )
+        {
+            detail::underflow_checked_dec( counter_ );
+            return;
+        }
     }
 #endif // PSI_SWEATER_USE_CALLER_THREAD
     
@@ -73,14 +82,16 @@ void futex_barrier::arrive() noexcept
     }
 }
 
-void futex_barrier::wait() noexcept
+template <sharing Sharing>
+void basic_futex_barrier<Sharing>::wait() noexcept
 {
     // http://locklessinc.com/articles/barriers
     // https://sourceware.org/git/?p=glibc.git;a=blob;f=nptl/pthread_barrier_wait.c
     // https://github.com/forhappy/barriers/blob/master/futex-barrier.c
 
 #if PSI_SWEATER_USE_CALLER_THREAD
-    BOOST_ASSUME( !spin_wait_ );
+    if constexpr ( Sharing == sharing::process_private )
+        BOOST_ASSUME( !spin_wait_ );
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
     for ( ; ; )
@@ -93,10 +104,11 @@ void futex_barrier::wait() noexcept
 }
 
 #if PSI_SWEATER_USE_CALLER_THREAD
-bool futex_barrier::spin_wait( std::uint32_t const nop_spin_count ) noexcept
+template <sharing Sharing>
 #ifdef __clang__
 __attribute__(( no_sanitize( "unsigned-integer-overflow" ) ))
 #endif
+bool basic_futex_barrier<Sharing>::spin_wait( std::uint32_t const nop_spin_count ) noexcept requires( Sharing == sharing::process_private )
 {
     BOOST_ASSUME( spin_wait_ );
 
@@ -116,6 +128,14 @@ __attribute__(( no_sanitize( "unsigned-integer-overflow" ) ))
 }
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
+#if PSI_THRD_LITE_HAS_FUTEX
+template class basic_futex_barrier<sharing::process_private>;
+#endif
+#if PSI_THRD_LITE_HAS_SHARED_FUTEX
+template class basic_futex_barrier<sharing::process_shared >;
+#endif
+
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
 //------------------------------------------------------------------------------
+#endif // PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX

@@ -114,15 +114,15 @@ endif()
 # protocol history behind this selection).
 # PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE forces the condvar semaphore anywhere,
 # purely as an A/B knob.
+# The futex TUs (futex_barrier.cpp, futex_semaphore.cpp, futex_rw_mutex.cpp)
+# compile everywhere: they check PSI_THRD_LITE_HAS_FUTEX and
+# PSI_THRD_LITE_HAS_SHARED_FUTEX themselves, because Apple's embedded OSes can
+# have the process shared futex without the private one (futex.hpp).
 option( PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE "Force the condvar-based semaphore (A/B knob)" OFF )
-if ( sweater_apple_embedded )
-    set_source_files_properties( ${src_root}/threading/futex_barrier.cpp   PROPERTIES HEADER_FILE_ONLY ON )
-else()
+if ( NOT sweater_apple_embedded )
     set_source_files_properties( ${src_root}/threading/generic_barrier.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
-if ( sweater_apple_embedded OR PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
-    set_source_files_properties( ${src_root}/threading/futex_semaphore.cpp   PROPERTIES HEADER_FILE_ONLY ON )
-else()
+if ( NOT sweater_apple_embedded AND NOT PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
     set_source_files_properties( ${src_root}/threading/generic_semaphore.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
 
@@ -168,7 +168,7 @@ set( sources_threading_apple
 )
 source_group( "ThrdLite/Apple" FILES ${sources_threading_apple} )
 list( APPEND sweater_sources ${sources_threading_apple} )
-if ( NOT APPLE OR sweater_apple_embedded )
+if ( NOT APPLE ) # the embedded OSes compile it too, for the shared futex on the public API
     set_source_files_properties( ${sources_threading_apple} PROPERTIES HEADER_FILE_ONLY ON )
 endif()
 
@@ -193,6 +193,7 @@ set( sources_threading_windows
     ${src_root}/threading/windows/condvar.cpp
     ${src_root}/threading/windows/condvar.hpp
     ${src_root}/threading/windows/futex.cpp
+    ${src_root}/threading/windows/kernel_object_name.hpp
     ${src_root}/threading/windows/mutex.hpp
     ${src_root}/threading/windows/rw_mutex.hpp
     ${src_root}/threading/windows/thread.hpp
@@ -264,6 +265,9 @@ if ( WIN32 )
     # futex_rw_mutex.hpp (windows/condvar.hpp, mutex.hpp, rw_mutex.hpp are all
     # SRWLOCK/CONDITION_VARIABLE-based and never touch this backend).
     target_link_libraries( psi_sweater ${_sweater_scope} Synchronization )
+    # The process shared futex names its kernel objects with random bits
+    # drawn from BCryptGenRandom (windows/kernel_object_name.hpp).
+    target_link_libraries( psi_sweater ${_sweater_scope} bcrypt )
 endif()
 
 # Boost (header-only here: config_ex, assert, core, ...). Supplied by the host

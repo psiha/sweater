@@ -168,12 +168,17 @@ namespace psi::thrd_lite
 //   by the writer itself, never by the readers (their wake condition is above).
 // ---------------------------------------------------------------------------
 
-class futex_rw_mutex
+// Sharing: process_shared places the lock in memory shared between processes
+// (futex.hpp has the contract). Nothing in the word says which process holds
+// the lock, so a process that dies while it holds it, in either mode, leaves
+// it held for good, and a reader that dies leaves its count behind.
+template <sharing Sharing>
+class basic_futex_rw_mutex
 {
 public:
-    using state_t = futex::value_type;
+    using state_t = typename basic_futex<Sharing>::value_type;
 
-    futex_rw_mutex() noexcept = default;
+    basic_futex_rw_mutex() noexcept = default;
 
     // Mirrors rw_mutex's copy/move ctors (posix/rw_mutex.hpp): futex's std::atomic base
     // has a deleted copy ctor, so without these, any type embedding a futex_rw_mutex
@@ -184,10 +189,10 @@ public:
     // rationale, not an actual state copy (there is no valid notion of copying live
     // lock state).
     explicit
-    futex_rw_mutex( [[ maybe_unused ]] futex_rw_mutex const &  other ) noexcept : futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Copy allowed only for dormant mutexes" ); }
-    futex_rw_mutex( [[ maybe_unused ]] futex_rw_mutex       && other ) noexcept : futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Relocation allowed only for dormant mutexes" ); }
+    basic_futex_rw_mutex( [[ maybe_unused ]] basic_futex_rw_mutex const &  other ) noexcept : basic_futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Copy allowed only for dormant mutexes" ); }
+    basic_futex_rw_mutex( [[ maybe_unused ]] basic_futex_rw_mutex       && other ) noexcept : basic_futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Relocation allowed only for dormant mutexes" ); }
 
-    futex_rw_mutex & operator=( [[ maybe_unused ]] futex_rw_mutex && other ) noexcept
+    basic_futex_rw_mutex & operator=( [[ maybe_unused ]] basic_futex_rw_mutex && other ) noexcept
     {
         BOOST_ASSERT_MSG( !is_locked() && !other.is_locked(), "Relocation allowed only for dormant mutexes" );
         return *this;
@@ -263,12 +268,14 @@ protected: // exposed for reader_preferring_futex_rw_mutex below, which reimplem
     // above) -- these live in the syscall's separate bitset argument, not the state
     // word above, so they don't need to avoid colliding with writer_locked_bit/
     // writer_waiting_bit/reader_mask; any two distinct, non-zero bits would do.
-    static constexpr futex::value_type reader_wait_bits = futex::value_type{ 0b01 };
-    static constexpr futex::value_type writer_wait_bits = futex::value_type{ 0b10 };
-    static constexpr futex::value_type either_wait_bits = futex::value_type( reader_wait_bits | writer_wait_bits );
+    static constexpr state_t reader_wait_bits = state_t{ 0b01 };
+    static constexpr state_t writer_wait_bits = state_t{ 0b10 };
+    static constexpr state_t either_wait_bits = state_t( reader_wait_bits | writer_wait_bits );
 
-    futex state_ = { 0 };
-}; // class futex_rw_mutex
+    basic_futex<Sharing> state_ = { 0 };
+}; // class basic_futex_rw_mutex
+
+using futex_rw_mutex = basic_futex_rw_mutex<sharing::process_private>;
 
 #ifdef PSI_THRD_LITE_FUTEX_RW_MUTEX_COUNTERS
 // Test-only observation hook, compiled in only where futex_rw_mutex.cpp is built with
@@ -322,14 +329,18 @@ using writer_preferring_futex_rw_mutex = futex_rw_mutex;
 // Same "writer can starve under sustained/bursty read load" caveat that applies to the
 // OS-level posix reader_preferring_rw_mutex applies here too -- accepted by whoever
 // opts into this type, same as there.
-class reader_preferring_futex_rw_mutex : public futex_rw_mutex
+template <sharing Sharing>
+class basic_reader_preferring_futex_rw_mutex : public basic_futex_rw_mutex<Sharing>
 {
+private:
+    using base = basic_futex_rw_mutex<Sharing>;
+
 public:
     void acquire_ro() noexcept
     {
         // No on_ro_acquire (see the class comment); admission defers to an actual
         // writer HOLD only -- a queued writer never blocks a new reader.
-        acquire_ro_core( writer_locked_bit );
+        this->acquire_ro_core( base::writer_locked_bit );
     }
 
     // Skips detail::on_ro_release (unlike the base): this type never registers with
@@ -338,7 +349,7 @@ public:
 
     bool try_acquire_ro() noexcept
     {
-        return try_acquire_ro_core( writer_locked_bit );
+        return this->try_acquire_ro_core( base::writer_locked_bit );
     }
 
     // std::shared_lock interface: re-route through the shadowed overrides above (the
@@ -347,7 +358,9 @@ public:
     void   lock_shared() noexcept { acquire_ro(); }
     void unlock_shared() noexcept { release_ro(); }
     bool try_lock_shared() noexcept { return try_acquire_ro(); }
-}; // class reader_preferring_futex_rw_mutex
+}; // class basic_reader_preferring_futex_rw_mutex
+
+using reader_preferring_futex_rw_mutex = basic_reader_preferring_futex_rw_mutex<sharing::process_private>;
 
 // NOTE: rw_preference.hpp (PR #17) landed as tag TYPES selected at construction, not a
 // runtime-queryable trait -- there is nothing for either futex_rw_mutex or

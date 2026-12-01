@@ -15,7 +15,7 @@
 //------------------------------------------------------------------------------
 #include "semaphore.hpp"
 
-#if !PSI_SWEATER_CONDVAR_SEMAPHORE
+#if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX // Apple's embedded OSes may have only the shared futex (see futex.hpp)
 
 #include "cpp/spin_lock.hpp" // only for nops()
 
@@ -118,13 +118,17 @@ semaphore_stats semaphore_stats_so_far() noexcept { return { sema_signals.load( 
 #endif // PSI_SWEATER_SEMA_STATS
 
 #ifndef NDEBUG
-semaphore::~semaphore() noexcept
+template <sharing Sharing>
+basic_futex_semaphore<Sharing>::~basic_futex_semaphore() noexcept
 {
 #if 0 // need not hold on early destruction (when workers exit before waiting)
     BOOST_ASSUME( value_   == 0 );
 #endif
 #if !defined( _MSC_VER ) // TODO investigate: known to fail on process termination/global shop destruction
-    BOOST_ASSERT( sleepers_ == 0 );
+    // A shared semaphore keeps the registrations of processes that died while
+    // they waited.
+    if constexpr ( Sharing == sharing::process_private )
+        BOOST_ASSERT( sleepers_ == 0 );
 #endif
 }
 #endif // !NDEBUG
@@ -136,8 +140,9 @@ semaphore::~semaphore() noexcept
 // stays out of line, so that only the fast path is inlined.
 PSI_WARNING_DISABLE_PUSH()
 PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
+template <sharing Sharing>
 PSI_SWEATER_LTO_INLINE
-void semaphore::signal( hardware_concurrency_t const count /*= 1*/ ) noexcept
+void basic_futex_semaphore<Sharing>::signal( hardware_concurrency_t const count /*= 1*/ ) noexcept
 {
     if ( PSI_UNLIKELY( !count ) )
         return;
@@ -151,12 +156,14 @@ PSI_WARNING_DISABLE_POP()
 
 // Called with old_value < 0 only: with a non-negative one nobody is in debt,
 // so no sleeper can exist for these tokens.
+template <sharing Sharing>
 BOOST_NOINLINE
-void semaphore::signal_in_debt( signed_futex_value_t const old_value, hardware_concurrency_t const count ) noexcept
+void basic_futex_semaphore<Sharing>::signal_in_debt( signed_futex_value_t const old_value, hardware_concurrency_t const count ) noexcept
 {
     BOOST_ASSUME( old_value < 0 );
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( __ANDROID__ )
-    BOOST_ASSUME( count == 1 );
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    if constexpr ( Sharing == sharing::process_private ) // the pool's own semaphores
+        BOOST_ASSUME( count == 1 );
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     // Deposit BEFORE reading sleepers_ (the seq_cst store->load half of the
     // Dekker pairing documented above).
@@ -169,7 +176,8 @@ void semaphore::signal_in_debt( signed_futex_value_t const old_value, hardware_c
     }
 }
 
-void semaphore::wait() noexcept
+template <sharing Sharing>
+void basic_futex_semaphore<Sharing>::wait() noexcept
 {
     auto const old_value{ value_.fetch_sub( 1, std::memory_order_acquire ) };
     if ( old_value > 0 )
@@ -199,7 +207,8 @@ void semaphore::wait() noexcept
     }
 }
 
-bool semaphore::try_wait() noexcept
+template <sharing Sharing>
+bool basic_futex_semaphore<Sharing>::try_wait() noexcept
 {
     auto value{ static_cast<signed_futex_value_t>( value_.load( std::memory_order_relaxed ) ) };
     while ( value > 0 )
@@ -210,7 +219,8 @@ bool semaphore::try_wait() noexcept
     return false;
 }
 
-void semaphore::wait( std::uint32_t const spin_count ) noexcept
+template <sharing Sharing>
+void basic_futex_semaphore<Sharing>::wait( std::uint32_t const spin_count ) noexcept
 {
     // Spin only on the token word -- never on credits_, which belongs to
     // registered sleepers alone (what makes wakes steal-proof; see above).
@@ -234,7 +244,8 @@ void semaphore::wait( std::uint32_t const spin_count ) noexcept
     wait();
 }
 
-bool semaphore::try_decrement( signed_futex_value_t & __restrict last_value ) noexcept
+template <sharing Sharing>
+bool basic_futex_semaphore<Sharing>::try_decrement( signed_futex_value_t & __restrict last_value ) noexcept
 {
     return PSI_LIKELY
     (
@@ -248,7 +259,14 @@ bool semaphore::try_decrement( signed_futex_value_t & __restrict last_value ) no
     );
 }
 
+#if PSI_THRD_LITE_HAS_FUTEX
+template class basic_futex_semaphore<sharing::process_private>;
+#endif
+#if PSI_THRD_LITE_HAS_SHARED_FUTEX
+template class basic_futex_semaphore<sharing::process_shared >;
+#endif
+
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
 //------------------------------------------------------------------------------
-#endif // !PSI_SWEATER_CONDVAR_SEMAPHORE
+#endif // PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX

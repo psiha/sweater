@@ -66,12 +66,20 @@ struct semaphore_stats { std::uint64_t signals, wakes, parks; };
 semaphore_stats semaphore_stats_so_far() noexcept;
 #endif // PSI_SWEATER_SEMA_STATS
 
-class semaphore
+#if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX ////////////////
+
+// The futex semaphore (futex_semaphore.cpp). Sharing: process_shared places
+// it in memory shared between processes (futex.hpp has the contract). A
+// process that dies while it waits in debt keeps that debt: the semaphore
+// then runs one token short, and every later token reaches a waiter through
+// the wake credits rather than through the token fast path.
+template <sharing Sharing>
+class basic_futex_semaphore
 {
 public:
-    semaphore() noexcept = default;
+    basic_futex_semaphore() noexcept = default;
 #ifndef NDEBUG
-   ~semaphore() noexcept;
+   ~basic_futex_semaphore() noexcept;
 #endif // !NDEBUG
 
     void signal( hardware_concurrency_t count = 1 ) noexcept;
@@ -88,10 +96,11 @@ public:
     // Takes a signaled token if one is available, never blocks.
     bool try_wait() noexcept;
 
-#if !PSI_SWEATER_CONDVAR_SEMAPHORE // futex impl //////////////////////////////
-
 private:
-    using signed_futex_value_t = std::make_signed_t< futex::value_type >;
+    using signed_futex_value_t = std::make_signed_t< typename basic_futex<Sharing>::value_type >;
+    // The sleepers of a shared semaphore may come from many processes, more
+    // than a worker index counts.
+    using sleeper_count_t = std::conditional_t< Sharing == sharing::process_private, hardware_concurrency_t, std::uint32_t >;
 
     bool try_decrement( signed_futex_value_t & last_value ) noexcept;
     // signal()'s part that runs only when a waiter is in debt (old_value < 0)
@@ -103,10 +112,36 @@ private:
     // only on value_, parked workers are woken through credits_ which only the
     // sleep path consumes.
     std::atomic<signed_futex_value_t>   value_    = 0    ; // token count; negative = sleepers in debt
-    futex                               credits_  = { 0 }; // wake credits, consumed only by the sleep path
-    std::atomic<hardware_concurrency_t> sleepers_ = 0    ; // exact count of workers parked (or committed to park) on credits_
+    basic_futex<Sharing>         credits_  = { 0 }; // wake credits, consumed only by the sleep path
+    std::atomic<sleeper_count_t> sleepers_ = 0    ; // exact count of workers parked (or committed to park) on credits_
+}; // class basic_futex_semaphore
+
+#endif // PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX /////////
+
+#if !PSI_SWEATER_CONDVAR_SEMAPHORE
+
+using semaphore = basic_futex_semaphore<sharing::process_private>;
 
 #else // condvar impl for Apple (see above) ///////////////////////////////////
+
+class semaphore
+{
+public:
+    semaphore() noexcept = default;
+#ifndef NDEBUG
+   ~semaphore() noexcept;
+#endif // !NDEBUG
+
+    void signal( hardware_concurrency_t count = 1 ) noexcept;
+
+    void wait(                          ) noexcept;
+    void wait( std::uint32_t spin_count ) noexcept;
+
+    // See basic_futex_semaphore::pending.
+    std::int32_t pending() const noexcept { return static_cast<std::int32_t>( value_.load( std::memory_order_relaxed ) ); }
+
+    // Takes a signaled token if one is available, never blocks.
+    bool try_wait() noexcept;
 
 private:
     std::atomic<std::int32_t> value_      = 0; // atomic to support spin-waits
@@ -114,11 +149,9 @@ private:
     hardware_concurrency_t    to_release_ = 0;
     mutex                     mutex_    ;
     condition_variable        condition_;
+}; // class semaphore
 
 #endif // Apple ///////////////////////////////////////////////////////////////
-
-
-}; // class semaphore
 
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite

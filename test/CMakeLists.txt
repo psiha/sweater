@@ -59,7 +59,7 @@ if ( build_SOURCE_DIR ) # psi/build/attributes.hpp (the library target gets this
 endif()
 target_link_libraries( sweater_futex_rw_mutex_wake_count_test PRIVATE GTest::gtest_main Boost::boost )
 if ( WIN32 )
-    target_link_libraries( sweater_futex_rw_mutex_wake_count_test PRIVATE Synchronization )
+    target_link_libraries( sweater_futex_rw_mutex_wake_count_test PRIVATE Synchronization bcrypt )
 endif()
 set_target_properties( sweater_futex_rw_mutex_wake_count_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME sweater_futex_rw_mutex_wake_count_test COMMAND sweater_futex_rw_mutex_wake_count_test )
