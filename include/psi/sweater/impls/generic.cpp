@@ -568,7 +568,8 @@ void shop::spread_slot::entry::operator()() noexcept
     // other workers' queues and wake them (a system call each) while it is
     // joined. A worker woken onto the waker's core can take that core over
     // and spin there for work before it sleeps, and the caller would wait for
-    // the waker all that time.
+    // the waker all that time (about 120 us at the 99th percentile of a 50 us
+    // spread from a parked pool under background load, see docs/spread.md).
     // A helper that came by the ticket first puts the ticket back, for the
     // next worker that runs out of other work: it leaves the ticket bit set,
     // queues a new entry and then joins as an invited helper does. The fence
@@ -1218,7 +1219,9 @@ bool shop::spread_with_helpers
     auto const other_workers { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
     auto const parts         { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
     // No limit on what a spread may leave queued is needed: one ticket per
-    // slot, one invite per idle worker.
+    // slot, one invite per idle worker. The seats stay as many as the helpers
+    // asked for until the last piece is claimed: lowering them as pieces are
+    // claimed makes small spreads slower (see docs/spread.md).
     auto const wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
 
     static_assert( !work_t::requires_allocation<spread_slot::entry>, "an entry is queued without an allocation" );
