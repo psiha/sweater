@@ -79,6 +79,23 @@ add_test( NAME sweater_rw_preference_test COMMAND sweater_rw_preference_test )
 # coverage, folded in above).
 sweater_add_test( sweater_futex_test futex_test.cpp )
 
+# The process shared primitives (sharing::process_shared, robust_mutex) used by
+# separate processes that map one segment at different addresses. The test starts
+# copies of itself as those processes, so it has its own main(). Not on Android
+# (no shm_open) or Emscripten (no processes sharing memory).
+if ( NOT ANDROID AND NOT EMSCRIPTEN )
+    add_executable( sweater_shared_memory_test shared_memory_test.cpp )
+    target_link_libraries( sweater_shared_memory_test PRIVATE GTest::gtest psi::sweater )
+    if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" )
+        target_link_libraries( sweater_shared_memory_test PRIVATE rt ) # shm_open before glibc 2.34
+    endif()
+    set_target_properties( sweater_shared_memory_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME sweater_shared_memory_test COMMAND sweater_shared_memory_test )
+    # A lost wake hangs a parent that waits without a timeout: fail it in
+    # minutes rather than at ctest's default of 25.
+    set_tests_properties( sweater_shared_memory_test PROPERTIES TIMEOUT 300 )
+endif()
+
 # Pool sizing: follows the process's affinity mask (the test re-launches itself restricted).
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
