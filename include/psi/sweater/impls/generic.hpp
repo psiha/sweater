@@ -569,18 +569,17 @@ private:
     // self_destructed_work wrapper pairs every increment here with an
     // in_flight_dec() once the (asynchronous, fire-and-move-on) work runs.
     void work_added          ( hardware_concurrency_t items = 1 ) noexcept;
-    // Untracked: used by spread_the_sweat's dispatch paths, which have no
-    // matching in_flight_dec() anywhere (spread_the_sweat is synchronous --
+    // Untracked: used by spread_the_sweat, which has no matching
+    // in_flight_dec() anywhere (spread_the_sweat is synchronous --
     // the caller is blocked until every iteration has run, so there is no
     // fire-and-move-on window for in_flight_count()/wait_until_idle() to
     // observe). What a spread may leave queued after it returns is the
     // ticket of its slot (see spread_with_helpers()): it is counted in
     // number_of_items() until a worker discards it (or uses it for the next
-    // spread in the slot), and it runs none of the caller's work. Routing
-    // spread through the tracked
-    // work_added() above would increment the counter once per dispatched part
-    // (or once per call, depending on the code path) with nothing to ever
-    // decrement it back -- a permanent leak.
+    // spread in the slot), and it runs none of the caller's work. Routing a
+    // spread's ticket and invites through the tracked work_added() above would
+    // increment that counter with nothing to ever decrement it back: a
+    // permanent leak.
     void work_added_untracked( hardware_concurrency_t items = 1 ) noexcept;
     void work_completed(                                        ) noexcept;
 
