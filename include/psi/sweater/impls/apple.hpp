@@ -22,6 +22,7 @@
 #endif
 #include "../spread_chunked.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../long_task.hpp"
 
 #include <boost/assert.hpp>
 #include <cstdint>
@@ -32,6 +33,64 @@
 
 #include <dispatch/dispatch.h>
 #include <TargetConditionals.h>
+//------------------------------------------------------------------------------
+namespace psi::sweater::detail
+{
+//------------------------------------------------------------------------------
+
+/// The runner of a long task (see long_task_block) for the apple shop: a
+/// serial dispatch queue of the task's own. GCD runs a serial queue on an
+/// overcommitting thread, one that it adds even when every core is busy,
+/// outside the width of the global queues. The queue is released as soon as
+/// the work is queued, and goes away once the work has run. The work is
+/// queued in a dispatch group, and the handle waits for the group: GCD leaves
+/// the group only after the work's function returned, so the module that
+/// started the task may be unloaded right after.
+/// GCD's threads, the overcommitting ones included, come from the kernel's
+/// work queue, which has a limit for the whole process (kern.wq_max_threads,
+/// 512 by default) shared with all other GCD work: long tasks that hold that
+/// many threads leave none for the short work and the spreads, and the next
+/// tasks wait in their queues for a thread.
+class gcd_long_task_queue
+{
+public:
+    gcd_long_task_queue() noexcept = default;
+    gcd_long_task_queue( gcd_long_task_queue const & ) = delete;
+    gcd_long_task_queue & operator=( gcd_long_task_queue const & ) = delete;
+#if !OS_OBJECT_USE_OBJC_RETAIN_RELEASE // (with ARC the group is released with the member)
+    ~gcd_long_task_queue() noexcept
+    {
+        if ( group_ )
+            dispatch_release( group_ );
+    }
+#endif
+
+    [[ nodiscard ]] bool start( long_task_state & state ) noexcept
+    {
+        auto const queue{ dispatch_queue_create( "psi.sweater.long_task", dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0 ) ) };
+        if ( PSI_UNLIKELY( !queue ) )
+            return false;
+        group_ = dispatch_group_create();
+        if ( PSI_LIKELY( group_ ) )
+            dispatch_group_async_f( group_, queue, &state, []( void * const p_state ) noexcept { static_cast<long_task_state *>( p_state )->run(); } );
+#   if !OS_OBJECT_USE_OBJC_RETAIN_RELEASE // (with ARC the queue is released at the end of the scope)
+        dispatch_release( queue );
+#   endif
+        return group_ != nullptr;
+    }
+
+    [[ nodiscard ]] bool join() noexcept
+    {
+        dispatch_group_wait( group_, DISPATCH_TIME_FOREVER );
+        return true;
+    }
+
+private:
+    dispatch_group_t group_{};
+}; // class gcd_long_task_queue
+
+//------------------------------------------------------------------------------
+} // namespace psi::sweater::detail
 //------------------------------------------------------------------------------
 namespace psi::sweater::apple
 {
@@ -256,6 +315,18 @@ public:
         return std::move( pair.second );
     }
 #endif // PSI_SWEATER_HAS_OUTCOME
+
+    /// Starts work that may run long or block on a serial dispatch queue of
+    /// its own (see detail::gcd_long_task_queue), so that the task does not
+    /// take a share of the width of the global queues that the short work and
+    /// the spreads run on (see long_task.hpp). The work is invoked with a
+    /// std::stop_token if it takes one. Returns an empty handle when the queue
+    /// or the group cannot be created.
+    template <typename F>
+    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    {
+        return detail::start_long_task<detail::gcd_long_task_queue>( std::forward<F>( work ) );
+    }
 
 private:
     static dispatch_queue_t const default_queue      ;

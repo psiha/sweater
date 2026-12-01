@@ -6,6 +6,8 @@
 /// Windows Thread Pool API implementation of psi::sweater.
 /// Uses the default system thread pool (NULL TP_CALLBACK_ENVIRON) so no
 /// per-instance state is needed — shop is stateless, like the apple.hpp impl.
+/// Long tasks (long_task.hpp) run on the same pool, as callbacks marked as
+/// running long (windows_long_task_work).
 ///
 /// (c) Copyright Domagoj Saric 2016 - 2025.
 ///
@@ -21,6 +23,8 @@
 //------------------------------------------------------------------------------
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../detail/process_exit.hpp"
+#include "../long_task.hpp"
 #include "../spread_chunked.hpp"
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
@@ -43,6 +47,74 @@
 #endif
 #include <windows.h>
 #include <threadpoolapiset.h>
+//------------------------------------------------------------------------------
+namespace psi::sweater::detail
+{
+//------------------------------------------------------------------------------
+
+/// The runner of a long task (see long_task_block) for the windows shop: a
+/// work object of the process's default thread pool, the pool that the short
+/// work and the spreads also use. Its callback is marked as running long
+/// (SetThreadpoolCallbackRunsLong), which tells the pool that the callback
+/// may not return soon, so that the pool can add threads for other work
+/// sooner. Each long task holds a thread of the pool for its whole life, and
+/// the pool has a limit for the whole process (500 threads by the
+/// documentation; it stopped at 768 on a 16 core machine with Windows 11).
+/// Long tasks that hold all of them leave no thread for the short work, the
+/// spreads and the next long tasks, which then wait in the pool's queue (see
+/// docs/long-tasks.md). The handle waits for the work object's callback,
+/// which returns only when the pool's thread has left the task's code, so the
+/// module that started the task may be unloaded right after.
+class windows_long_task_work
+{
+public:
+    windows_long_task_work() noexcept = default;
+    windows_long_task_work( windows_long_task_work const & ) = delete;
+    windows_long_task_work & operator=( windows_long_task_work const & ) = delete;
+    ~windows_long_task_work() noexcept
+    {
+        if ( p_work_ )
+            ::CloseThreadpoolWork( p_work_ );
+    }
+
+    [[ nodiscard ]] bool start( long_task_state & state ) noexcept
+    {
+        // An environment without a pool binds the work to the default pool.
+        // The work object takes what it needs from the environment when it is
+        // created, so the environment may end with this call.
+        TP_CALLBACK_ENVIRON environment;
+        ::InitializeThreadpoolEnvironment( &environment );
+        ::SetThreadpoolCallbackRunsLong  ( &environment );
+        p_work_ = ::CreateThreadpoolWork
+        (
+            []( PTP_CALLBACK_INSTANCE, PVOID const p_state, PTP_WORK ) noexcept { static_cast<long_task_state *>( p_state )->run(); },
+            &state,
+            &environment
+        );
+        ::DestroyThreadpoolEnvironment( &environment );
+        if ( PSI_UNLIKELY( !p_work_ ) )
+            return false;
+        ::SubmitThreadpoolWork( p_work_ );
+        return true;
+    }
+
+    [[ nodiscard ]] bool join() noexcept
+    {
+        // At the process exit the pool's threads are gone, and the callback
+        // would never be reported as returned: the handle leaves the task
+        // (and this work object) to the exit.
+        if ( PSI_UNLIKELY( other_threads_ended_by_process_exit() ) )
+            return false;
+        ::WaitForThreadpoolWorkCallbacks( p_work_, false );
+        return true;
+    }
+
+private:
+    PTP_WORK p_work_{};
+}; // class windows_long_task_work
+
+//------------------------------------------------------------------------------
+} // namespace psi::sweater::detail
 //------------------------------------------------------------------------------
 namespace psi::sweater::windows
 {
@@ -301,6 +373,18 @@ public:
     }
 #endif // PSI_SWEATER_HAS_OUTCOME
 
+    /// Starts work that may run long or block on a thread of the default pool,
+    /// as a callback marked as running long (see windows_long_task_work), so
+    /// that the pool does not wait for it to return before it adds threads for
+    /// the short work and the spreads. The tasks share the pool's limit on
+    /// threads with all other work of the process. The work is invoked with a
+    /// std::stop_token if it takes one. Returns an empty handle when the work
+    /// object cannot be created.
+    template <typename F>
+    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    {
+        return detail::start_long_task<detail::windows_long_task_work>( std::forward<F>( work ) );
+    }
 }; // class shop
 
 //------------------------------------------------------------------------------
