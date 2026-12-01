@@ -87,6 +87,7 @@ set( sources_threading
     ${src_root}/threading/future.hpp
     ${src_root}/threading/monitor.hpp
     ${src_root}/threading/mutex.hpp
+    ${src_root}/threading/robust_mutex.hpp
     ${src_root}/threading/rw_mutex.hpp
     ${src_root}/threading/semaphore.hpp
     ${src_root}/threading/thread.hpp
@@ -177,6 +178,7 @@ set( sources_threading_posix
     ${src_root}/threading/posix/condvar.cpp
     ${src_root}/threading/posix/condvar.hpp
     ${src_root}/threading/posix/mutex.hpp
+    ${src_root}/threading/posix/robust_mutex.cpp
     ${src_root}/threading/posix/rw_mutex.hpp
     ${src_root}/threading/posix/semaphore.hpp
     ${src_root}/threading/posix/thread.cpp
@@ -195,6 +197,7 @@ set( sources_threading_windows
     ${src_root}/threading/windows/futex.cpp
     ${src_root}/threading/windows/kernel_object_name.hpp
     ${src_root}/threading/windows/mutex.hpp
+    ${src_root}/threading/windows/robust_mutex.cpp
     ${src_root}/threading/windows/rw_mutex.hpp
     ${src_root}/threading/windows/thread.hpp
 )
@@ -265,8 +268,8 @@ if ( WIN32 )
     # futex_rw_mutex.hpp (windows/condvar.hpp, mutex.hpp, rw_mutex.hpp are all
     # SRWLOCK/CONDITION_VARIABLE-based and never touch this backend).
     target_link_libraries( psi_sweater ${_sweater_scope} Synchronization )
-    # The process shared futex names its kernel objects with random bits
-    # drawn from BCryptGenRandom (windows/kernel_object_name.hpp).
+    # The process shared futex and robust_mutex name their kernel objects with
+    # random bits from BCryptGenRandom (windows/kernel_object_name.hpp).
     target_link_libraries( psi_sweater ${_sweater_scope} bcrypt )
 endif()
 
