@@ -726,7 +726,7 @@ private:
     // apart from the members that the workers and the spreads read all the
     // time and change seldom (the exit flag, the address of the idle set,
     // the size of the pool): otherwise every change of the counter would take
-    // that line away from their readers.
+    // that line away from their readers (see docs/spread.md).
     alignas( thrd_lite::destructive_interference_size )
     std::atomic<hardware_concurrency_t> work_items_     = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION

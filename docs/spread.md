@@ -118,6 +118,27 @@ the entries of finished spreads pile up. With such a limit, the stale entries of
 short spread use the limit up, and a long spread that starts right after it gets 4.7
 to 5.5 of 32 threads on the machines below.
 
+## Nested spreads
+
+A spread that starts inside a piece of another spread leaves the idle workers to
+the outer spread while the outer spread can still seat all of them. The inner
+spread is open and its ticket is queued, so a worker that runs out of work joins it,
+but it wakes nobody; its caller tests the rule again after each of its pieces.
+Without the rule the invites of fine inner spreads take the sleepers that the outer
+spread's coarser pieces were meant for. Because the wake of the pool also brings
+helpers to a nested spread, the tests of the rule count invites through
+`events::spread_invite()` instead of timing them.
+
+## The item counter
+
+The shop's item counter changes with every queued or finished item, and the exit
+flag, the address of the idle set and the size of the pool are read all the time
+and change seldom. A nested spread reads the idle set after each of its pieces, so
+with tiny pieces a counter on the same cache line made every one of those reads
+miss: a profile of nested spreads of depth 2 with 35 ns leaves on a 32 thread Intel
+machine put 21% of all samples on the load of the address of the idle set. The
+counter and the dispatch rotor therefore have a cache line of their own.
+
 ## Alternatives for the state
 
 - **A heap object per spread with a reference count.** It costs an allocation and
@@ -175,6 +196,29 @@ bodies, where only differences with disjoint ranges count.
   invites still queued when a spread starts are mostly those of workers that wait
   for a core, and repeated passes over 16 MiB get a speedup of 7.4 instead of 12.5.
 
+## Waking a sleeping pool
+
+A rule decides how a spread reaches workers that sleep. It was measured on
+the two 32 thread cloud machines below, 12 rounds, against the parts per worker
+and the tickets and invites without it; medians, AMD / Intel.
+
+- **A spread that finds the whole pool asleep invites every seat at once** (x86
+  only). The invites of a tree reach the last helpers several wake-ups late,
+  because each level waits for the wake-up of the level before: a 200 us spread
+  from a parked pool took 64 / 33 us under default scheduling, and 39 / 26 us
+  with every seat invited by the caller (73 / 38 us with the parts per worker).
+  The rule applies only when every worker waits for work and the first worker
+  sleeps. While any worker runs, or the first one still spins, the caller
+  invites one: inviting every seat then makes an empty spread 2.7 times and a
+  burst of 8 small spreads 2.6 times slower. On Apple silicon the workers
+  sleep about 3 us after a spread, so the pool also sleeps between the spreads
+  of a burst, where the rule made the burst 75% slower and parked spreads only
+  7 to 10% faster: there the caller always invites one. The price is in the
+  smallest spreads from a sleeping pool: the caller makes every wake call itself
+  before it starts on its pieces, so a spread of 20 us of work from a parked pool
+  takes 34 / 26 us instead of 20 / 17 us (spreads of 50 us and more from a
+  parked pool are 2 to 40% faster).
+
 ## Waking before joining
 
 A helper that has joined a spread holds the caller until it leaves. A helper that
@@ -191,14 +235,14 @@ wakes the others removes the tail too, but some spreads then lose a helper (the
 
 | system                        | how helpers learn of a loop                                           | late helpers                                            |
 |-------------------------------|-----------------------------------------------------------------------|---------------------------------------------------------|
-| libdispatch `dispatch_apply`  |                              one batch of pointer sized continuations | drop their reference; the caller waits for claimed work |
-| Chromium `PostJob`            | the job is queued at most once and queued again below its concurrency |               are refused; `Join` runs only its own job |
-| OpenXLA `Worker::Parallelize` |                  binary fan-out of tasks while the queue is not empty |                                        count zero items |
-| OpenCV `parallel_for_`        |             the job in each worker's own slot, without a shared queue |  bounded by the thread count; nested loops run serially |
-| HPX `index_queue_spawning`    |                               one task per worker holding a reference |                    return without touching the function |
-| Halide runtime                |                          a global list of jobs that idle workers scan |                                         cannot be stale |
-| oneTBB                        |                        at most two sleepers woken per step of a chain |                                   no invitation entries |
-| LLVM `parallelFor`            |                  closures on a shared stack that the caller also runs |                                  every closure must run |
+| libdispatch `dispatch_apply`  | one batch of pointer sized continuations                              | drop their reference; the caller waits for claimed work |
+| Chromium `PostJob`            | the job is queued at most once and queued again below its concurrency | are refused; `Join` runs only its own job               |
+| OpenXLA `Worker::Parallelize` | binary fan-out of tasks while the queue is not empty                  | count zero items                                        |
+| OpenCV `parallel_for_`        | the job in each worker's own slot, without a shared queue             | bounded by the thread count; nested loops run serially  |
+| HPX `index_queue_spawning`    | one task per worker holding a reference                               | return without touching the function                    |
+| Halide runtime                | a global list of jobs that idle workers scan                          | cannot be stale                                         |
+| oneTBB                        | at most two sleepers woken per step of a chain                        | no invitation entries                                   |
+| LLVM `parallelFor`            | closures on a shared stack that the caller also runs                  | every closure must run                                  |
 
 Systems that bound stale work bound it per call, keep a single reusable entry per
 job, or cap wakes. None of those listed shares a limit on queued entries between
@@ -251,6 +295,20 @@ The state on the stack with the shared limit is slower than the heap object for 
 spread from a parked pool under background load. The tickets and invites bring
 both rows back to the level of the heap object on both machines.
 
+The effect of the nesting rule together with the item counter on its own line,
+measured the same way:
+
+| row                                      | heap object    | tickets, invites | with nesting rule |
+|------------------------------------------|----------------|------------------|-------------------|
+| nested depth 2, 35 ns leaves             | 20.8 / 37.5 us |   21.6 / 35.2 us |    20.9 / 34.0 us |
+| nested depth 3, 35 ns leaves             |    86 / 173 us |       41 / 73 us |        37 / 70 us |
+| nested depth 4, 35 ns leaves             |   187 / 365 us |      71 / 136 us |       62 / 127 us |
+| empty spread of 32 iterations            | 11.7 / 19.1 us |     2.7 / 3.9 us |      2.4 / 3.4 us |
+| 50 us spread on a spinning pool          | 12.2 / 18.4 us |   11.5 / 14.0 us |    10.1 / 13.4 us |
+| spread while every worker is held        | 2.32 / 1.78 us |   2.71 / 2.92 us |    2.54 / 3.04 us |
+| fired item, `sweater_shop_bench`, submit |   848 / 756 ns |     814 / 762 ns |      656 / 700 ns |
+| a burst of 8 small spreads               |    94 / 148 us |       22 / 30 us |        19 / 28 us |
+
 ## Costs that remain
 
 - **12 outside callers.** The median spread is 1.3 to 1.5 times slower than with
@@ -258,12 +316,23 @@ both rows back to the level of the heap object on both machines.
   percentile is 35% lower. Every spread gets about 2.7 threads, so 12 spreads of
   640 us of work take 240 us each on 32 threads. With the shared limit some spreads
   run alone on their caller and the others finish early. Removing the cost would
-  mean sharing the pool unevenly.
-- **A spread while every worker is held** costs 0.4 us (AMD) and 1.1 us (Intel)
-  more than with the heap object. The caller claims its pieces one at a time, while
-  the shared limit makes the heap object run the whole spread in one call. One
-  piece per participant would remove the cost on the Intel machine, but the pieces
-  keep the spread open to workers that become free in the middle of it.
+  mean sharing the pool unevenly. The callers spread back to back, so the mean time
+  of a spread is the number of callers divided by the spreads completed per ms: it
+  is lower than with the parts per worker on every machine measured (with 4 callers
+  under `SCHED_FIFO` on AMD 83 against 102 us), whose lower median comes from the
+  2 to 12% of its spreads that run alone (640 us each).
+- **A spread while every worker is held** cost 0.8 us (AMD) and 1.3 us (Intel)
+  more than with the parts per worker when the caller claimed its pieces one at a
+  time, while the shared limit made the heap object run the whole spread in one
+  call. A caller that finds no idle worker now doubles its claims while nobody has
+  joined, as long as its first piece took less than 5 us (see
+  `stack_spread::run_pieces()`): 3.16 -> 2.14 us on Intel (parts per worker 1.86),
+  default scheduling, 12 rounds. On AMD it stays 2.8 -> 3.1 us (2.2 us): the
+  owned pieces cost the caller more claims there, and the row also moves by up to
+  25% between builds that differ only in code this row does not run. Without the
+  time limit, claims of long pieces grew too: a 100 ms spread on a pool freed after
+  5 ms took 11 ms instead of 8.2 ms, because the caller was inside a claim of 6 ms
+  when the workers became free.
 - **Entries left after a burst** of 8 small spreads are invites to workers that are
   still waking, because the burst returns sooner.
 - **80 outside callers** under background load complete 35.8 / 35.1 spreads per ms,
@@ -271,7 +340,45 @@ both rows back to the level of the heap object on both machines.
   38.0). About 4400 of 16 000 spreads find no free shared slot, and still fewer
   spreads run alone than with the heap object. Under `SCHED_FIFO`, where all these
   threads compete for 32 hardware threads, the pool completes fewer spreads per ms
-  than with the heap object (46.4 / 43.7 against 48.2 / 47.5).
-- **A spread from a parked pool under background load on AMD** stays slow: 32 x
-  20 us take 205 us, as with the heap object, against 75 us with the parts per
-  worker. The cause is not known.
+  than with the heap object (46.4 / 43.7 against 48.2 / 47.5). Under default
+  scheduling it completed 7 to 10% fewer spreads per ms than the parts per worker
+  and used 12% more CPU time per spread, because the callers spun for their helpers
+  for 13 to 40 ms (`caller_spin_count` on x86). With the rule of
+  `shop::join_spin()` it completes as many: 48.3 against 48.0 (AMD) and 47.4
+  against 47.4 (Intel) with 80 callers, and 46.3 against 44.0 before the rule (AMD)
+  with 12.
+  On macOS the 99th percentile with 80 callers stays about twice that of the parts
+  per worker: in the slowest 1% of spreads the caller is off its core for the whole
+  time (the share is 1.00, against 0.99 with the parts per worker), the operating
+  system's time slicing of about 90 runnable threads on 12 cores, while the 90th
+  percentile is 15 times lower (0.25 against 3.6 to 4.3 ms).
+
+## macOS
+
+An Apple M4 Pro (8 performance and 4 efficiency cores, 12 participants), generic
+pool, Release with ThinLTO, 10 rounds per revision under default scheduling and
+beside 6 spinning threads. One or two CI jobs ran on the machine during every run,
+so the figures are noisy. Medians, default / bg.
+
+| row                                         | heap object    | tickets, invites, nesting |
+|---------------------------------------------|----------------|---------------------------|
+| empty spread of 12 iterations               |   312 / 500 ns |                63 / 63 ns |
+| nested depth 3, 35 ns leaves                | 88.7 / 87.5 us |            60.1 / 61.5 us |
+| outer spread of 4, each running 256 x 20 us | 5.31 / 6.94 ms |            2.07 / 4.05 ms |
+| a burst of 8 small spreads                  | 4.38 / 5.35 us |            2.52 / 3.48 us |
+| entries left queued after that burst        |    10.1 / 10.4 |               2.46 / 2.41 |
+| spread while every worker is held           | 5.98 / 6.06 us |            5.79 / 5.88 us |
+| 4 outside callers: one spread, p50          |  79.7 / 103 us |             99.9 / 106 us |
+| 80 outside callers: one spread, p99         | 46.0 / 51.9 ms |            50.3 / 44.7 ms |
+
+The workers of the M4 Pro fall asleep between the spreads of a burst, so on macOS
+the rule that a spread invites nobody while the invite of a spread that ran alone
+is on its way decides the burst: without it the burst takes 11.4 us. A spread on a
+held pool is slightly faster than with the heap object, and a long spread right
+after a short one gets about 6 to 7 of the 12 threads, as with the parts per worker.
+With 4 outside callers the median spread is slower than with the heap object in
+each of the 10 rounds under default scheduling, though the ranges overlap, and the
+spreads get 5.1 threads on average against 6.0. With 80 outside callers the heap
+object and this design both have a 99th percentile about twice that of the parts
+per worker (25.5 / 29.8 ms). The causes of these differences have not been
+measured.
