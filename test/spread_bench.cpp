@@ -73,6 +73,15 @@
 ///                 Windows); and, in a build with PSI_SWEATER_SEMA_STATS, how
 ///                 often a thread went to sleep on a semaphore and how often a
 ///                 signal had to wake one (a system call each).
+///   locsweep      passes over one array at eighths of the last-level cache (or
+///                 --loc-mb=a,b,...) with three kernels (--kernels=): chain (the
+///                 locality work), stream (one multiply-add per float: memory
+///                 bandwidth) and gather (a dependent random read per line:
+///                 memory latency), with who took part and the caller's wait.
+///   uneven        spreads of 4096 iterations whose costs differ (flat, rising,
+///                 falling, random spikes, a heavy tail), the total fixed.
+///   nested_widths nests whose levels differ in width (2 x 256, pool x 4, 8 x
+///                 1..128, 3 x 5 x 7, a binary tree of depth 8).
 /// Every scenario also reports heap allocations (operator new calls, counted by
 /// the replacement operators below) per spread or per fired item. Every spread
 /// row with work in it reports its participants (threads that ran at least one
@@ -327,6 +336,8 @@ namespace
         unsigned    background{ 0 };
         unsigned    settle_us { 3000 };
         long        caller_spin{ -1 };
+        std::string loc_mb;  // locsweep: sizes in MiB (default: eighths of the last-level cache)
+        std::string kernels; // locsweep: a subset of chain,stream,gather
 
         bool wants( std::string_view const name ) const
         {
@@ -1119,6 +1130,281 @@ namespace
     }
 
     //--------------------------------------------------------------------------
+    // locsweep: repeated passes over one array at many sizes (fractions of the
+    // last-level cache, or --loc-mb), with three kernels:
+    //   chain  the locality scenario's work (a dependent chain per float),
+    //   stream one multiply-add per float: the memory bandwidth decides,
+    //   gather one dependent read per line from a table as large as the array,
+    //          at a pseudo-random place: the memory latency decides.
+    // Each row reports the pass time, who took part and when the last of them
+    // arrived, and how long the caller waited for its helpers.
+    //--------------------------------------------------------------------------
+    enum class kernel : std::uint8_t { chain, stream, gather };
+
+    inline void stream_lines( float * __restrict const data, std::size_t const first_line, std::size_t const end_line ) noexcept
+    {
+        auto * const p{ data + first_line * floats_per_line };
+        auto const n{ ( end_line - first_line ) * floats_per_line };
+        for ( std::size_t i{ 0 }; i < n; ++i ) p[ i ] = p[ i ] * 0.999f + 0.001f;
+    }
+
+    inline void gather_lines( float * __restrict const data, float const * __restrict const table, std::size_t const table_mask, std::size_t const first_line, std::size_t const end_line ) noexcept
+    {
+        for ( auto line{ first_line }; line < end_line; ++line )
+        {
+            auto const at{ ( line * 0x9E3779B97F4A7C15ULL >> 17 ) & table_mask };
+            data[ line * floats_per_line ] += table[ at * floats_per_line ];
+        }
+    }
+
+    std::vector<std::size_t> locsweep_sizes( options const & opt, cache_sizes const caches )
+    {
+        std::vector<std::size_t> sizes;
+        if ( !opt.loc_mb.empty() )
+        {
+            std::string_view rest{ opt.loc_mb };
+            while ( !rest.empty() )
+            {
+                auto const comma{ rest.find( ',' ) };
+                sizes.push_back( std::strtoull( std::string{ rest.substr( 0, comma ) }.c_str(), nullptr, 10 ) << 20 );
+                if ( comma == std::string_view::npos ) break;
+                rest.remove_prefix( comma + 1 );
+            }
+        }
+        else
+        {
+            for ( auto const eighths : { 1, 2, 3, 4, 5, 6, 8, 16 } )
+                sizes.push_back( caches.llc * static_cast<std::size_t>( eighths ) / 8 );
+        }
+        return sizes;
+    }
+
+    void bench_locsweep( shop_t & shop, options const & opt )
+    {
+        auto const caches{ detect_caches() };
+        auto const half  { participants_of( shop ) / 2 };
+        std::println( "locsweep_caches l2_bytes={} llc_bytes={}", caches.l2, caches.llc );
+        for ( auto const k : { kernel::chain, kernel::stream, kernel::gather } )
+        {
+            if ( !opt.kernels.empty() && opt.kernels.find( k == kernel::chain ? "chain" : k == kernel::stream ? "stream" : "gather" ) == std::string::npos ) continue;
+            for ( auto const bytes_wanted : locsweep_sizes( opt, caches ) )
+            {
+                if ( bytes_wanted > ( opt.max_mb << 20 ) ) continue;
+                auto const lines{ std::max<std::size_t>( lines_per_page, bytes_wanted / ( floats_per_line * sizeof( float ) ) ) };
+                if ( lines > std::numeric_limits<iterations_t>::max() ) continue;
+                auto const elements{ lines * floats_per_line };
+                auto const pages   { ( lines + lines_per_page - 1 ) / lines_per_page };
+                std::unique_ptr<float[]> data{ new float[ elements ] };
+                for ( std::size_t i{ 0 }; i < elements; ++i ) data[ i ] = static_cast<float>( i & 1023 ) * 0.001f;
+                std::unique_ptr<float[]> table;
+                std::size_t table_mask{ 0 };
+                if ( k == kernel::gather )
+                {
+                    auto table_lines{ std::size_t{ 1 } };
+                    while ( table_lines * 2 <= lines ) table_lines *= 2;
+                    table.reset( new float[ table_lines * floats_per_line ] );
+                    for ( std::size_t i{ 0 }; i < table_lines * floats_per_line; ++i ) table[ i ] = static_cast<float>( i & 255 ) * 0.01f;
+                    table_mask = table_lines - 1;
+                }
+                std::unique_ptr<std::atomic<std::uint8_t>[]> owner{ new std::atomic<std::uint8_t>[ pages ] };
+                std::vector<std::uint8_t> previous( pages, 0 );
+                auto const traffic{ ( k == kernel::gather ) ? ( std::size_t{ 1 } << 30 ) : ( std::size_t{ 2 } << 30 ) };
+                auto const passes{ opt.reps( static_cast<std::uint32_t>( std::clamp<std::size_t>( traffic / ( elements * sizeof( float ) ), 8, 2048 ) ) ) };
+                auto const body{ [&]( iterations_t const b, iterations_t const e ) noexcept
+                {
+                    switch ( k )
+                    {
+                        case kernel::chain : process_lines( data.get(), b, e ); break;
+                        case kernel::stream: stream_lines ( data.get(), b, e ); break;
+                        case kernel::gather: gather_lines ( data.get(), table.get(), table_mask, b, e ); break;
+                    }
+                    auto const tag{ thread_tag() };
+                    for ( auto pg{ b / lines_per_page }; pg <= ( e - 1 ) / lines_per_page; ++pg ) owner[ pg ].store( tag, std::memory_order_relaxed );
+                } };
+                auto a{ std::make_unique<arrivals>() };
+                std::uint64_t allocs{ 0 };
+                for ( int w{ 0 }; w < 2; ++w ) timed_spread( shop, *a, allocs, static_cast<iterations_t>( lines ), body );
+                for ( std::size_t pg{ 0 }; pg < pages; ++pg ) previous[ pg ] = owner[ pg ].load( std::memory_order_relaxed );
+                allocs = 0;
+                std::vector<double> t; t.reserve( passes );
+                participation p{ half };
+                std::uint64_t same_owner{ 0 };
+                events_seen.join_ns.clear(); events_seen.join_ns.reserve( passes );
+                for ( std::uint32_t pass{ 0 }; pass < passes; ++pass )
+                {
+                    events_seen.time_joins.store( true, std::memory_order_relaxed );
+                    t.push_back( timed_spread( shop, *a, allocs, static_cast<iterations_t>( lines ), body ) );
+                    events_seen.time_joins.store( false, std::memory_order_relaxed );
+                    p.add( a->collect( half ) );
+                    for ( std::size_t pg{ 0 }; pg < pages; ++pg )
+                    {
+                        auto const o{ owner[ pg ].load( std::memory_order_relaxed ) };
+                        same_owner += ( o == previous[ pg ] );
+                        previous[ pg ] = o;
+                    }
+                }
+                escape( data.get() );
+                std::println( "locsweep [kernel={} bytes={} llc_fraction={:.3f} passes={}] {} ns_per_line_p50={:.3f} same_thread_pages={:.3f} {} allocs_per_spread={:.3f} {}",
+                    k == kernel::chain ? "chain" : k == kernel::stream ? "stream" : "gather", elements * sizeof( float ),
+                    static_cast<double>( elements * sizeof( float ) ) / static_cast<double>( caches.llc ), passes,
+                    fmt_summary( "ns", summarize( t ) ), summarize( t ).p50 / static_cast<double>( lines ),
+                    static_cast<double>( same_owner ) / static_cast<double>( pages * passes ), p.format(),
+                    static_cast<double>( allocs ) / passes, fmt_summary( "caller_join_ns", summarize( events_seen.join_ns ) ) );
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // uneven: spreads whose iterations cost different amounts, the total fixed
+    // (participants x 200 us and participants x 2 ms of one-thread work):
+    //   flat       every iteration the same (the control),
+    //   ramp_up    the cost grows with the index (a triangular loop),
+    //   ramp_down  the cost falls with the index,
+    //   spikes     one iteration in 64, at seeded random places, costs 32x,
+    //   tail16     the last sixteenth of the iterations cost 16x.
+    // Back to back, so the pool spins between the spreads.
+    //--------------------------------------------------------------------------
+    void bench_uneven( shop_t & shop, options const & opt )
+    {
+        auto const participants{ participants_of( shop ) };
+        auto const half        { participants / 2 };
+        constexpr iterations_t n{ 4096 };
+        enum class profile : std::uint8_t { flat, ramp_up, ramp_down, spikes, tail16 };
+        constexpr char const * names[]{ "flat", "ramp_up", "ramp_down", "spikes", "tail16" };
+        for ( auto const total_per_participant_ns : { 200e3, 2e6 } )
+        {
+            for ( auto const pr : { profile::flat, profile::ramp_up, profile::ramp_down, profile::spikes, profile::tail16 } )
+            {
+                std::vector<double> weight( n, 1.0 );
+                std::mt19937_64 rng{ 12345 };
+                for ( iterations_t i{ 0 }; i < n; ++i )
+                {
+                    switch ( pr )
+                    {
+                        case profile::flat     : break;
+                        case profile::ramp_up  : weight[ i ] = static_cast<double>( i + 1 ); break;
+                        case profile::ramp_down: weight[ i ] = static_cast<double>( n - i ); break;
+                        case profile::spikes   : weight[ i ] = ( rng() % 64 == 0 ) ? 32.0 : 1.0; break;
+                        case profile::tail16   : weight[ i ] = ( i >= n - n / 16 ) ? 16.0 : 1.0; break;
+                    }
+                }
+                double sum{ 0 }; for ( auto const w : weight ) sum += w;
+                auto const total_ns{ total_per_participant_ns * participants };
+                std::vector<std::uint32_t> rounds( n );
+                double nominal{ 0 };
+                for ( iterations_t i{ 0 }; i < n; ++i ) { rounds[ i ] = rounds_for( total_ns * weight[ i ] / sum ); nominal += rounds[ i ] * g_ns_per_round; }
+                auto const body{ [&]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( rounds[ i ] ); } };
+                auto const reps{ opt.reps( total_per_participant_ns < 1e6 ? 200 : 40 ) };
+                auto a{ std::make_unique<arrivals>() };
+                std::uint64_t allocs{ 0 };
+                for ( std::uint32_t w{ 0 }; w < std::max<std::uint32_t>( 1, reps / 10 ); ++w ) timed_spread( shop, *a, allocs, n, body );
+                allocs = 0;
+                std::vector<double> t; t.reserve( reps );
+                participation p{ half };
+                events_seen.join_ns.clear(); events_seen.join_ns.reserve( reps );
+                for ( std::uint32_t r{ 0 }; r < reps; ++r )
+                {
+                    events_seen.time_joins.store( true, std::memory_order_relaxed );
+                    t.push_back( timed_spread( shop, *a, allocs, n, body ) );
+                    events_seen.time_joins.store( false, std::memory_order_relaxed );
+                    p.add( a->collect( half ) );
+                }
+                auto const s{ summarize( t ) };
+                std::println( "uneven [profile={} iterations={} serial_ns={:.0f} reps={}] {} speedup_p50={:.2f} {} allocs_per_spread={:.3f} {}",
+                    names[ static_cast<int>( pr ) ], n, nominal, reps, fmt_summary( "ns", s ), nominal / s.p50, p.format(),
+                    static_cast<double>( allocs ) / reps, fmt_summary( "caller_join_ns", summarize( events_seen.join_ns ) ) );
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // nested_widths: nests whose levels differ in width:
+    //   NW1 an outer spread of 2, each an inner one of 256 x 10 us,
+    //   NW2 an outer spread as wide as the pool, each an inner one of 4 x 10 us,
+    //   NW3 an outer spread of 8 whose inner spreads have 1, 2, 4 ... 128
+    //       iterations of 10 us,
+    //   NW4 three levels of 3, 5 and 7, 20 us leaves,
+    //   NW5 a binary tree eight levels deep, 10 us leaves (divide and conquer).
+    //--------------------------------------------------------------------------
+    struct widths_nest
+    {
+        shop_t                   & shop;
+        arrivals                 & a;
+        std::vector<unsigned>      fanout;  // per level, outermost first
+        bool                       doubling; // NW3: the inner width is 1 << the outer index
+        std::uint32_t              leaf_rounds;
+        std::atomic<std::uint64_t> leaves { 0 };
+        std::atomic<std::uint64_t> spreads{ 0 };
+
+        unsigned width( std::size_t const depth, unsigned const parent_index ) const noexcept { return ( doubling && depth == 1 ) ? ( 1u << parent_index ) : fanout[ depth ]; }
+
+        std::uint64_t expected( std::size_t const depth = 0, unsigned const parent_index = 0 ) const noexcept
+        {
+            std::uint64_t total{ 0 };
+            for ( unsigned i{ 0 }; i < width( depth, parent_index ); ++i ) total += ( depth + 1 == fanout.size() ) ? 1 : expected( depth + 1, i );
+            return total;
+        }
+
+        void level( std::size_t const depth, unsigned const parent_index ) noexcept
+        {
+            spreads.fetch_add( 1, std::memory_order_relaxed );
+            shop.spread_the_sweat( width( depth, parent_index ), [this, depth]( iterations_t const b, iterations_t const e ) noexcept
+            {
+                for ( auto i{ b }; i < e; ++i )
+                {
+                    if ( depth + 1 == fanout.size() ) { a.note(); spin_work( leaf_rounds ); leaves.fetch_add( 1, std::memory_order_relaxed ); }
+                    else                              level( depth + 1, static_cast<unsigned>( i ) );
+                }
+            } );
+        }
+    }; // struct widths_nest
+
+    void bench_nested_widths( shop_t & shop, options const & opt )
+    {
+        auto const participants{ participants_of( shop ) };
+        struct { char const * id; std::vector<unsigned> fanout; bool doubling; double leaf_ns; std::uint32_t reps; } const cases[]
+        {
+            { "NW1", { 2, 256 }                         , false, 10e3, 40 },
+            { "NW2", { participants, 4 }                , false, 10e3, 60 },
+            { "NW3", { 8, 0 }                           , true , 10e3, 60 },
+            { "NW4", { 3, 5, 7 }                        , false, 20e3, 60 },
+            { "NW5", { 2, 2, 2, 2, 2, 2, 2, 2 }         , false, 10e3, 60 },
+        };
+        for ( auto const & c : cases )
+        {
+            auto const  reps{ opt.reps( c.reps ) };
+            auto        a   { std::make_unique<arrivals>() };
+            widths_nest n{ shop, *a, c.fanout, c.doubling, rounds_for( c.leaf_ns ) };
+            auto const  expected{ n.expected() };
+            a->begin(); n.level( 0, 0 ); // warmup
+            std::vector<double> t; t.reserve( reps );
+            participation p{ participants / 2 };
+            std::uint32_t errors{ 0 };
+            std::uint64_t allocs{ 0 };
+            n.spreads.store( 0, std::memory_order_relaxed );
+            for ( std::uint32_t r{ 0 }; r < reps; ++r )
+            {
+                n.leaves.store( 0, std::memory_order_relaxed );
+                a->begin();
+                auto const a0{ allocations() };
+                auto const t0{ clk::now() };
+                n.level( 0, 0 );
+                t.push_back( to_ns( clk::now() - t0 ) );
+                allocs += allocations() - a0;
+                p.add( a->collect( participants / 2 ) );
+                errors += ( n.leaves.load( std::memory_order_relaxed ) != expected );
+            }
+            auto const spreads{ n.spreads.load( std::memory_order_relaxed ) };
+            if ( errors )
+                std::println( "ERROR nested_widths [{}] {} of {} top-level spreads did not run every leaf exactly once", c.id, errors, reps );
+            auto const s{ summarize( t ) };
+            std::println( "nested_widths [{} leaves={} leaf_ns={:.0f} reps={}] {} speedup_p50={:.2f} {} spreads_per_rep={} allocs_per_spread={:.3f}",
+                c.id, expected, c.leaf_ns, reps, fmt_summary( "ns", s ), c.leaf_ns * static_cast<double>( expected ) / s.p50, p.format(),
+                spreads / reps, static_cast<double>( allocs ) / static_cast<double>( spreads ) );
+        }
+    }
+
+    //--------------------------------------------------------------------------
     // after_short (B2): a long spread right after a short one
     //--------------------------------------------------------------------------
     void bench_after_short( shop_t & shop, options const & opt )
@@ -1486,9 +1772,11 @@ namespace
             else if ( auto const v{ value( "--background-load=" ) }; !v.empty() ) o.background = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
             else if ( auto const v{ value( "--settle-us="  ) }; !v.empty() ) o.settle_us  = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
             else if ( auto const v{ value( "--caller-spin=" ) }; !v.empty() ) o.caller_spin = std::strtol( std::string{ v }.c_str(), nullptr, 10 );
+            else if ( auto const v{ value( "--loc-mb="     ) }; !v.empty() ) o.loc_mb     = std::string{ v };
+            else if ( auto const v{ value( "--kernels="    ) }; !v.empty() ) o.kernels    = std::string{ v };
             else
             {
-                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N] [--caller-spin=N]", argv[ 0 ] );
+                std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes,locsweep,uneven,nested_widths] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N] [--caller-spin=N] [--loc-mb=M,...] [--kernels=K,...]", argv[ 0 ] );
                 std::exit( 2 );
             }
         }
@@ -1533,6 +1821,9 @@ int main( int const argc, char const * const * const argv )
         { "fire_busy"    , bench_fire_busy },
         { "concurrent"   , bench_concurrent },
         { "wakes"        , bench_wakes },
+        { "locsweep"     , bench_locsweep },
+        { "uneven"       , bench_uneven },
+        { "nested_widths", bench_nested_widths },
     };
     std::mt19937_64 order{ opt.seed };
     std::ranges::shuffle( scenarios, order );
