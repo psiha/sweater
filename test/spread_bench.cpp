@@ -1389,6 +1389,7 @@ namespace
 
 int main( int const argc, char const * const * const argv )
 {
+    std::setvbuf( stdout, nullptr, _IONBF, 0 ); // a run that gets killed keeps the rows it printed
     auto opt{ parse( argc, argv ) };
     if ( !opt.seed ) opt.seed = static_cast<std::uint64_t>( clk::now().time_since_epoch().count() );
 
