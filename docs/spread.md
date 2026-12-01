@@ -100,11 +100,23 @@ per worker can be queued, whatever the number of spreads, so nothing limits how
 many helpers a spread may ask for. The comments of `spread_slot` describe the
 protocol and why neither kind of entry does the job of the other.
 
+A spread invites nobody while an invite to its slot is still queued and the spread
+before it in the slot ran alone. That spread was over before its helper could come,
+and the worker that runs the invite joins whichever spread is open in the slot by
+then and invites the rest. Without the rule a thread that spreads over and over
+wakes one more worker for every spread while the worker woken for the spread before
+is still on its way, and each invite holds the caller up before it starts on its own
+pieces. On an Apple M4 Pro, where the workers fell asleep 1.5 times per spread in a
+burst of 8 small spreads, an invite cost its caller 1.2 to 2 us, mostly the system
+call that wakes the worker, and the burst took 11.9 us without the rule and 2.5 us
+with it. A spread that had helpers says nothing about the invites still queued: the
+quick ones have been run, and the ones left may be waiting for a core.
+
 A queue entry cannot be withdrawn. A scheme that queues one entry per invited
 helper, each naming its spread, therefore needs a limit shared by all spreads, or
 the entries of finished spreads pile up. With such a limit, the stale entries of a
-short spread use the limit up, and a long spread that starts right after it gets 4.6
-of 32 threads on the machines below.
+short spread use the limit up, and a long spread that starts right after it gets 4.7
+to 5.5 of 32 threads on the machines below.
 
 ## Alternatives for the state
 
@@ -158,6 +170,10 @@ bodies, where only differences with disjoint ranges count.
   burst of fired items still needs the tree of `propagate_spread_wake()`. Without
   it, the test `FiredProbesRunWhileWorkersWaitForNestedSpreads` fails every time.
 - **A wider invite fan-out at the start of a spread** has not been measured.
+- **No invite while any invite to the slot is still queued**, whether or not the
+  spread before ran alone. Under background load on the AMD machine below, the
+  invites still queued when a spread starts are mostly those of workers that wait
+  for a core, and repeated passes over 16 MiB get a speedup of 7.4 instead of 12.5.
 
 ## Waking before joining
 
@@ -214,27 +230,26 @@ shared limit, and tickets and invites.
 
 | row                                            | parts per worker | heap object    | on the stack   | tickets, invites |
 |------------------------------------------------|------------------|----------------|----------------|------------------|
-| 10 ms spread right after a 10 us one: threads  |      31.0 / 24.0 |      4.6 / 4.6 |      4.4 / 4.6 |          32 / 32 |
-| the same: time of the 10 ms spread             |   0.38 / 0.64 ms |   2.5 / 2.2 ms |   7.5 / 2.3 ms |   0.36 / 0.33 ms |
+| 10 ms spread right after a 10 us one: threads  |      31.2 / 29.0 |      4.7 / 5.5 |      3.9 / 6.9 |          32 / 32 |
+| the same: time of the 10 ms spread             |   0.38 / 0.59 ms |   2.4 / 2.3 ms |   6.3 / 1.8 ms |   0.37 / 0.34 ms |
 | allocations per spread                         |                0 |              1 |              0 |                0 |
-| empty spread of 32 iterations                  |   11.4 / 12.9 us | 13.1 / 14.7 us | 10.7 / 13.0 us |     2.9 / 3.2 us |
-| empty spread of 1024 iterations                |       75 / 89 us | 18.0 / 21.2 us | 11.9 / 13.6 us |     4.6 / 6.0 us |
-| outer spread of 4, each running 256 x 20 us    |   5.16 / 5.14 ms | 5.16 / 5.15 ms | 5.15 / 5.15 ms |   0.70 / 0.70 ms |
-| nested depth 3, 35 ns leaves                   |      95 / 130 us |    90 / 129 us |    87 / 132 us |       42 / 62 us |
-| first fired item after a hold with 4 spreaders |   1.62 / 2.32 us | 3.33 / 5.43 us | 2.70 / 3.74 us |   0.98 / 1.99 us |
-| a burst of 8 small spreads                     |      91 / 100 us |   106 / 116 us |     85 / 97 us |       23 / 29 us |
-| entries left queued after that burst           |      0.08 / 0.01 |      4.6 / 2.0 |      6.0 / 3.4 |        6.2 / 5.8 |
-| spread while every worker is held              |   2.78 / 3.51 us | 2.33 / 3.30 us | 2.23 / 2.98 us |   2.73 / 4.21 us |
-| 32 x 20 us from a parked pool, bg              |       75 / 81 us |    206 / 77 us |   326 / 200 us |      204 / 76 us |
-| 50 us spread from a parked pool, p99, bg       |       40 / 39 us |    233 / 36 us |   303 / 268 us |      292 / 35 us |
-| 12 outside callers: spreads completed per ms   |      43.7 / 42.4 |    47.3 / 47.4 |    47.5 / 47.6 |      48.4 / 48.3 |
-| 12 outside callers: one spread, p50            |     142 / 142 us |   165 / 181 us |   168 / 175 us |     240 / 239 us |
-| 12 outside callers: one spread, p99            |     880 / 937 us |   649 / 649 us |   649 / 647 us |     420 / 431 us |
+| empty spread of 32 iterations                  |   11.9 / 13.3 us | 11.7 / 19.1 us | 11.9 / 15.5 us |     2.7 / 3.9 us |
+| empty spread of 1024 iterations                |      68 / 121 us | 16.8 / 29.4 us | 12.9 / 17.0 us |     4.5 / 8.2 us |
+| outer spread of 4, each running 256 x 20 us    |   5.15 / 5.28 ms | 5.15 / 5.23 ms | 5.15 / 5.27 ms |   0.70 / 0.71 ms |
+| nested depth 3, 35 ns leaves                   |      96 / 169 us |    86 / 173 us |    91 / 176 us |       41 / 73 us |
+| first fired item after a hold with 4 spreaders |   1.60 / 1.48 us | 3.63 / 5.69 us | 2.82 / 2.71 us |   1.05 / 1.42 us |
+| a burst of 8 small spreads                     |      92 / 107 us |    94 / 148 us |    85 / 121 us |       22 / 30 us |
+| entries left queued after that burst           |      0.07 / 0.02 |      5.3 / 1.9 |      6.0 / 3.6 |        6.4 / 6.3 |
+| spread while every worker is held              |   2.76 / 1.79 us | 2.32 / 1.78 us | 2.22 / 1.64 us |   2.71 / 2.92 us |
+| 32 x 20 us from a parked pool, bg              |       75 / 73 us |    205 / 69 us |   327 / 162 us |      205 / 70 us |
+| 50 us spread from a parked pool, p99, bg       |       34 / 32 us |    170 / 34 us |   305 / 217 us |      168 / 30 us |
+| 12 outside callers: spreads completed per ms   |      43.6 / 42.9 |    47.1 / 46.6 |    47.7 / 46.7 |      48.4 / 47.6 |
+| 12 outside callers: one spread, p50            |     147 / 165 us |   158 / 184 us |   174 / 183 us |     241 / 242 us |
+| 12 outside callers: one spread, p99            |     836 / 859 us |   648 / 662 us |   648 / 663 us |     421 / 433 us |
 
 The state on the stack with the shared limit is slower than the heap object for a
 spread from a parked pool under background load. The tickets and invites bring
-32 x 20 us back to the level of the heap object on both machines, and the 99th
-percentile of the 50 us spread on Intel.
+both rows back to the level of the heap object on both machines.
 
 ## Costs that remain
 
@@ -244,19 +259,19 @@ percentile of the 50 us spread on Intel.
   640 us of work take 240 us each on 32 threads. With the shared limit some spreads
   run alone on their caller and the others finish early. Removing the cost would
   mean sharing the pool unevenly.
-- **A spread while every worker is held** costs 0.4 to 0.9 us more than with the
-  heap object. The caller claims its pieces one at a time, while the shared limit
-  makes the heap object run the whole spread in one call. One piece per participant
-  would remove the cost on the Intel machine, but the pieces keep the spread open
-  to workers that become free in the middle of it.
+- **A spread while every worker is held** costs 0.4 us (AMD) and 1.1 us (Intel)
+  more than with the heap object. The caller claims its pieces one at a time, while
+  the shared limit makes the heap object run the whole spread in one call. One
+  piece per participant would remove the cost on the Intel machine, but the pieces
+  keep the spread open to workers that become free in the middle of it.
 - **Entries left after a burst** of 8 small spreads are invites to workers that are
   still waking, because the burst returns sooner.
-- **80 outside callers** under background load complete 35.3 / 35.7 spreads per ms,
-  level with the heap object (36.0 / 36.0) and below the parts per worker (38.8 /
-  38.5). About 4300 of 16 000 spreads find no free shared slot, and still fewer
+- **80 outside callers** under background load complete 35.8 / 35.1 spreads per ms,
+  level with the heap object (35.8 / 36.1) and below the parts per worker (39.1 /
+  38.0). About 4400 of 16 000 spreads find no free shared slot, and still fewer
   spreads run alone than with the heap object. Under `SCHED_FIFO`, where all these
   threads compete for 32 hardware threads, the pool completes fewer spreads per ms
-  than with the heap object on AMD (41.6 against 48.2).
+  than with the heap object (46.4 / 43.7 against 48.2 / 47.5).
 - **A spread from a parked pool under background load on AMD** stays slow: 32 x
-  20 us take 204 us, as with the heap object, against 75 us with the parts per
+  20 us take 205 us, as with the heap object, against 75 us with the parts per
   worker. The cause is not known.

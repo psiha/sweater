@@ -45,6 +45,7 @@ namespace test_events
     // it to be cleared (for hold_for at most), unless it is let through.
     std::atomic<bool>           hold_inviters{ false };
     constinit thread_local bool let_through  { false };
+    std::atomic<unsigned>       held         { 0     }; // threads held up right now
     constexpr auto              hold_for     { std::chrono::milliseconds{ 300 } };
 } // namespace test_events
 namespace events
@@ -58,11 +59,13 @@ namespace events
     void spread_invite      ( hardware_concurrency_t /*workers*/      ) noexcept
     {
         ++test_events::invites_sent;
-        if ( test_events::let_through )
+        if ( test_events::let_through || !test_events::hold_inviters.load( std::memory_order_acquire ) )
             return;
+        test_events::held.fetch_add( 1, std::memory_order_acq_rel );
         auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for };
         while ( test_events::hold_inviters.load( std::memory_order_acquire ) && ( std::chrono::steady_clock::now() < deadline ) )
             std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
+        test_events::held.fetch_sub( 1, std::memory_order_acq_rel );
     }
 } // namespace events
 #else
@@ -1270,6 +1273,50 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
             )
         ) << "round " << round;
         EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
+// A spread that ran alone while the worker it invited was still on its way
+// leaves the spreads after it in its slot to that worker: they invite nobody
+// while its invite is queued. Here the invited worker is held up while it
+// passes the wake on, before it takes its invite, and the first spread waits
+// in its pieces until it is.
+TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueued )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+
+    constexpr std::uint32_t spreads_after{ 100 };
+    for ( auto round{ 0 }; round < 5; ++round )
+    {
+        std::uint64_t invites{ 0 };
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, 1,
+                []() noexcept {},
+                [&]
+                {
+                    test_events::let_through = true;
+                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free worker goes to sleep
+                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    auto const before{ test_events::invites_sent };
+                    work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        static_cast<void>( wait_for( [] { return test_events::held.load( std::memory_order_acquire ) != 0; }, test_events::hold_for / 2 ) );
+                    } );
+                    for ( std::uint32_t spread{ 0 }; spread < spreads_after; ++spread )
+                        work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept {} );
+                    invites = test_events::invites_sent - before;
+                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::let_through = false;
+                }
+            )
+        ) << "round " << round;
+        EXPECT_EQ( invites, 1u ) << ( 1 + spreads_after ) << " spreads invited " << invites << " times, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
