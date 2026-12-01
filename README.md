@@ -30,6 +30,70 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
 - [Coroutines, fibers and interleaved lookups](docs/coroutines.md): the direction
   for asynchronous APIs and the designs that are not planned.
 
+#### Shared memory between processes
+
+The futex and every primitive built on it take a sharing policy,
+`psi::thrd_lite::sharing` (`futex.hpp`): `process_private`, the default, and
+`process_shared`. A `process_shared` object lives in memory that several
+processes map, each at its own address. It holds no pointer and no handle of
+any one process. One process constructs it in place (`std::construct_at`)
+before the others use it, and one process destroys it after all of them
+stopped using it. The private names (`futex`, `futex_rw_mutex`, `semaphore`,
+`futex_barrier`, ...) are aliases of the `process_private` instantiations, and
+their generated code is the same as before the policy existed.
+
+| Primitive | Linux | Android | macOS | iOS, tvOS, watchOS, visionOS | Windows | Emscripten |
+|---|---|---|---|---|---|---|
+| `basic_futex<process_shared>` | yes: futex without `FUTEX_PRIVATE_FLAG` | yes: the same | yes: `__ulock` with `UL_COMPARE_AND_WAIT_SHARED` | from iOS and tvOS 17.4, watchOS 10.4 and visionOS 1.1: `os_sync_wait_on_address` with its shared flags. Not below these deployment targets | yes, emulated: `WaitOnAddress` works only inside one process, so waiters sleep on named kernel semaphores, one per generation of waiters. Every wake wakes all registered waiters | no: processes never share memory |
+| `basic_futex_rw_mutex`, `basic_reader_preferring_futex_rw_mutex` | yes, on the shared futex | yes | yes | where the shared futex exists | yes, on the emulation | no |
+| `basic_futex_semaphore` | yes, on the shared futex | yes | yes | where the shared futex exists | yes, on the emulation | no |
+| `basic_futex_barrier` | yes, on the shared futex | yes | yes | where the shared futex exists | yes, on the emulation | no |
+| `spin_lock` | yes, unchanged: a lock free `atomic_flag` is address free | yes | yes | yes | yes | no |
+| `robust_mutex` (new) | yes: a robust, process shared pthread mutex (glibc and musl implement it as a robust futex) | no: bionic has no robust mutexes | no: no robust mutexes, and the owner aware `__ulock` locks identify the owner by a thread port that only means something inside one process | no: the same | yes: a named kernel mutex, plus a held flag in the shared state for an owner that dies while nobody else has the mutex open | no |
+| `mutex`, `condition_variable` | no, they stay private: glibc would accept `PTHREAD_PROCESS_SHARED`, but macOS does not support it and `SRWLOCK` cannot be shared at all. Use `basic_futex_rw_mutex<process_shared>` as the mutex and a shared futex word as the condition | no | no | no | no | no |
+| `rw_mutex`, `reader_preferring_rw_mutex`, `rrw_mutex` | no: `pthread_rwlock` and `SRWLOCK`, for the same reasons, and `rrw_mutex` records its holds per thread. Use `basic_futex_rw_mutex<process_shared>` | no | no | no | no | no |
+| `generic_barrier`, the condition variable `semaphore` | no: built on `mutex` and `condition_variable` | no | no | no | no | no |
+| `promise`, `future`, `thread` | no: they hold pointers and handles of one process | no | no | no | no | no |
+
+Timed waits: `basic_futex::wait_if_equal_for` (on every backend, private and
+shared) and `robust_mutex::try_lock_for`. Both measure the timeout on a
+monotonic clock (`robust_mutex` falls back to the realtime clock where the C
+library has no `pthread_mutex_clocklock`). Waits of either policy may return
+spuriously, and callers recheck their condition after every return.
+
+A process that dies:
+- while it waits on a futex leaves nothing behind that blocks the others. On
+  Windows its registration stays until the next wake, which releases one
+  semaphore token nobody takes.
+- while it holds a `futex_rw_mutex` (in either mode) or a `spin_lock` leaves it
+  held for good, and a reader that dies leaves its count behind: nothing in the
+  word says which process holds the lock.
+- while it waits on a `semaphore` in debt keeps that debt: the semaphore runs one
+  token short afterwards, and its later tokens reach waiters through the wake
+  credits.
+- before it arrives at a `futex_barrier` leaves the barrier's waiter waiting for
+  good.
+- while it holds a `robust_mutex` makes the next `lock()` return `owner_died`.
+  The new owner repairs the data and calls `make_consistent()` before
+  `unlock()`, or the lock becomes `not_recoverable`.
+- after it changed a futex word and before its wake returned may leave the
+  waiters of that word asleep. On Windows this also covers a process that dies
+  inside the wake, after it ended a generation and before it released the
+  generation's semaphore. A waiter that must survive such a death waits with
+  `wait_if_equal_for` and rechecks the shared state after a timeout.
+
+The layout of a shared object depends only on the platform, the architecture
+and the library version. Debug and Release builds, and builds with different
+`PSI_SWEATER_USE_CALLER_THREAD` settings, share the same objects. A 32 bit and a
+64 bit process share the futex primitives, but not a Linux `robust_mutex`,
+because `pthread_mutex_t` differs in size between them.
+
+On Windows the kernel objects live in the `Local\` namespace (one logon
+session). Define `PSI_THRD_LITE_KERNEL_OBJECT_NAMESPACE` as `L"Global\\"` to
+share them with other sessions, which needs `SeCreateGlobalPrivilege` in the
+creating process. The kernel objects get the default security of the process
+that creates them, so the processes that share an object run as one user.
+
 
 #### Testing
 
@@ -84,6 +148,9 @@ Current test targets (`test/`, GoogleTest):
 - `sweater_futex_test` — low-level `psi::thrd_lite::futex` wait/wake, including the
   bitset-targeted `wake_all`/`wait_if_equal` overloads (real filtering on Linux
   `FUTEX_WAIT_BITSET`/`FUTEX_WAKE_BITSET`; a documented no-op elsewhere).
+- `sweater_shared_memory_test` — the `process_shared` primitives and `robust_mutex`
+  used by separate processes (copies of the test executable) that map one segment
+  at different addresses, including processes killed while they hold or wait.
 - `sweater_futex_rw_mutex_test` — `futex_rw_mutex`/`reader_preferring_futex_rw_mutex`
   (bleeding-edge, `__ulock`-based on Apple — see that header's own design-doc comment on
   why this isn't a production path there).
