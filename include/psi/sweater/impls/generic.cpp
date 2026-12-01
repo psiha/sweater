@@ -859,7 +859,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                     // (the token was the item that is about to run), so
                     // nobody is woken: whoever queued an item behind this one
                     // either published it before the signal whose token this
-                    // takes, or sees executing_.
+                    // takes, or sees executing_. docs/fire-path.md has the
+                    // measured cost of each wake.
                     auto & self{ parent.pool_[ worker_index ] };
                     self.executing_.exchange( true, std::memory_order_seq_cst );
                     fence_after_rmw();
@@ -950,7 +951,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                 // the queue shows, which costs a wake, not an item. The
                 // queue's depth is not read here, because that reads the head
                 // and tail of every sub-queue and each woken worker would pay
-                // it before it wakes the next ones.
+                // it before it wakes the next ones (see docs/fire-path.md).
                 if ( parent.number_of_items() > 1 )
                     parent.propagate_spread_wake( worker_index );
 #           endif // EWS
