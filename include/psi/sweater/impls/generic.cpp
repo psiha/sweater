@@ -162,7 +162,8 @@ static void fence_after_rmw() noexcept
 // busy, and so cannot count on the workers), so the spread completes even if
 // no worker ever turns up, and it waits only for the workers that have joined
 // it. The state of the spread lives on the caller's stack, for the duration of
-// the call: no allocation and no reference count per spread.
+// the call: no allocation and no reference count per spread (docs/spread.md
+// records what the alternatives measured).
 struct shop::stack_spread
 {
     using cursor_t = std::uint64_t; // counts pieces, wider than needed: late claims overshoot the last one
