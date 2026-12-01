@@ -1,0 +1,71 @@
+# Coroutines, fibers and interleaved lookups
+
+This document records why the blocking spread stays the core of sweater, what an
+asynchronous layer would look like, and why some related designs are not planned.
+
+## Direction
+
+- **The blocking spread and fire and forget stay the core.** C++20 coroutines are
+  an integration layer on top of the pool, not a replacement for it.
+- **`shop::schedule()`** would be an awaitable that fires an item which resumes the
+  awaiting coroutine. A `coroutine_handle` is one pointer, so the item fits the
+  small buffer of the work item and allocates nothing. If the item cannot be
+  queued, the coroutine continues on the calling thread. It is to be added when a
+  user needs it.
+- **An asynchronous spread** would keep its state in the frame of the awaiting
+  coroutine, as the blocking spread keeps it on the caller's stack, and the last
+  participant to finish would resume the coroutine. It needs a spread whose
+  completion is announced in one place by one last participant. It is to be added
+  after such a spread, when a user needs it.
+- **A `std::execution` `parallel_scheduler` backend** (P2079R10, backend interface in
+  P3804R2) maps onto fire and spread: its three functions receive storage that the
+  caller allocated in advance. It would be a later adapter.
+
+## Frames and switches
+
+- A stackless coroutine switch costs about two function calls, and the cost that
+  matters is the allocation of the frame. A frame from the heap costs about 20 ns
+  with the Windows runtime and about 5 ns with glibc.
+- Heap elision of frames is reliable only with Clang. With Clang 20's
+  `[[clang::coro_await_elidable]]` a chain of three coroutines goes from 101
+  allocations to none, but only when the callees can be inlined. GCC elides none.
+- A promise `operator new` that carves frames from a buffer of the caller works with
+  every compiler.
+
+## Not planned
+
+- **A helping join that runs any queued work** while a caller waits. Work in a
+  piece may hold a lock that the waiting caller or other pieces wait for, so
+  running unrelated work on a waiting thread can deadlock. A caller already runs
+  the pieces of its own spread.
+- **Fibers.** A switch costs about 9 ns, but thread-local state moves with a
+  fiber: sweater's registry of recursive reads, per-thread allocator heaps and
+  `errno` are keyed by thread, and sanitizers and debuggers cope poorly.
+- **An interleaving scheduler in sweater.** Hiding cache misses by interleaving
+  lookups on one thread needs no pool. It belongs to the data structure or the
+  consumer that owns the lookups, and it composes with a spread whose pieces each
+  interleave their own batch.
+- **Adopting a coroutine fork-join runtime** such as libfork or TooManyCooks, which
+  lead public fork-join benchmarks, would replace the core of sweater.
+
+## Interleaved lookups, measured
+
+Many independent lookups on one thread, with a prefetch before each likely miss,
+on AMD Zen 4 (Clang 23 and GCC 16) and Apple M4 Pro (Clang 23 and Apple Clang),
+on loaded machines.
+
+- Beyond the last level cache, interleaving pays. For a binary search over 2 GB
+  on Zen 4, group prefetching is about 5.4 times and coroutines about 3.1 to 3.5
+  times faster than the faster sequential search on that machine.
+- Coroutines reach 60 to 75% of hand written group prefetching on x86 with Clang
+  and 45 to 60% with GCC. Hand written state machines per slot do better than
+  coroutines when the lookups take different numbers of steps.
+- Inside the cache coroutines are 2 to 6 times slower than the sequential loop, so
+  any use needs a size threshold. On the M4 coroutines gain nothing on hash table
+  probes at any size, likely because the core already overlaps independent
+  misses.
+- Compare a gain only with the faster of a branchy and a branch free sequential
+  search on each machine. Which one is faster depends on the processor, and a
+  compiler can turn a branch free select into a branch that mispredicts, which
+  inflates the apparent gain about twofold.
+- The bandwidth limit with every core interleaving at once has not been measured.

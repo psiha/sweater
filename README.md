@@ -15,6 +15,22 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
 [moodycamel::ConcurrentQueue](https://github.com/cameron314/concurrentqueue)
 
 
+#### Design notes
+
+- [Spreads in the generic pool](docs/spread.md): how a spread's iterations are
+  claimed, how idle workers are invited, and the alternatives that were measured.
+- [The fire path of the generic pool](docs/fire-path.md): which wakes a fired item
+  causes and what they cost.
+- [The generic pool on macOS and Windows](docs/platforms.md): its settings there
+  and how it compares with the platform's own pool.
+- [Measuring the pool](docs/measuring.md): the method behind the performance
+  decisions, its traps, and link-time optimisation of the fire path.
+- [AArch64 revisions and the pool's atomics](docs/aarch64.md): what the Armv8.x
+  and Armv9 extensions change, and why the library uses none of them directly.
+- [Coroutines, fibers and interleaved lookups](docs/coroutines.md): the direction
+  for asynchronous APIs and the designs that are not planned.
+
+
 #### Testing
 
 CI (`.github/workflows`) builds and runs the full test suite on every push/PR across
