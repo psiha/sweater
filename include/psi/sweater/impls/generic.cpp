@@ -125,7 +125,9 @@ std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 // cores being the slow ones, while ARM's yield takes about a cycle. 1000 rounds
 // would therefore spin for 70 to 310 us there. 300 rounds spin for 20 to 90 us,
 // about as long as waking a sleeping worker takes, and use less than half the
-// CPU time of 1000 rounds while the pool is mostly idle.
+// CPU time of 1000 rounds while the pool is mostly idle. On Windows they make
+// the median empty spread of 1024 iterations slower and its p99 faster (see
+// docs/platforms.md, which also records why Apple silicon keeps 1000 rounds).
 std::uint32_t shop::worker_spin_count{ 300 };
 #else
 std::uint32_t shop::worker_spin_count{ 1000 };

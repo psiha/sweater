@@ -62,6 +62,8 @@ void nop() noexcept // 'minimally-hot' spin nop
 {
     // TODO http://open-std.org/JTC1/SC22/WG21/docs/papers/2016/p0514r0.pdf
     // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
+    // Arm gets yield: isb makes a spin step 20 to 27 times longer, and at the
+    // same spin duration it brings no clear gain (see docs/platforms.md).
 #if   defined( __aarch64__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
     asm volatile( "yield" ::: "memory" );
 #elif defined( __i386__ ) || ( defined( __x86_64__ ) && !defined( _M_ARM64EC ) )
