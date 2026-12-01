@@ -660,7 +660,8 @@ private:
     // the size of the pool): otherwise every change of the counter would take
     // that line away from their readers (see docs/spread.md). The counter
     // counts queued and running items, which can far outnumber the workers,
-    // so it is wider than hardware_concurrency_t (8 bits on ARM and Apple).
+    // so it is wider than hardware_concurrency_t (8 bits on Apple and on Arm
+    // outside Windows).
     alignas( thrd_lite::destructive_interference_size )
     std::atomic<std::uint32_t         > work_items_     = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION

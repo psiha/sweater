@@ -1800,7 +1800,7 @@ TEST( NestedSpread, ASpreadInvitesOneWorkerWhileAnotherRuns )
 
 // number_of_items() counts every item that was fired and has not completed,
 // also when there are more of them than hardware_concurrency_t can number (the
-// type is 8 bits wide on ARM and Apple).
+// type is 8 bits wide on Apple and on Arm outside Windows).
 TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
 {
     shop work_shop;

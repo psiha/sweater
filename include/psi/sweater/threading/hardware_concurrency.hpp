@@ -50,7 +50,9 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-#if defined( __arm__ ) || defined( __aarch64__ ) || defined( __ANDROID__ ) || defined( __APPLE__ )
+// Windows uses 16 bits on every architecture, so that MSVC and clang-cl, which
+// define different architecture macros, agree on the type.
+#if ( defined( __arm__ ) || defined( __aarch64__ ) || defined( __ANDROID__ ) || defined( __APPLE__ ) ) && !defined( _WIN32 )
 using hardware_concurrency_t = std::uint8_t;
 #else
 using hardware_concurrency_t = std::uint16_t; // e.g. Intel MIC
@@ -66,7 +68,7 @@ using hardware_concurrency_t = std::uint16_t; // e.g. Intel MIC
 // today is 64.
 inline constexpr std::size_t destructive_interference_size
 {
-#ifdef __aarch64__
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
     128
 #else
      64
