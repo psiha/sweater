@@ -29,6 +29,10 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
   and Armv9 extensions change, and why the library uses none of them directly.
 - [Coroutines, fibers and interleaved lookups](docs/coroutines.md): the direction
   for asynchronous APIs and the designs that are not planned.
+- [Long tasks](docs/long-tasks.md): work that may block, started next to the
+  compute work without holding a compute worker, and how each implementation
+  runs it.
+
 
 #### Shared memory between processes
 
@@ -110,6 +114,16 @@ every backend they do; timed waits use the steady clock. It is independent of th
 
 Current test targets (`test/`, GoogleTest):
 - `sweater_smoke_test` — `sweat_shop` basics (`spread_the_sweat`/`dispatch`/`fire_and_forget`).
+- `sweater_long_task_test` — long tasks (`start_long_task`, `long_task`): stop
+  requests (also from another thread while the owner waits), waiting for the end of
+  the work and of its thread, blocking tasks beside the compute work (hundreds of
+  them, below the thread limits of the platform pools, and hundreds that all block on
+  one shared object, which start promptly), failed starts, the freeing of a task's
+  allocation, a task that would wait for itself, a module unloaded right after its
+  task ended, and a process that exits with a task still running in a module's
+  static. `sweater_long_task_single_threaded_test` and
+  `sweater_long_task_libuv_test` (where libuv is found) run the same tests against
+  those two shops.
 - `sweater_rw_mutex_contract_test` — `TYPED_TEST_SUITE`-based consolidation of the
   rw-mutex family's shared behavioral contracts, run once per concrete type instead of
   hand-duplicated per file (`rw_mutex_contract_test.cpp`):
