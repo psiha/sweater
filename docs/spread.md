@@ -198,9 +198,9 @@ bodies, where only differences with disjoint ranges count.
 
 ## Waking a sleeping pool
 
-A rule decides how a spread reaches workers that sleep. It was measured on
+Two rules decide how a spread reaches workers that sleep. Both were measured on
 the two 32 thread cloud machines below, 12 rounds, against the parts per worker
-and the tickets and invites without it; medians, AMD / Intel.
+and the tickets and invites without them; medians, AMD / Intel.
 
 - **A spread that finds the whole pool asleep invites every seat at once** (x86
   only). The invites of a tree reach the last helpers several wake-ups late,
@@ -218,6 +218,20 @@ and the tickets and invites without it; medians, AMD / Intel.
   before it starts on its pieces, so a spread of 20 us of work from a parked pool
   takes 34 / 26 us instead of 20 / 17 us (spreads of 50 us and more from a
   parked pool are 2 to 40% faster).
+- **An idle worker yields its core every 32 rounds of its spin** (x86 only); the caller of a spread does not yield while it spins for
+  its helpers. Beside 16 busy threads on the AMD machine a spread from a parked
+  pool waited, in most repetitions, until a worker that was spinning for
+  work gave up its core: the delay was one spin window, 40 us with 300 rounds
+  and 130 us with 1000, and a worker woken for the spread waited up to 130 us
+  for a core. With the yield, 32 x 20 us take 71 us (111 us without it, 76 us
+  with the parts per worker), a 200 us spread 38 us (83 / 43 us), and the 99th
+  percentiles drop by 33 to 65% on both machines, except that of a 50 us spread
+  on the Intel machine, which rises from 32 to 42 us when every seat is invited.
+  A caller that yielded too while it waited for its helpers lost its core to one
+  of the busy threads: empty spreads beside them took 15 to 19% longer than with a
+  caller that keeps spinning. Without background load the yield costs nothing
+  measurable; on a spinning pool it makes spreads of 20 to 100 us 4 to 17% faster
+  (a worker that yields lets the threads of the pool that share its core run).
 
 ## Waking before joining
 

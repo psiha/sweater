@@ -66,6 +66,25 @@ struct semaphore_stats { std::uint64_t signals, wakes, parks; };
 semaphore_stats semaphore_stats_so_far() noexcept;
 #endif // PSI_SWEATER_SEMA_STATS
 
+// How often wait( spin_count ) yields the core while it spins (0: never).
+// A thread that spins for a token holds its core all that time. When the
+// machine has more runnable threads than cores, the threads that wait for
+// that core can be the very ones the spinner waits for: a worker that was
+// woken for a spread, or a helper that has claimed a piece, and they can
+// wait until the spinner gives up and sleeps. On a 32 thread AMD Zen 5 machine
+// beside 16 busy threads this made spreads from a sleeping pool wait one spin
+// window (about 40 us with 300 rounds, 130 us with 1000) in most repetitions.
+// A spinner therefore yields its core now and then, which costs a system call
+// when nothing else waits for the core. On x86 a round lasts 0.07 to 0.3 us
+// (eight pause instructions); on Arm a round lasts a few nanoseconds and the
+// whole spin about as long as one yield, so there the spin does not yield
+// (see docs/spread.md, "Waking a sleeping pool").
+#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+inline constexpr std::uint32_t spin_rounds_per_yield{ 32 };
+#else
+inline constexpr std::uint32_t spin_rounds_per_yield{ 0 };
+#endif
+
 #if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX ////////////////
 
 // The futex semaphore (futex_semaphore.cpp). Sharing: process_shared places

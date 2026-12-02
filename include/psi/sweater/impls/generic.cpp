@@ -422,17 +422,22 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
                 break;
         }
 #   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+        // The spin does not yield the core, unlike the spin of an idle worker
+        // (see thrd_lite::spin_rounds_per_yield): beside 16 busy threads on a
+        // 32 thread AMD machine, a caller that yielded while it waited for its
+        // helpers lost its core to one of them and made empty spreads 15 to
+        // 19% slower.
         auto const spin{ p_parent->join_spin( caller_is_worker ) };
-        if ( spin.patience ) // spins on only while helpers keep leaving
+        auto       left{ current & joined_mask };
+        std::uint32_t rounds_without_one{ 0 };
+        auto signalled{ false };
+        for ( std::uint32_t round{ 0 }; round < spin.rounds; ++round )
         {
-            auto left{ current & joined_mask };
-            std::uint32_t rounds_without_one{ 0 };
-            auto signalled{ false };
-            for ( std::uint32_t round{ 0 }; round < spin.rounds; ++round )
+            if ( ( signalled = done.try_wait() ) )
+                break;
+            thrd_lite::nops( 8 );
+            if ( spin.patience ) // spins on only while helpers keep leaving
             {
-                if ( ( signalled = done.try_wait() ) )
-                    break;
-                thrd_lite::nops( 8 );
                 auto const joined{ gate.load( std::memory_order_relaxed ) & joined_mask };
                 if ( joined < left )
                 {
@@ -442,11 +447,9 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
                 else if ( ++rounds_without_one == spin.patience )
                     break;
             }
-            if ( !signalled )
-                done.wait();
         }
-        else
-            done.wait( spin.rounds );
+        if ( !signalled )
+            done.wait();
 #   else
         done.wait();
 #   endif

@@ -96,6 +96,13 @@ sleeps. The same count lasts very different times on different cores.
   of idle time, and make fired items 32% slower.
 - A spin bounded by time instead of by rounds would remove the spread between the
   core types. It would change the meaning of the public `worker_spin_count`.
+- On x86 an idle worker yields its core every 32 rounds of its spin
+  (`spin_rounds_per_yield` in semaphore.hpp); the caller of a spread, which spins
+  for its helpers, does not. Without it, on a 32 thread AMD Zen 5 machine beside 16 busy
+  threads, threads of the pool that were woken or held a piece waited for a core
+  until a spinning worker went to sleep, one whole spin window (docs/spread.md,
+  "Waking a sleeping pool"). On Arm a spin of 1000 rounds lasts about 3 us, about
+  as long as a few yields, and does not yield.
 
 ## The spin hint on Arm
 

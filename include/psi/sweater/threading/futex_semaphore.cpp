@@ -23,6 +23,7 @@
 #include <psi/build/disable_warnings.hpp>
 
 #include <algorithm>
+#include <thread>
 #ifdef PSI_SWEATER_SEMA_STATS
 #include <cinttypes>
 #include <cstdio>
@@ -235,6 +236,8 @@ void basic_futex_semaphore<Sharing>::wait( std::uint32_t const spin_count ) noex
             nops( 8 );
             value = value_.load( std::memory_order_acquire );
             ++spin_try;
+            if ( spin_rounds_per_yield && !( spin_try % spin_rounds_per_yield ) )
+                std::this_thread::yield();
         }
     }
     // value could be > 0 here (in case the change happened on the last try)
