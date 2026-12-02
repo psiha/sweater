@@ -22,6 +22,12 @@ CI (`.github/workflows`) builds and runs the full test suite on every push/PR ac
 GCC (Debug/Release), Apple-Clang (Debug/Release) — i.e. Windows, Linux, and macOS, each
 in both a debug (assertions on) and optimized configuration.
 
+`psi::thrd_lite::monitor` (`threading/monitor.hpp`) bundles a mutex and the condition variable that
+announces changes to the state it guards: lock it like a mutex, `wait`/`wait_until`/`wait_for` on a
+condition checked under the lock, and change the state with `change( fn )` (or under the lock plus
+`notify_all()`). It is built on `thrd_lite::mutex` and `thrd_lite::condition_variable`, so it works on
+every backend they do; timed waits use the steady clock. It is independent of the thread pool.
+
 Current test targets (`test/`, GoogleTest):
 - `sweater_smoke_test` — `sweat_shop` basics (`spread_the_sweat`/`dispatch`/`fire_and_forget`).
 - `sweater_rw_mutex_contract_test` — `TYPED_TEST_SUITE`-based consolidation of the
@@ -57,6 +63,8 @@ Current test targets (`test/`, GoogleTest):
   rwlock-kind extensions (self-skips — compiles to zero tests — elsewhere; the
   behavioral coverage for `reader_preferring_rw_mutex` on those platforms now lives in
   `sweater_rw_mutex_contract_test` above).
+- `sweater_monitor_test` — `psi::thrd_lite::monitor` (`monitor.hpp`): predicate wait, timed wait expiry,
+  `notify_one`/`notify_all`/`change`, spurious-wakeup safety and many waiters.
 - `sweater_futex_test` — low-level `psi::thrd_lite::futex` wait/wake, including the
   bitset-targeted `wake_all`/`wait_if_equal` overloads (real filtering on Linux
   `FUTEX_WAIT_BITSET`/`FUTEX_WAKE_BITSET`; a documented no-op elsewhere).

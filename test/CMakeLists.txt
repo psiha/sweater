@@ -103,6 +103,9 @@ sweater_add_test( sweater_future_test future_test.cpp )
 # psi::thrd_lite::condition_variable timed wait + wait_until() (condvar.hpp).
 sweater_add_test( sweater_condvar_test condvar_test.cpp )
 
+# psi::thrd_lite::monitor (monitor.hpp): a mutex and its condition variable as one object.
+sweater_add_test( sweater_monitor_test monitor_test.cpp )
+
 # The same tests against the condattr (CLOCK_MONOTONIC + pthread_cond_init) fallback
 # implementation, which the stock Apple/glibc builds never select (and Apple cannot build). The condvar .cpp is
 # compiled straight into the executable (the library is deliberately not linked) so the
