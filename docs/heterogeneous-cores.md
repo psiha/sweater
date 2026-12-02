@@ -43,7 +43,18 @@ from the last cluster), kept them in static `hmp_clusters`, set the static flag
 
 The library never detected anything. There was no read of sysfs `cpu_capacity`,
 no CPUID hybrid leaf, no `GetSystemCpuSetInformation`, no `hw.perflevel` sysctl.
-Nothing in the repository ever called `configure_hmp()`.
+Detecting the machine was left to the application, on purpose: on Android (arm64
+and Linux) the core information is hard to get and often hidden, so the
+application decoded it with the external cpuinfo library and passed the result
+to `configure_hmp()`. Nothing inside this repository called `configure_hmp()`,
+and Android is still a target of sweater.
+
+That caller gained nothing from it since the weighted split went (`4e9bf5e`, see
+section 3): the weights were stored and never read, and the macro that enabled
+all of this has been off since 2023-09, so a build that calls the function
+stopped getting it then. Of everything `configure_hmp()` did, only the sizing of
+the pool from the clusters' core counts remains observable, and
+`set_max_allowed_threads()` does the same.
 
 ### The split
 
@@ -94,8 +105,12 @@ So the code was compiled in by default on non-Apple aarch64 from 2020-07-10 to
 
 ## 2. Why it was removed
 
-1. **It had no input.** The weights came only from `configure_hmp()`, which
-   nothing called, and no code detected the machine.
+1. **It had no input in this library.** The weights came only from
+   `configure_hmp()`, which no code in the repository called: the application
+   had to detect the machine itself (on Android through the cpuinfo library) and
+   pass the result in. Where an application did that, the weights still had no
+   effect once the weighted split was removed (`4e9bf5e`), and the macro has
+   been off since 2023-09.
 2. **Compiled in but not configured it was broken.** `hmp` started true while
    `hmp_clusters` was all zero, so every spread on an idle shop failed
    `BOOST_ASSERT_MSG( number_of_clusters, "HMP not configured" )`; in a release
@@ -612,7 +627,7 @@ Not recommended: caller-configured cluster weights tied to worker indices.
   machine.
 - No Apple Silicon run of the hybrid benchmark itself, only the before-and-after
   comparison in 5.7.
-- Whether any program outside this repository ever called `configure_hmp()`.
+- Which programs outside this repository called `configure_hmp()`. One is known: an Android application that read the core information with the cpuinfo library. It gained nothing from the call after `4e9bf5e`.
 - Which macOS releases ship "stir-the-pot" and its quantum length.
 - Apple does not document which QoS classes are restricted to which cores; the
   common claim that background stays on efficiency cores is only hedged in
