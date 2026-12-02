@@ -29,8 +29,11 @@
 
 #include <psi/functionoid/function_ref.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <print>
 #include <thread>
 //------------------------------------------------------------------------------
@@ -132,15 +135,19 @@ namespace
         auto const held{ started.load( std::memory_order_acquire ) };
 
         auto const work{ [&done]() noexcept { done.fetch_add( 1, std::memory_order_relaxed ); } };
+        // Nothing takes items off the queue while every worker is held, so a
+        // bounded queue that refuses an item would refuse it forever: the loop
+        // stops at the first refusal and the row counts the accepted items.
+        std::uint32_t accepted{ 0 };
         auto const t0{ clk::now() };
-        for ( std::uint32_t i{ 0 }; i < n; ++i ) { while ( !shop.fire_and_forget( work ) ) { std::this_thread::yield(); } }
+        while ( ( accepted != n ) && shop.fire_and_forget( work ) ) { ++accepted; }
         auto const t_submitted{ clk::now() };
         release.store( true, std::memory_order_release );
         holder.join();
-        while ( done.load( std::memory_order_acquire ) != n ) { std::this_thread::yield(); }
+        while ( done.load( std::memory_order_acquire ) != accepted ) { std::this_thread::yield(); }
 
-        std::println( "  {:8} fire_and_forget x{} on a saturated pool : {:8.1f} ns/op submit ({} of {} participants held)",
-            name, n, ns( t_submitted - t0, n ), held, participants );
+        std::println( "  {:8} fire_and_forget x{} on a saturated pool : {:8.1f} ns/op submit ({} of {} participants held{})",
+            name, accepted, ns( t_submitted - t0, std::max<std::uint32_t>( 1, accepted ) ), held, participants, ( accepted != n ) ? ", the next item refused" : "" );
     }
 
     inline constexpr auto run_inline{ []( auto const & f ) { f(); } };
@@ -222,10 +229,17 @@ namespace
 
 int main()
 {
+    std::setvbuf( stdout, nullptr, _IONBF, 0 ); // a run that gets killed keeps the rows it printed
     {
         psi::sweater::generic::shop shop;
         bench_backend( shop, "generic", shop.number_of_workers() );
-        bench_saturated( shop, "generic", shop.number_of_workers(), 100'000 ); // every worker, and the thread that spreads
+        // The spread holds every participant: the workers and the thread that
+        // spreads. At most 3000 items per worker thread stays below the 4096
+        // per worker that a queue with a limit holds, so that revisions with
+        // and without the limit time the same number of items.
+        auto const participants{ static_cast<unsigned>( shop.number_of_workers() ) };
+        auto const items       { std::min<std::uint32_t>( 100'000, 3'000 * std::max( 1U, participants - 1 ) ) };
+        bench_saturated( shop, "generic", participants, items );
     }
 #ifdef _WIN32
     {
