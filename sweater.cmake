@@ -85,6 +85,7 @@ set( sources_threading
     ${src_root}/threading/condvar.hpp
     ${src_root}/threading/condvar_wait_until.hpp
     ${src_root}/threading/future.hpp
+    ${src_root}/threading/monitor.hpp
     ${src_root}/threading/mutex.hpp
     ${src_root}/threading/rw_mutex.hpp
     ${src_root}/threading/semaphore.hpp
