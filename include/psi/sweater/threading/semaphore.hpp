@@ -80,6 +80,17 @@ semaphore_stats semaphore_stats_so_far() noexcept;
 // whole spin about as long as one yield, so there the spin does not yield
 // (see docs/spread.md, "Waking a sleeping pool").
 #if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+// TODO: the yield is measured on Linux (AMD and Intel servers) only. Beside
+//       busy threads it makes nested spreads 7 to 15% slower and a spinning
+//       pool of 20 us items up to 18% slower, in exchange for 33 to 65% lower
+//       99th percentiles. On Windows and macOS nothing is measured; their
+//       yield calls cost differently (SwitchToThread, sched_yield). Two
+//       things could remove the cost: yield after a fixed time instead of a
+//       fixed round count, so that slow and fast cores yield equally often,
+//       and yield only while other threads wait for the core, which no
+//       portable call tells us today. The period of 32 rounds is also not
+//       tuned for 300 spin rounds on every CPU (100 kept the costs and lost
+//       part of the gain on AMD).
 inline constexpr std::uint32_t spin_rounds_per_yield{ 32 };
 #else
 inline constexpr std::uint32_t spin_rounds_per_yield{ 0 };

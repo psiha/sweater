@@ -128,6 +128,12 @@ std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 // CPU time of 1000 rounds while the pool is mostly idle. On Windows they make
 // the median empty spread of 1024 iterations slower and its p99 faster (see
 // docs/platforms.md, which also records why Apple silicon keeps 1000 rounds).
+// TODO: the spin is counted in rounds, so its length in time depends on the
+//       core: 20 to 90 us on Arrow Lake depending on whether the worker sits on
+//       a performance or an efficiency core. A spin bounded by time (read the
+//       clock every few rounds) would last the same on every core. It costs a
+//       clock read per few rounds and changes what the public
+//       `worker_spin_count` means, so it needs a new setting beside it.
 std::uint32_t shop::worker_spin_count{ 300 };
 #else
 std::uint32_t shop::worker_spin_count{ 1000 };
@@ -145,6 +151,14 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 // between the spreads of a burst as well: there, waking every seat made a
 // burst of 8 small spreads on an Apple M4 Pro 75% slower (2.5 to 4.3 us),
 // while spreads from a parked pool got only 7 to 10% faster.
+// TODO: the caller makes every one of those wake calls itself before it starts
+//       on its own pieces, so a spread of 20 us of work from a parked pool takes
+//       34 us instead of 20 us (AMD, 32 threads). It buys a shorter time until
+//       all helpers run for larger spreads. The caller could wake a few seats
+//       and hand the rest to the first helpers that arrive, as the invite tree
+//       does for a pool that is awake; that needs a rule for how many wake
+//       calls the caller makes first, to be measured per platform (the wake
+//       costs 2.9 to 5.4 us on Linux and more on Windows).
 [[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ PSI_SWEATER_X86_CORES };
 
 // Store-load (Dekker) pairings: two threads each publish their own atomic,
@@ -277,6 +291,19 @@ struct shop::stack_spread
     // becomes free in the meantime waits for it; longer pieces are worth a
     // claim each (a 100 ms spread on a pool freed after 5 ms took 11 instead
     // of 8.2 ms on a 32 thread AMD machine when claims of 1.6 ms pieces grew).
+    // TODO: a nested spread of 64 x 64 trivial leaves still takes about 15%
+    //       longer than on master (8.5 against 7.6 us on an 8 thread AMD
+    //       machine). Two costs remain: the search of the idle set for a
+    //       worker to invite, which finds nobody when the pool is busy and is
+    //       repeated by every inner spread, and the claims that start small and
+    //       grow, which are more atomic operations than master's fixed split.
+    //       Two ways to remove them: have the parent spread remember that its
+    //       last search found no idle worker and let the inner spreads skip
+    //       the search until a worker goes idle (costs one more shared word
+    //       that every going-idle worker must write), or size the first claim
+    //       from the piece count and the number of participants (costs a
+    //       wrong guess when the pool frees up mid-spread, which is the case
+    //       the 5 us limit below protects).
     static constexpr std::uint8_t             alone_claim_shares{ 4 };
     static constexpr std::chrono::nanoseconds alone_short_piece { 5000 };
     void run_pieces( spread_slot & slot, hardware_concurrency_t participant, spread_slot const * quiet_inside = nullptr, bool alone_on_a_busy_pool = false ) const noexcept;
@@ -1609,6 +1636,15 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 // without it, which is bounded by the test after each piece.
 // On x86, a spread that finds the whole pool asleep invites every seat at once
 // instead (see pool_sleeps()).
+// TODO: nested spreads of depth 3 with 100 us leaves take about 3% longer than
+//       on master (6.80 against 6.60 ms on an 8 thread AMD machine), and the
+//       stack before the invites is level, so the cost is here: each inner
+//       spread invites workers that the spread around it would have reached
+//       a moment later anyway. The nesting rule already skips the invite while
+//       the outer spread can seat every idle worker; a tighter test (for
+//       example, count the outer spread's unclaimed pieces against the idle
+//       workers, not only its seats) would skip more of them, at the price of
+//       reading one more atomic per inner spread.
 shop::invite_result shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing, bool const ticket_queued ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
