@@ -76,6 +76,31 @@ TEST( Futex, WaitIfEqualDefaultBitsetStillWorks )
     EXPECT_TRUE( woken.load() );
 }
 
+TEST( Futex, TimedWait )
+{
+    using namespace std::chrono_literals;
+    futex f{ 0 };
+
+    auto const start  { std::chrono::steady_clock::now() };
+    auto const woken  { f.wait_if_equal_for( 0, 50ms ) };
+    auto const elapsed{ std::chrono::steady_clock::now() - start };
+    EXPECT_FALSE( woken );
+    EXPECT_GE( elapsed, 49ms ); // the timeout never ends early (a millisecond of slack for clock granularity)
+
+    EXPECT_FALSE( f.wait_if_equal_for( 0, 0ms  ) ); // no time to sleep at all
+    EXPECT_FALSE( f.wait_if_equal_for( 0, -1ms ) );
+    EXPECT_TRUE ( f.wait_if_equal_for( 1, 1s   ) ); // the value does not match: returns at once
+
+    // A wake ends a timed wait early.
+    std::atomic<bool> woken_early{ false };
+    std::thread t{ [ & ] { woken_early = f.wait_if_equal_for( 0, 30s ); } };
+    std::this_thread::sleep_for( 50ms );
+    f.store( 1 );
+    f.wake_all();
+    t.join();
+    EXPECT_TRUE( woken_early.load() );
+}
+
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
 //------------------------------------------------------------------------------

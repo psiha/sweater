@@ -15,7 +15,7 @@
 //------------------------------------------------------------------------------
 #include "futex_rw_mutex.hpp"
 
-#if PSI_THRD_LITE_HAS_FUTEX // no futex backend on Apple's embedded OSes (see futex.hpp)
+#if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX // Apple's embedded OSes may have only the shared futex (see futex.hpp)
 
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
@@ -55,7 +55,8 @@ futex_rw_mutex_counters futex_rw_mutex_call_counters;
 #define PSI_FUTEX_RW_MUTEX_COUNT( counter ) ( void )0
 #endif
 
-void futex_rw_mutex::release_ro_core() noexcept
+template <sharing Sharing>
+void basic_futex_rw_mutex<Sharing>::release_ro_core() noexcept
 {
     auto const old{ state_.fetch_sub( 1, std::memory_order_release ) };
     BOOST_ASSERT_MSG( ( old & reader_mask ) != 0, "release_ro without a matching acquire_ro" );
@@ -80,13 +81,15 @@ void futex_rw_mutex::release_ro_core() noexcept
     }
 }
 
-void futex_rw_mutex::release_ro() noexcept
+template <sharing Sharing>
+void basic_futex_rw_mutex<Sharing>::release_ro() noexcept
 {
     detail::on_ro_release( this );
     release_ro_core();
 }
 
-void futex_rw_mutex::acquire_rw() noexcept
+template <sharing Sharing>
+void basic_futex_rw_mutex<Sharing>::acquire_rw() noexcept
 {
     static constexpr unsigned spin_rounds{ 64 }; // bounded look-again budget before each sleep (see below)
 
@@ -160,7 +163,8 @@ void futex_rw_mutex::acquire_rw() noexcept
     }
 }
 
-void futex_rw_mutex::release_rw() noexcept
+template <sharing Sharing>
+void basic_futex_rw_mutex<Sharing>::release_rw() noexcept
 {
     BOOST_ASSERT_MSG( ( state_.load( std::memory_order_relaxed ) & writer_locked_bit ) != 0, "release_rw without a matching acquire_rw" );
     auto const old_state{ state_.exchange( 0, std::memory_order_release ) };
@@ -181,7 +185,8 @@ void futex_rw_mutex::release_rw() noexcept
     }
 }
 
-bool futex_rw_mutex::try_acquire_rw() noexcept
+template <sharing Sharing>
+bool basic_futex_rw_mutex<Sharing>::try_acquire_rw() noexcept
 {
     auto observed{ state_.load( std::memory_order_relaxed ) };
     // Same fast-path condition as acquire_rw: ignore writer_waiting_bit (see there);
@@ -193,7 +198,8 @@ bool futex_rw_mutex::try_acquire_rw() noexcept
     return state_.compare_exchange_strong( observed, state_t( writer_locked_bit | ( observed & parked_bits ) ), std::memory_order_acquire, std::memory_order_relaxed );
 }
 
-void futex_rw_mutex::acquire_ro_core( state_t const reader_blocking_bits ) noexcept
+template <sharing Sharing>
+void basic_futex_rw_mutex<Sharing>::acquire_ro_core( state_t const reader_blocking_bits ) noexcept
 {
     for ( ; ; )
     {
@@ -221,7 +227,8 @@ void futex_rw_mutex::acquire_ro_core( state_t const reader_blocking_bits ) noexc
     }
 }
 
-bool futex_rw_mutex::try_acquire_ro_core( state_t const reader_blocking_bits ) noexcept
+template <sharing Sharing>
+bool basic_futex_rw_mutex<Sharing>::try_acquire_ro_core( state_t const reader_blocking_bits ) noexcept
 {
     auto observed{ state_.load( std::memory_order_relaxed ) };
     if ( ( observed & reader_blocking_bits ) != 0 )
@@ -232,10 +239,20 @@ bool futex_rw_mutex::try_acquire_ro_core( state_t const reader_blocking_bits ) n
     return state_.compare_exchange_strong( observed, state_t( observed + 1 ), std::memory_order_acquire, std::memory_order_relaxed );
 }
 
-void reader_preferring_futex_rw_mutex::release_ro() noexcept
+template <sharing Sharing>
+void basic_reader_preferring_futex_rw_mutex<Sharing>::release_ro() noexcept
 {
-    release_ro_core(); // no read_recursion_registry bookkeeping, see the header
+    this->release_ro_core(); // no read_recursion_registry bookkeeping, see the header
 }
+
+#if PSI_THRD_LITE_HAS_FUTEX
+template class basic_futex_rw_mutex                  <sharing::process_private>;
+template class basic_reader_preferring_futex_rw_mutex<sharing::process_private>;
+#endif
+#if PSI_THRD_LITE_HAS_SHARED_FUTEX
+template class basic_futex_rw_mutex                  <sharing::process_shared >;
+template class basic_reader_preferring_futex_rw_mutex<sharing::process_shared >;
+#endif
 
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite
@@ -243,4 +260,4 @@ void reader_preferring_futex_rw_mutex::release_ro() noexcept
 
 #undef PSI_FUTEX_RW_MUTEX_COUNT
 
-#endif // PSI_THRD_LITE_HAS_FUTEX
+#endif // PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX
