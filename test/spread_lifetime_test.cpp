@@ -10,6 +10,8 @@
 
 #include <psi/sweater/impls/generic.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -31,24 +33,9 @@ namespace psi::sweater::generic
 namespace
 {
     using steady = std::chrono::steady_clock;
-
-    template <typename Predicate>
-    bool wait_for( Predicate const & predicate, steady::duration const timeout = std::chrono::seconds{ 30 } )
-    {
-        auto const deadline{ steady::now() + timeout };
-        while ( !predicate() )
-        {
-            if ( steady::now() >= deadline )
-                return false;
-            std::this_thread::sleep_for( std::chrono::microseconds{ 200 } );
-        }
-        return true;
-    }
-
-    unsigned worker_threads( shop const & work_shop ) noexcept
-    {
-        return static_cast<unsigned>( work_shop.number_of_workers() ) - unsigned{ PSI_SWEATER_USE_CALLER_THREAD };
-    }
+    using test::wait_for;
+    using test::settles;
+    using test::worker_threads;
 
     // Repetitions are multiplied by SPREAD_LIFETIME_SCALE (default 1) for long runs.
     unsigned scaled( unsigned const repetitions )
@@ -56,8 +43,6 @@ namespace
         auto const scale{ std::getenv( "SPREAD_LIFETIME_SCALE" ) };
         return repetitions * ( scale ? std::max( 1, std::atoi( scale ) ) : 1 );
     }
-
-    bool settles( shop const & work_shop ) { return wait_for( [&] { return work_shop.number_of_items() == 0; } ); }
 
     // What the spreads of one test saw go wrong.
     struct verdict
@@ -167,7 +152,7 @@ TEST( SpreadLifetime, ASlotPassedFromCallerToCallerNeverLeadsToAnEarlierCallersS
         }
     }
     expect_clean( result );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 namespace
@@ -224,8 +209,8 @@ TEST( SpreadLifetime, SpreadsOfTwoShopsNestIntoEachOther )
         ASSERT_TRUE( wait_for( [ & ] { return done.load( std::memory_order_acquire ) == 2; } ) ) << "round " << round;
     }
     expect_clean( result );
-    EXPECT_TRUE( settles( first  ) ) << first .number_of_items() << " items left in the first shop";
-    EXPECT_TRUE( settles( second ) ) << second.number_of_items() << " items left in the second shop";
+    EXPECT_TRUE( settles( first  ) );
+    EXPECT_TRUE( settles( second ) );
 }
 
 // Workers that spread at every depth they have a slot for, and deeper, over
@@ -277,7 +262,7 @@ TEST( SpreadLifetime, WorkersSpreadingAtEveryDepthNeverLeadToAStackThatWasLeft )
         }
     }
     expect_clean( result );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A worker that spreads from inside a piece of its own spread uses a slot of
@@ -325,7 +310,7 @@ TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheHelpersOfTheSprea
         tested += helper_started.load();
     }
     EXPECT_GT( tested, 0u ) << "no round had a helper in the outer spread: the test did not test what it says";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // The number of threads is changed right after spreads returned, while what
@@ -354,7 +339,7 @@ TEST( SpreadLifetime, ThePoolIsResizedRightAfterSpreads )
         }
     }
     expect_clean( result );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A shop is destroyed right after several threads spread on it while its
@@ -432,7 +417,7 @@ TEST( SpreadLifetime, WhatTheHelpersWroteIsTheCallersToReadOnceTheSpreadReturned
             wrong += ( results[ i ] != std::uint64_t{ i } + 1 + round );
     }
     EXPECT_EQ( wrong, 0u ) << "iterations whose result the caller did not find after the spread";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 //------------------------------------------------------------------------------

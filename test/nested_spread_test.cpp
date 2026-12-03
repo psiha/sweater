@@ -11,6 +11,8 @@
 
 #include <psi/sweater/impls/generic.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -79,30 +81,9 @@ namespace events
 namespace
 {
     using steady = std::chrono::steady_clock;
-
-    auto const patience{ std::chrono::seconds{ 20 } };
-
-    template <typename Predicate>
-    bool wait_for( Predicate const & predicate, steady::duration const timeout = patience )
-    {
-        auto const deadline{ steady::now() + timeout };
-        while ( !predicate() )
-        {
-            if ( steady::now() >= deadline )
-                return false;
-            std::this_thread::sleep_for( std::chrono::microseconds{ 200 } );
-        }
-        return true;
-    }
-
-    // The worker threads of the pool (the calling thread of a spread is counted
-    // as a worker by number_of_workers() where it takes part).
-    unsigned worker_threads( shop const & work_shop ) noexcept
-    {
-        return static_cast<unsigned>( work_shop.number_of_workers() ) - unsigned{ PSI_SWEATER_USE_CALLER_THREAD };
-    }
-
-    bool settles( shop const & work_shop ) { return wait_for( [&] { return work_shop.number_of_items() == 0; } ); }
+    using test::wait_for;
+    using test::settles;
+    using test::worker_threads;
 
     // Counts how often each iteration of a spread was run.
     class iteration_counts
@@ -321,7 +302,7 @@ TEST( NestedSpread, FreeWorkersJoinASpreadStartedFromAWorker )
         EXPECT_GT( threads.size(), 1u ) << "the calling worker ran the whole spread while the other workers were free";
         EXPECT_EQ( counts.not_run_exactly_once(), 0u );
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Every thread of the pool spreads at the same moment, from inside an outer
@@ -371,7 +352,7 @@ TEST( NestedSpread, EveryWorkerSpreadingAtOnceCompletes )
         for ( std::uint32_t i{ 0 }; i < everyone; ++i )
             ASSERT_EQ( counts[ i ].not_run_exactly_once(), 0u ) << "inner spread " << i << ", round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Many items running on the pool spread concurrently, over and over.
@@ -407,7 +388,7 @@ TEST( NestedSpread, ConcurrentSpreadsFromFiredWorkRunEveryIterationOnce )
         for ( std::uint32_t i{ 0 }; i < tasks; ++i )
             ASSERT_EQ( counts[ i ].not_run_exactly_once(), 0u ) << "task " << i << ", round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // With every other thread of the pool held, a spread started from a worker is
@@ -442,7 +423,7 @@ TEST( NestedSpread, AWorkerSpreadsAloneWhenThePoolIsBusy )
     );
     EXPECT_TRUE( threads.only( spreading_worker ) );
     EXPECT_EQ  ( counts.not_run_exactly_once(), 0u );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // One worker is free and all the others are held, whichever they are: a spread
@@ -479,7 +460,7 @@ TEST( NestedSpread, AFreeWorkerJoinsWhileTheOthersAreHeld )
         EXPECT_EQ( threads.size(), 2u ) << "round " << round;
         EXPECT_EQ( counts.not_run_exactly_once(), 0u );
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread inside a spread inside a spread...: every level starts from a worker
@@ -524,7 +505,7 @@ TEST( NestedSpread, SpreadsNestedSeveralLevelsDeepRunEveryLeafOnce )
             spread( levels, 0 );
         EXPECT_EQ( counts.not_run_exactly_once(), 0u ) << "round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Workers that wait for the pieces of their nested spreads, which other workers
@@ -535,11 +516,7 @@ TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
     std::atomic<unsigned> helpers    { 0     }; // pieces held on a worker other than the spreading one
     std::atomic<unsigned> probed     { 0     };
     shop                  work_shop;
-    struct release_guard
-    {
-        std::atomic<bool> & flag;
-        ~release_guard() { flag.store( true, std::memory_order_release ); flag.notify_all(); }
-    } const guard{ release };
+    test::releases_on_exit const guard{ release };
 
     auto const workers{ worker_threads( work_shop ) };
     if ( workers < 3 )
@@ -627,7 +604,7 @@ TEST( NestedSpread, SpreadsFromOutsideAndFromWorkersMix )
     stop.store( true, std::memory_order_release );
     ASSERT_TRUE( wait_for( [&] { return spreading.load( std::memory_order_acquire ) == 0; } ) );
     EXPECT_EQ  ( wrong.load(), 0u );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A worker that keeps spreading while the rest of the pool stays busy does not
@@ -661,7 +638,7 @@ TEST( NestedSpread, SpreadingOverAndOverOnABusyPoolLeavesNothingBehind )
         )
     );
     EXPECT_EQ  ( ran.load(), std::uint64_t{ spreads } * iterations );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 
     // The pool is as good as new: a plain spread uses the workers again.
     if ( worker_threads( work_shop ) >= 2 )
@@ -740,7 +717,7 @@ TEST( NestedSpread, NoWorkerTouchesTheStateOfASpreadThatReturned )
     for ( std::uint32_t spread{ 0 }; spread < spreads; ++spread )
         wrong_in_the_end += ( records[ spread ].ran.load( std::memory_order_relaxed ) != iterations );
     EXPECT_EQ  ( wrong_in_the_end, 0u );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 namespace
@@ -796,7 +773,7 @@ TEST( NestedSpread, SpreadsDeeperThanAThreadsSlotsRunEveryLeafOnce )
             spread( levels, 0 );
         EXPECT_EQ( counts.not_run_exactly_once(), 0u ) << "round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // More threads outside the pool spread at once, each a spread inside a spread,
@@ -852,7 +829,7 @@ TEST( NestedSpread, MoreOutsideThreadsThanSharedSlotsSpreadToo )
 #if SWEATER_TEST_OVERRIDES_EVENTS
     EXPECT_GT( test_events::spreads_without_slot.load(), without_slot_before ) << "every spread found a slot: the test did not test what it says";
 #endif
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Threads that keep spreading while every worker is held leave at most one
@@ -910,7 +887,7 @@ TEST( NestedSpread, SpreadingThreadsLeaveAtMostOneTicketEachOnABusyPool )
     // most one invite.
     EXPECT_LE  ( peak_above_baseline, 2 * spreaders + workers ) << "entries piled up while the workers were held";
     EXPECT_LE  ( left_above_baseline, spreaders           ) << "more than a ticket per thread was left behind";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread that starts right after another one on an idle pool, while what
@@ -939,7 +916,7 @@ TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsHelpers )
         short_of_helpers += ( threads.size() < wanted );
     }
     EXPECT_EQ  ( short_of_helpers, 0u ) << "rounds in which fewer than " << wanted << " threads took part";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Workers that are busy when a spread starts join it as they become free,
@@ -1026,7 +1003,7 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
         EXPECT_GE( threads.size(), wanted ) << "workers that became free did not join the spread";
         break;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // The helpers of a spread arrive while its caller is still in its first
@@ -1051,7 +1028,7 @@ TEST( NestedSpread, HelpersArriveWhileTheCallerIsInItsFirstPiece )
         } );
         EXPECT_GE( threads.size(), wanted ) << "round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread's pieces shrink as it drains: the first ones are half a
@@ -1112,7 +1089,7 @@ TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
             EXPECT_GT( first, 4 * last ) << iterations << " iterations";
         }
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A thread that spreads over the same range again and again finds the
@@ -1155,7 +1132,7 @@ TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
         }
     }
     EXPECT_GE( same * 2, compared ) << same << " of " << compared << " pieces of the first round ran on the thread that ran them the time before";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Spreads nested in an outer spread that has every thread of the pool inside
@@ -1206,7 +1183,7 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
         EXPECT_LE( above, 2 * everyone ) << "entries piled up: a ticket and a running spread per thread are expected";
         break;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread nested in an outer spread that has every thread of the pool inside
@@ -1267,7 +1244,7 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
             EXPECT_LE( alone_pieces.load(), alone_spreads.load() * ( 2 * everyone + 7 ) ) << "the callers claimed piece by piece although nobody could join them";
         break;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread nested in an outer spread that is narrower than the pool (here two
@@ -1321,7 +1298,7 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
         // its caller gave up waiting in the first piece.
         EXPECT_FALSE( timed_out.load() ) << "a piece waited in vain for three threads, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 #if SWEATER_TEST_OVERRIDES_EVENTS
@@ -1351,7 +1328,7 @@ TEST( NestedSpread, SpreadsOnABusyPoolDoNotLeaveTheWorkersASignalEach )
             }
         )
     );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
     std::this_thread::sleep_for( std::chrono::milliseconds{ 300 } );
     auto const waits{ test_events::worker_wakes.load() - waits_before };
     EXPECT_LE( waits, std::uint64_t{ 64 } * workers ) << "the workers came back from waiting " << waits << " times after " << spreads << " spreads made while they were busy";
@@ -1393,7 +1370,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
         ) << "round " << round;
         EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread that ran alone while the worker it invited was still on its way
@@ -1437,7 +1414,7 @@ TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueue
         ) << "round " << round;
         EXPECT_EQ( invites, 1u ) << ( 1 + spreads_after ) << " spreads invited " << invites << " times, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A worker that was busy when a spread started takes the spread's ticket once
@@ -1500,7 +1477,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesO
         EXPECT_TRUE( fired.load( std::memory_order_relaxed ) && busy.load( std::memory_order_relaxed ) ) << "round " << round;
         EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread nested in one that can still seat every idle worker leaves the
@@ -1576,7 +1553,7 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
         EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could seat every idle worker, round " << round;
         EXPECT_GT( invites_after_a_piece, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread nested in one that is narrower than the idle set invites at its
@@ -1621,7 +1598,7 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
         ) << "round " << round;
         EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow one around it, round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
@@ -1668,7 +1645,7 @@ TEST( NestedSpread, AnOutsideCallerDoesNotWaitForABusyPool )
     ASSERT_TRUE( pool_was_taken );
     EXPECT_TRUE( finished_in_time.load() ) << "the spread waited for the workers to become free";
     EXPECT_EQ  ( counts.not_run_exactly_once(), 0u );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -1736,7 +1713,7 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
     auto const             first_piece_was_short{ first_piece_ns.load() < short_first_piece_ns };
     if ( alone.load() && first_piece_was_short && ( 5 * participants > claims_allowed ) ) // a worker that became free in the meantime may have joined
         EXPECT_LE( pieces.load(), claims_allowed ) << "the caller claimed piece by piece although nobody could join it";
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 #endif // PSI_SWEATER_USE_CALLER_THREAD
@@ -1761,7 +1738,7 @@ TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
         EXPECT_EQ( test_events::invites_sent - before, 1u ) << "round " << round;
         EXPECT_EQ( test_events::workers_invited, iterations - 1 ) << "round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 #endif // x86
 
@@ -1794,7 +1771,7 @@ TEST( NestedSpread, ASpreadInvitesOneWorkerWhileAnotherRuns )
         ) << "round " << round;
         EXPECT_EQ( invited, 1u ) << "round " << round;
     }
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 #endif // SWEATER_TEST_OVERRIDES_EVENTS
 
@@ -1819,7 +1796,7 @@ TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
     release.store( true, std::memory_order_release );
     ASSERT_EQ( fired, items );
     EXPECT_EQ( counted, items );
-    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+    EXPECT_TRUE( settles( work_shop ) );
 }
 
 //------------------------------------------------------------------------------

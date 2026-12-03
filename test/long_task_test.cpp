@@ -26,6 +26,8 @@ using test_shop = psi::sweater::shop;
 #   define SWEATER_LONG_TASK_TEST_LIBRARY_SHOP
 #endif
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -129,14 +131,7 @@ namespace
     template <typename Predicate>
     bool eventually( Predicate && predicate )
     {
-        auto const deadline{ std::chrono::steady_clock::now() + patience };
-        while ( !predicate() )
-        {
-            if ( std::chrono::steady_clock::now() >= deadline )
-                return false;
-            std::this_thread::sleep_for( 1ms );
-        }
-        return true;
+        return psi::sweater::test::wait_for( predicate, patience, 1ms );
     }
 
     // Work that blocks until it is asked to stop: it registers a stop callback

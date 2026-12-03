@@ -13,7 +13,7 @@
 // (posix/rw_mutex.hpp). Everywhere else it is rrw_mutex.hpp's basic_rrw_mutex
 // -- per-thread hold-collapsing that makes nested SAME-THREAD reads safe, but
 // is "still writer-preferring underneath": a queued writer still blocks a new
-// reader there. This macro gate mirrors the one rw_preference_test.cpp uses.
+// reader there. The macro gate is the one rw_mutex_contract_test.cpp checks the types with.
 //==============================================================================
 
 #pragma once

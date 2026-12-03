@@ -7,6 +7,8 @@
 
 #include <psi/sweater/threading/semaphore.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -67,10 +69,7 @@ TEST( Semaphore, WakesASleeperAfterManyTokens )
     };
     auto const wait_for{ [ & ]( std::atomic<bool> const & flag )
     {
-        auto const deadline{ std::chrono::steady_clock::now() + std::chrono::seconds{ 10 } };
-        while ( !flag.load() && ( std::chrono::steady_clock::now() < deadline ) )
-            std::this_thread::sleep_for( std::chrono::milliseconds{ 1 } );
-        return flag.load();
+        return sweater::test::wait_for( [ & ] { return flag.load(); }, std::chrono::seconds{ 10 }, std::chrono::milliseconds{ 1 } );
     } };
     auto const give_up{ [ & ]( char const * const what )
     {

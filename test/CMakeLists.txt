@@ -77,9 +77,8 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
 endif()
 
-# Consolidated TYPED_TEST_SUITE coverage for rw_mutex/futex_rw_mutex and their
-# reader/writer-preferring variants -- supersedes the former sweater_rw_mutex_test
-# and sweater_rrw_mutex_test targets (see rw_mutex_contract_test.cpp's header
+# TYPED_TEST_SUITE coverage for rw_mutex/futex_rw_mutex and their
+# reader/writer-preferring variants (see rw_mutex_contract_test.cpp's header
 # comment). mutex_test_traits.hpp is a header-only test helper, not a target.
 sweater_add_test( sweater_rw_mutex_contract_test rw_mutex_contract_test.cpp )
 
@@ -110,16 +109,6 @@ if ( WIN32 )
 endif()
 set_target_properties( sweater_futex_rw_mutex_wake_count_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 add_test( NAME sweater_futex_rw_mutex_wake_count_test COMMAND sweater_futex_rw_mutex_wake_count_test )
-
-# Type-identity checks only (see rw_preference_test.cpp's header comment); compiles to
-# zero tests where reader_preferring_rw_mutex is not the glibc NP-rwlock-kind mechanism
-# (Windows SRWLOCK, macOS pthread_rwlock -- neither offers a kind-setting API), see
-# posix/rw_mutex.hpp. That is expected, not a gap -- the behavioral coverage for
-# reader_preferring_rw_mutex on those platforms lives in rw_mutex_contract_test.cpp.
-add_executable( sweater_rw_preference_test rw_preference_test.cpp )
-target_link_libraries( sweater_rw_preference_test PRIVATE GTest::gtest_main psi::sweater )
-set_target_properties( sweater_rw_preference_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
-add_test( NAME sweater_rw_preference_test COMMAND sweater_rw_preference_test )
 
 # Low-level psi::thrd_lite::futex tests (bitset wait/wake targeting) -- same backend
 # availability as futex_rw_mutex (see rw_mutex_contract_test.cpp for its behavioral

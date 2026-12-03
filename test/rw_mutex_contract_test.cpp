@@ -1,13 +1,8 @@
 //==============================================================================
-// Parameterized (TYPED_TEST_SUITE) consolidation of the rw-mutex family's
-// shared behavioral contracts. Supersedes the former rw_mutex_test.cpp,
-// rrw_mutex_test.cpp and futex_rw_mutex_test.cpp, which hand-duplicated the
-// same properties once per concrete type -- see README.md's Testing section
-// for the history. rw_preference_test.cpp remains separate: it only carries
-// type-identity static_asserts that only make sense standing alone.
+// The behavioral contracts shared by the rw-mutex family, as typed test suites
+// run once per mutex type.
 //
-// Suite map (mirrors the coverage matrix the superseded files actually had --
-// consolidation does not add new platform coverage, only removes duplication):
+// Suite map:
 //   - MutexContract           : rw_mutex, futex_rw_mutex,
 //                               reader_preferring_rw_mutex,
 //                               reader_preferring_futex_rw_mutex
@@ -62,6 +57,16 @@ namespace psi::thrd_lite
 
 namespace
 {
+#ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
+    // Where the preferences come from the glibc rwlock kinds, the writer
+    // preferring mutex is rw_mutex itself and the reader preferring one a
+    // distinct type derived from it. Both bind to rw_lock's rw_mutex &.
+    static_assert(  std::is_same_v<writer_preferring_rw_mutex, rw_mutex> );
+    static_assert( !std::is_same_v<reader_preferring_rw_mutex, rw_mutex> );
+    static_assert(  std::is_base_of_v<rw_mutex, reader_preferring_rw_mutex> );
+    static_assert(  std::is_same_v<rrw_mutex, reader_preferring_rw_mutex> );
+#endif
+
     struct TypeNames
     {
         template <class T>
@@ -441,6 +446,15 @@ TYPED_TEST( GuardContract, StdLockInterop )
         std::unique_lock writer{ m, std::try_to_lock };
         EXPECT_TRUE( writer.owns_lock() );
     }
+}
+
+// The same rw_lock guard takes either preference (there is no guard type per
+// preference).
+TYPED_TEST( GuardContract, RwLockTakesEveryPreference )
+{
+    TypeParam m;
+    rw_lock const guard{ m };
+    EXPECT_TRUE( m.is_locked() );
 }
 
 TYPED_TEST( GuardContract, MovedFromGuardDoesNotRelease )
