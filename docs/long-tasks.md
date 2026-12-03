@@ -177,9 +177,9 @@ This is to be revisited if a real use comes close to the limits. On Windows
 the long tasks can then get a pool of their own (`CreateThreadpool`, with a
 higher `SetThreadpoolThreadMaximum`), and on Apple threads of their own.
 
-What marking the callbacks as running long does on Windows, measured on a 16
-core machine with Windows 11: 256 blocking callbacks submitted to the default
-pool at once, then one short callback.
+This table shows the effect of marking the callbacks as running long on
+Windows. It was measured on a 16 core machine with Windows 11: 256 blocking
+callbacks submitted to the default pool at once, then one short callback.
 
 | How the 256 callbacks block | Marked as running long | Not marked |
 |---|---|---|
@@ -275,7 +275,7 @@ the CI install), it runs against those two shops. It checks that:
 - a process exits while a task still runs in a static of a module (on Windows,
   after `ExitProcess` has ended the task's thread).
 
-What no test tells apart:
+No test can tell these apart:
 
 - On Apple, a serial queue per task against the global queue: GCD also adds
   threads for work blocked in the kernel on the global queue, so a test with
