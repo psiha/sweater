@@ -400,88 +400,33 @@ row p10/p50/p90 time, speedup over one idle P core, the CPU class each piece
 ended on, and the load of the rest of the machine). "k" is the number of
 iterations per participant (k = 64 on 16 participants: 1024 iterations in a
 spread of the stated total length). Other processes were running during all
-runs (1.2-16 cores busy elsewhere, mostly 2-4 in the quieter batches), so
-differences under about 10% are noise, and the maximum column is unreliable (one
-process calibrated the P core at half speed, which gave impossible maxima). The
-work was ALU only; memory-bound work may behave differently.
+runs, so every timing table of this section (5.2 to 5.5 and 5.7) was removed;
+the sections say what to measure again. The work was ALU only; memory-bound work
+may behave differently.
 
-### 5.2 Speedup against the core mix (16 participants, 4 pieces each, median)
+### 5.2 Speedup against the core mix (14 participants, 4 pieces each, median)
 
-| spread (total work) | k = 4 | k = 64 |
-|---|---|---|
-| 10 ms | 7.6-8.0 | 7.8-8.2 |
-| 1 ms | 6.6-6.9 | 6.7-7.5 |
-| 100 us | 5.8-6.4 | 6.2-7.0 |
-| 20 us | 2.3 | 2.9 |
+The table that was here was taken while other processes ran on the machine (between 1.2 and 16 cores busy elsewhere), so its figures were noisy and have been removed.
 
-One iteration per participant (piece size 1, no balancing possible) lost 25-35%
-against k >= 4 on long spreads: the slowest core decides.
-
-The share of iterations that ended on P cores was 0.46-0.55 in every spinning
-configuration, which is close to the 0.51 expected from speed. Do not read that
-as proof that claiming follows core speed: the CPU was recorded at the end of
-each piece, and the build with one piece per participant gives the same share.
-While all cores are busy the P share is the P cores' share of the throughput
-whatever the split, and Windows moves busy threads onto P cores. Only the
-speedups are evidence.
+TODO: measure the speedup of spreads of 10 ms, 1 ms, 100 us and 20 us, with 4 and 64 iterations per participant, for the core mix of all cores, P cores only and E cores only. Run it on an idle machine: the Intel Core Ultra 7 255H has 16 logical processors, of which the 2 parked low-power cores never run the pool, so use 14 participants. Take 10 interleaved rounds and count a difference only where the ranges over the rounds do not overlap. The benchmark (`test/hybrid_bench.cpp`) is not in the repository and has to be written again: it spreads calibrated spin work and reports the time per spread, the speedup over one idle P core and the CPU class each piece ended on.
 
 ### 5.3 Pieces per participant (local builds with 1, 4 (shipped) and 16)
 
-| spread | 1 piece | 4 pieces | 16 pieces |
-|---|---|---|---|
-| 10 ms | 6.4 | 7.8 | 9.1 |
-| 1 ms | 4.8 | 6.7 | 8.3 |
-| 100 us | 6.8 | 6.2 | 3.8 |
-| 20 us | 4.5 | 2.9 | 0.8 (slower than one thread) |
+The table that was here was taken while other processes ran on the machine (between 1.2 and 16 cores busy elsewhere), so its figures were noisy and have been removed.
 
-Long spreads want more pieces (+17% from 4 to 16 at 10 ms, +24% at 1 ms), very
-short ones want fewer (with 16 pieces, 1024 iterations of 20 ns get pieces of
-about 80 ns and the claims on the shared counter cost more than the work). No
-fixed count suits both ends; what matters is the duration of a piece. Note that
-one piece per participant is an *equal* split. It shows what ignoring core speed
-costs. It says nothing about a correctly weighted static split, which in a model
-(section 5.6) is ideal. The case against a weighted split rests on what is true
-at run time (weights unknown and varying per loop, the OS moving threads, no
-pinning on macOS), not on this row.
-
-The loss at 20 us is the number of claims, not the number or kind of
-participants: one piece per participant on all 16 gives 4.3-4.5 at 20 us, equal
-to 6 threads pinned to P cores (4.5) and above 6 unpinned (3.9).
+TODO: build the pool with 1, 4 (shipped) and 16 pieces per participant and measure spreads of 10 ms, 1 ms, 100 us and 20 us. Run it on an idle machine: the Intel Core Ultra 7 255H has 16 logical processors, of which the 2 parked low-power cores never run the pool, so use 14 participants. Take 10 interleaved rounds and count a difference only where the ranges over the rounds do not overlap. The benchmark (`test/hybrid_bench.cpp`) is not in the repository and has to be written again: it spreads calibrated spin work and reports the time per spread, the speedup over one idle P core and the CPU class each piece ended on.
 
 ### 5.4 Which cores take part
 
-| configuration (speedup, k = 64) | 10 ms | 1 ms | 100 us | 20 us |
-|---|---|---|---|---|
-| 16 participants, unpinned (default) | 8.2 | 7.5 | 7.0 | 2.9 |
-| 14, masked off the low-power pair | 8.2 | 8.3 | 7.0 | 3.0 |
-| 6 pinned to P | 4.4 | 4.5 | 5.3 | 4.5 |
-| 6 unpinned | 4.4 | 4.3 | 4.4 | 3.9 |
-| 6 pinned to E | 3.6 | 4.2 | 4.0 | 3.5 |
-| 8 pinned to E | 4.5 | 5.0 | 4.6 | 3.5 |
+The table that was here was taken while other processes ran on the machine (between 1.2 and 16 cores busy elsewhere), so its figures were noisy and have been removed.
 
-- All cores win for spreads of 100 us and longer (1.3-1.9 times the P-only pool).
-- 14 against 16 participants: no difference beyond noise.
-- Caller pinned to a P or an E core, pool awake: no measurable difference at any
-  length (10 ms 8.4 against 8.2, 20 us 2.85 against 2.81), because pieces go to
-  whoever is fastest.
-- Pool asleep (workers parked), 20 us spread: caller on P 0.48, on E 0.21. The
-  caller does most of the work itself then (P share 0.97 against 0.39), so its
-  core decides.
-- Waking a parked pool for a short spread costs more than it gains: 0.66-0.98
-  at 100 us and 0.2-0.5 at 20 us (slower than the caller alone), 2.3-2.8 at 1 ms.
-  Not a hybrid effect, but short spreads should not wake a sleeping pool.
+TODO: measure the speedup of spreads of 10 ms, 1 ms, 100 us and 20 us when the participants are pinned to P cores, to E cores and to a mix, and which cores the pieces ended on. Run it on an idle machine: the Intel Core Ultra 7 255H has 16 logical processors, of which the 2 parked low-power cores never run the pool, so use 14 participants. Take 10 interleaved rounds and count a difference only where the ranges over the rounds do not overlap. The benchmark (`test/hybrid_bench.cpp`) is not in the repository and has to be written again: it spreads calibrated spin work and reports the time per spread, the speedup over one idle P core and the CPU class each piece ended on.
 
 ### 5.5 Worker quality of service (Windows)
 
-On a quiet machine, workers and caller at High QoS (throttling off), default and
-EcoQoS workers were within noise (10 ms: 7.8, 7.8, 7.8). On a saturated machine
-(12-13 cores busy elsewhere) EcoQoS workers collapsed to 0.7-0.9 (slower than one
-thread) in all four 10 ms rows of that one round, while default-QoS runs in the
-same round kept 6-7. A worker that is throttled while it holds a claimed piece
-makes the caller wait for it. Seen in one round only, not reproduced. Not
-measured: battery power or a background window (where Windows may throttle on its
-own), a macOS caller at user-interactive QoS waiting on default-class workers,
-Linux uclamp.
+The table that was here was taken while other processes ran on the machine (between 1.2 and 16 cores busy elsewhere), so its figures were noisy and have been removed.
+
+TODO: measure the effect of the Windows power-throttling (quality of service) setting on the same spreads. Run it on an idle machine: the Intel Core Ultra 7 255H has 16 logical processors, of which the 2 parked low-power cores never run the pool, so use 14 participants. Take 10 interleaved rounds and count a difference only where the ranges over the rounds do not overlap. The benchmark (`test/hybrid_bench.cpp`) is not in the repository and has to be written again: it spreads calibrated spin work and reports the time per spread, the speedup over one idle P core and the CPU class each piece ended on.
 
 ### 5.6 Model
 
@@ -521,35 +466,9 @@ finish time today:
 
 ### 5.7 Before and after on two machines
 
-Interleaved runs of the old master before spreads claimed pieces (`f589c90`),
-the stack at the time of writing, and two prototypes that size pieces by
-duration (section 6, minimum 2 us and 5 us). Time ratios; below 1 is faster than
-the base of the ratio. 12 rounds on Windows (the 255H, 16 participants), 5 rounds
-and a second batch on the M4 Pro (12 participants, CI jobs running, load average
-about 2). "Spinning" means the pool is awake; "parked" means the workers are
-asleep when the spread starts.
+The table that was here was taken while other processes ran on the machine (between 1.2 and 16 cores busy elsewhere), so its figures were noisy and have been removed. The same holds for its second machine, an Apple M4 Pro that also ran CI jobs.
 
-| spread, k, pool | Windows new/old | Windows dur2/new | M4 new/old | M4 dur2/new |
-|---|---|---|---|---|
-| 10 ms, 4, spinning | 0.84 | 1.06 | 1.01-1.13 | 0.98-1.01 |
-| 10 ms, 64, spinning | 0.82 | 1.09 | 1.06-1.07 | 0.91-0.94 |
-| 1 ms, 4, spinning | 1.04 | 1.01 | 0.97-1.01 | 0.92-0.99 |
-| 1 ms, 64, spinning | 1.12 | 1.11 | 1.07-1.09 | 0.68 |
-| 100 us, 4, spinning | 1.04 | 1.00 | 0.92 | 1.01-1.03 |
-| 100 us, 64, spinning | 0.43 | 0.95 | 0.43-0.55 | 0.85-0.94 |
-| 20 us, 4, spinning | 0.96 | 0.69 | 0.84-0.89 | 0.78-0.79 |
-| 20 us, 64, spinning | 0.23 | 0.71 | 0.30 | 0.60 |
-| parked, all lengths | 0.74-1.03 | 1.02-1.07 | 1.00-1.01 | 0.98-1.04 |
-
-Reading: claiming pieces (the new column) is clearly better than the old split
-for short spreads with many iterations and about as good elsewhere, with a
-5-12% loss on the 1 ms and 10 ms rows with many iterations on the M4 and at 1 ms
-on Windows. Duration-based pieces with a 2 us minimum recover the 20 us loss (20-40%
-faster) and, on the M4, the 1 ms loss with many iterations (32% faster), at the
-price of 6-11% on 10 ms and 1 ms spreads on Windows. A 5 us minimum gave a
-smaller and less consistent gain (20 us: 0.98 and 0.72 against the shipped
-pieces at k = 64 on Windows and the M4; 100 us, k = 4 on the M4: 19-34% worse). These are single-machine
-prototype numbers under background load.
+TODO: compare the master before spreads claimed their pieces (`f589c90`), the current code, and the two prototypes that size pieces by duration (section 6, minimum 2 us and 5 us), for spreads of 10 ms to 20 us, spinning and parked pools. Run it on an idle machine: the Intel Core Ultra 7 255H has 16 logical processors, of which the 2 parked low-power cores never run the pool, so use 14 participants. Take 10 interleaved rounds and count a difference only where the ranges over the rounds do not overlap. The benchmark (`test/hybrid_bench.cpp`) is not in the repository and has to be written again: it spreads calibrated spin work and reports the time per spread, the speedup over one idle P core and the CPU class each piece ended on. Repeat it on an Apple silicon Mac that is otherwise idle.
 
 ## 6. How to bring it back
 
