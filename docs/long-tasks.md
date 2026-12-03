@@ -155,7 +155,7 @@ for the whole process with the short work, the dispatched work and the
 spreads:
 
 - Windows: the process's default thread pool has at most 500 threads by its
-  documentation. It stopped at 768 on a 16 core machine with Windows 11.
+  documentation. It stopped at 768 on a Windows 11 machine with 16 logical processors (14 of them usable).
 - Apple: all of GCD's threads, the overcommitting threads of the long tasks'
   serial queues included, come from the kernel's work queue, whose limit for
   the process is `kern.wq_max_threads` (512 by default). The global queues of
@@ -178,7 +178,8 @@ the long tasks can then get a pool of their own (`CreateThreadpool`, with a
 higher `SetThreadpoolThreadMaximum`), and on Apple threads of their own.
 
 This table shows the effect of marking the callbacks as running long on
-Windows. It was measured on a 16 core machine with Windows 11: 256 blocking
+Windows. It was measured on a Windows 11 machine with 16 logical processors
+(14 of them usable): 256 blocking
 callbacks submitted to the default pool at once, then one short callback.
 
 | How the 256 callbacks block | Marked as running long | Not marked |
