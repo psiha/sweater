@@ -415,6 +415,29 @@ TEST( SweatShopStress, ProbeFiredWhileTheLastFreeWorkerFinishesAnItemIsNotStrand
     }
 }
 
+// The pool queues all work fired while every worker is held, without a limit per
+// worker that would make it refuse items, and runs the work once the workers are
+// free again.
+TEST( SweatShopStress, WorkFiredWhileEveryWorkerIsHeldIsAccepted )
+{
+    std::atomic<unsigned> done{ 0 }; // outlives the shop (see above)
+    shop work_shop;
+    auto const workers{ fire_workers( work_shop ) };
+    if ( workers < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+    auto constexpr items{ 100'000u };
+    unsigned refused{ 0 };
+    {
+        held_workers held{ work_shop };
+        ASSERT_EQ( held.hold( workers ), workers ) << "of " << workers << " workers";
+        for ( auto i{ 0u }; i < items; ++i )
+            refused += !fire_reporting( work_shop, [ & ]() noexcept { done.fetch_add( 1, std::memory_order_release ); } );
+    }
+    EXPECT_EQ( refused, 0u ) << "of " << items << " items fired while " << workers << " workers were held";
+    EXPECT_TRUE( spin_for( [ & ] { return done.load( std::memory_order_acquire ) == items - refused; }, std::chrono::seconds{ 30 } ) )
+        << items - refused - done.load() << " accepted items did not run";
+}
+
 // The same cases with the whole process on one CPU, where the pool is sized
 // for a parallelism of one.
 #if defined( __linux__ ) || defined( _WIN32 )

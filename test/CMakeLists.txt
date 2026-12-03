@@ -143,6 +143,9 @@ if ( NOT ANDROID AND NOT EMSCRIPTEN )
     set_tests_properties( sweater_shared_memory_test PROPERTIES TIMEOUT 300 )
 endif()
 
+# psi::thrd_lite::semaphore: a token count that holds many more tokens than threads.
+sweater_add_test( sweater_semaphore_test semaphore_test.cpp )
+
 # Pool sizing: follows the process's affinity mask (the test re-launches itself restricted).
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
@@ -230,6 +233,15 @@ if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
     target_compile_definitions( sweater_shop_bench PRIVATE SWEATER_BENCH_HAS_LIBUV )
     target_include_directories( sweater_shop_bench PRIVATE "${SWEATER_LIBUV_INCLUDE_DIR}" )
     target_link_libraries     ( sweater_shop_bench PRIVATE "${SWEATER_LIBUV_LIBRARY}" )
+endif()
+
+# The generic pool against the platform's own one, with the same scenarios
+# (not a ctest - run manually, see the header of platform_bench.cpp).
+add_executable( sweater_platform_bench EXCLUDE_FROM_ALL platform_bench.cpp )
+target_link_libraries( sweater_platform_bench PRIVATE psi::sweater )
+set_target_properties( sweater_platform_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
+    target_sources( sweater_platform_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
 
 # Module correctness smoke test (module.cmake, PSI_SWEATER_MODULE) — only built when the option

@@ -180,9 +180,16 @@ TYPED_TEST( FutexWakeCount, ReleaseWakesAreBoundedByWriterAnnouncementsNotReader
         std::chrono::steady_clock::now() < deadline
     )
     {
+        auto const releases_before_write{ releases.load( std::memory_order_relaxed ) };
         m.acquire_rw();
         m.release_rw();
         ++writes;
+        // The locks are not fair: a writer that takes the lock again at once can
+        // keep the readers out for most of the run, so a reader goes first.
+        while ( releases.load( std::memory_order_relaxed ) == releases_before_write && std::chrono::steady_clock::now() < deadline )
+        {
+            std::this_thread::yield();
+        }
     }
     stop = true;
     for ( auto & reader : readers )

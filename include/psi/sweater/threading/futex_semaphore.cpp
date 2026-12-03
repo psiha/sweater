@@ -146,7 +146,7 @@ void basic_futex_semaphore<Sharing>::signal( hardware_concurrency_t const count 
         return;
 
     PSI_SEMA_COUNT( sema_signals );
-    auto const old_value{ value_.fetch_add( static_cast<signed_futex_value_t>( count ), std::memory_order_release ) };
+    auto const old_value{ value_.fetch_add( static_cast<token_count_t>( count ), std::memory_order_release ) };
     if ( old_value < 0 ) [[ unlikely ]]
         signal_in_debt( old_value, count );
 }
@@ -156,7 +156,7 @@ PSI_WARNING_DISABLE_POP()
 // so no sleeper can exist for these tokens.
 template <sharing Sharing>
 BOOST_NOINLINE
-void basic_futex_semaphore<Sharing>::signal_in_debt( signed_futex_value_t const old_value, hardware_concurrency_t const count ) noexcept
+void basic_futex_semaphore<Sharing>::signal_in_debt( token_count_t const old_value, hardware_concurrency_t const count ) noexcept
 {
     BOOST_ASSUME( old_value < 0 );
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -208,7 +208,7 @@ void basic_futex_semaphore<Sharing>::wait() noexcept
 template <sharing Sharing>
 bool basic_futex_semaphore<Sharing>::try_wait() noexcept
 {
-    auto value{ static_cast<signed_futex_value_t>( value_.load( std::memory_order_relaxed ) ) };
+    auto value{ static_cast<token_count_t>( value_.load( std::memory_order_relaxed ) ) };
     while ( value > 0 )
     {
         if ( try_decrement( value ) )
@@ -222,7 +222,7 @@ void basic_futex_semaphore<Sharing>::wait( std::uint32_t const spin_count ) noex
 {
     // Spin only on the token word -- never on credits_, which belongs to
     // registered sleepers alone (what makes wakes steal-proof; see above).
-    auto value{ static_cast<signed_futex_value_t>( value_.load( std::memory_order_acquire ) ) };
+    auto value{ static_cast<token_count_t>( value_.load( std::memory_order_acquire ) ) };
     for ( auto spin_try{ 0U }; spin_try < spin_count; )
     {
         if ( value > 0 )
@@ -243,14 +243,14 @@ void basic_futex_semaphore<Sharing>::wait( std::uint32_t const spin_count ) noex
 }
 
 template <sharing Sharing>
-bool basic_futex_semaphore<Sharing>::try_decrement( signed_futex_value_t & __restrict last_value ) noexcept
+bool basic_futex_semaphore<Sharing>::try_decrement( token_count_t & __restrict last_value ) noexcept
 {
     return PSI_LIKELY
     (
         value_.compare_exchange_weak
         (
             last_value,
-            static_cast<signed_futex_value_t>( last_value - 1 ),
+            static_cast<token_count_t>( last_value - 1 ),
             std::memory_order_acquire,
             std::memory_order_relaxed
         )

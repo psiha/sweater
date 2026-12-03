@@ -31,14 +31,15 @@ namespace
     // that compile it without the rest of the library.
     void cpu_relax() noexcept
     {
-#if defined( __x86_64__ ) || defined( __i386__ )
-        __builtin_ia32_pause();
-#elif defined( __aarch64__ ) || defined( __arm__ )
+        // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
+#if defined( __aarch64__ ) || defined( __arm__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
         asm volatile( "yield" ::: "memory" );
+#elif defined( _M_ARM64 ) || defined( _M_ARM64EC )
+        __yield();
+#elif defined( __x86_64__ ) || defined( __i386__ )
+        __builtin_ia32_pause();
 #elif defined( _M_X64 ) || defined( _M_IX86 )
         _mm_pause();
-#elif defined( _M_ARM64 )
-        __yield();
 #else
         std::atomic_signal_fence( std::memory_order_seq_cst );
 #endif

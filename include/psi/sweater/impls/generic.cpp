@@ -21,8 +21,17 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <limits>
 #include <new>
 #include <thread>
+
+// True when the code runs on x86 cores. ARM64EC defines the x86-64 macros but
+// runs on ARM cores.
+#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+#   define PSI_SWEATER_X86_CORES 1
+#else
+#   define PSI_SWEATER_X86_CORES 0
+#endif
 //------------------------------------------------------------------------------
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && defined( _WIN32 ) && !defined( _WIN64 )
 struct _IMAGE_DOS_HEADER;
@@ -91,6 +100,13 @@ namespace
         this_threads_shop   = &parent;
         this_threads_worker = worker_index;
     }
+
+    // The events receive the number of items as a hardware_concurrency_t, so a
+    // larger count is clamped to the largest value of that type.
+    hardware_concurrency_t event_items( std::uint32_t const items ) noexcept
+    {
+        return static_cast<hardware_concurrency_t>( std::min<std::uint32_t>( items, std::numeric_limits<hardware_concurrency_t>::max() ) );
+    }
 } // anonymous namespace
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
@@ -103,7 +119,19 @@ std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 // ~1k nops captures the catch-the-next-dispatch win (fire flat-to-better,
 // back-to-back small-spread join ~30-40% faster on Apple Silicon) while
 // large counts regress both by oversubscribing the cores after a join.
+#if PSI_SWEATER_X86_CORES
+// A round of the spin is eight nop()s, which x86 makes pause instructions.
+// On a hybrid Intel CPU (Arrow Lake) a pause takes 9 to 39 ns, the efficiency
+// cores being the slow ones, while ARM's yield takes about a cycle. 1000 rounds
+// would therefore spin for 70 to 310 us there. 300 rounds spin for 20 to 90 us,
+// about as long as waking a sleeping worker takes, and use less than half the
+// CPU time of 1000 rounds while the pool is mostly idle. On Windows they make
+// the median empty spread of 1024 iterations slower and its p99 faster (see
+// docs/platforms.md, which also records why Apple silicon keeps 1000 rounds).
+std::uint32_t shop::worker_spin_count{ 300 };
+#else
 std::uint32_t shop::worker_spin_count{ 1000 };
+#endif // PSI_SWEATER_X86_CORES
 #endif // Android
 #if PSI_SWEATER_USE_CALLER_THREAD
 std::uint32_t shop::caller_spin_count{ 100 * 1000 };
@@ -117,11 +145,7 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 // between the spreads of a burst as well: there, waking every seat made a
 // burst of 8 small spreads on an Apple M4 Pro 75% slower (2.5 to 4.3 us),
 // while spreads from a parked pool got only 7 to 10% faster.
-#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
-[[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ true };
-#else
-[[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ false };
-#endif
+[[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ PSI_SWEATER_X86_CORES };
 
 // Store-load (Dekker) pairings: two threads each publish their own atomic,
 // fence, then read the other's
@@ -156,7 +180,7 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 static void fence_after_rmw() noexcept
 {
-#if defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 )
+#if PSI_SWEATER_X86_CORES
     std::atomic_signal_fence( std::memory_order_seq_cst );
 #else
     std::atomic_thread_fence( std::memory_order_seq_cst );
@@ -1093,7 +1117,7 @@ void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
     create_pool( max_threads - PSI_SWEATER_USE_CALLER_THREAD );
 }
 
-hardware_concurrency_t shop::number_of_items() const noexcept
+std::uint32_t shop::number_of_items() const noexcept
 {
     return work_items_.load( std::memory_order_acquire );
 }
@@ -1215,9 +1239,9 @@ bool shop::spread_work
     // like any other.
     auto const caller_is_worker{ this_threads_shop == this };
     if ( PSI_UNLIKELY( caller_is_worker ) ) [[ unlikely ]]
-        events::spread_recursive_call( this_threads_worker, number_of_items() );
+        events::spread_recursive_call( this_threads_worker, event_items( number_of_items() ) );
     else if ( auto const items_in_shop{ number_of_items() } ) [[ unlikely ]]
-        events::spread_preexisting_work( items_in_shop );
+        events::spread_preexisting_work( event_items( items_in_shop ) );
     return spread_with_helpers( work_part_template, iterations, parallelizable_iterations_count, caller_is_worker );
 }
 
@@ -1328,11 +1352,11 @@ bool shop::spread_with_helpers
 // spreads of 4 and 12 outside callers slower. The pool before spreads were
 // claimed piece by piece followed a similar rule: a spread from a shop with as
 // many items as threads waited on a barrier without spinning.
-#if defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 )
+#if PSI_SWEATER_X86_CORES
 static constexpr std::uint32_t crowded_caller_patience{ 300 };
 #else
 static constexpr std::uint32_t crowded_caller_patience{ 0 };
-#endif // x86
+#endif // PSI_SWEATER_X86_CORES
 shop::join_spin_t shop::join_spin( [[ maybe_unused ]] bool const caller_is_worker ) const noexcept
 {
 #if PSI_SWEATER_USE_CALLER_THREAD
