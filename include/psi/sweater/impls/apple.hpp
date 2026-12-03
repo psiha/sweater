@@ -121,7 +121,7 @@ public:
     }
 
     template <typename F>
-    static void spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count TODO*/ = 1 ) noexcept
+    static void spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count: unused, the platform pool chooses its own split*/ = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
 

@@ -15,7 +15,8 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
-// TODO https://developer.apple.com/documentation/os/1646466-os_unfair_lock_lock
+// Not used: os_unfair_lock (https://developer.apple.com/documentation/os/1646466-os_unfair_lock_lock)
+// as a lighter mutex on Apple platforms.
 #if !defined( _WIN32 )
 #include "posix/mutex.hpp"
 #else
