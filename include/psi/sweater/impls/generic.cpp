@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <new>
 #include <thread>
 //------------------------------------------------------------------------------
@@ -115,6 +116,19 @@ std::uint32_t shop::worker_spin_count{ 1000 };
 std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+
+// Whether a spread that finds the whole pool asleep invites every seat at once
+// (see shop::pool_sleeps()). Only on x86, where a worker spins for tens of
+// microseconds before it sleeps, so that a sleeping pool has been idle at
+// least that long. On Arm the spin lasts about 3 us and the pool is asleep
+// between the spreads of a burst as well: there, waking every seat made a
+// burst of 8 small spreads on an Apple M4 Pro 75% slower (2.5 to 4.3 us),
+// while spreads from a parked pool got only 7 to 10% faster.
+#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+[[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ true };
+#else
+[[ maybe_unused ]] static constexpr bool invite_every_seat_of_a_sleeping_pool{ false };
+#endif
 
 // Store-load (Dekker) pairings: two threads each publish their own atomic,
 // fence, then read the other's
@@ -212,7 +226,8 @@ struct shop::stack_spread
     }
 
     struct range { iterations_t start, end; };
-    range piece_range( cursor_t index ) const noexcept;
+    range        piece_range( cursor_t index ) const noexcept;
+    std::uint8_t round_of   ( cursor_t index ) const noexcept;
 
     // The completion of a piece needs no signal of its own: the participant
     // that claimed it runs it and then claims the next one, and the caller
@@ -220,8 +235,34 @@ struct shop::stack_spread
     // Whoever claims the last piece closes the slot to newcomers: a worker
     // that would join later finds nothing to do, and the caller would have to
     // wait for it to leave all the same (for however long it is kept off its
-    // core).
-    void run_pieces( spread_slot & slot, hardware_concurrency_t participant ) const noexcept;
+    // core). The caller of a nested spread that has not invited anybody yet
+    // passes the slot of the spread it is nested in: after each of its pieces
+    // it invites as soon as the nesting rule lets it (see
+    // shop::invite_helpers()).
+    // A caller that found no idle worker to invite (or left them to the
+    // spread around it) takes more pieces at a time while nobody has joined:
+    // each claim twice the one before, up to the even shares of alone_claim_shares participants. On a pool whose workers
+    // are all busy the caller usually runs the whole spread alone, and every
+    // claim is an atomic read-modify-write: a spread of 1024 tiny iterations
+    // made 128 of them in pieces of a quarter of a share, and took 3.2 instead
+    // of 1.8 us on a 32 thread Intel machine (1.9 us with this limit, 2.2 us
+    // with a limit of one share). A worker that becomes free still finds
+    // pieces left: the claims start with one piece, so that none runs for
+    // much longer than the caller has already been alone, and none takes more
+    // than an eighth of a spread over 32 threads. As soon as a helper has
+    // joined, the caller takes one piece at a time again. Inside a spread of
+    // this pool the busy workers are the helpers of the spread around, who
+    // come by the ticket as soon as their pieces end; the nested spreads of
+    // 64 short leaves, each run by its caller alone, took 10.7 instead of 8.5
+    // us on an 8 thread AMD machine when their callers claimed piece by
+    // piece. The claims grow only when the caller's first piece took less
+    // than alone_short_piece: a claim can last about as long as the caller has been alone, and a worker that
+    // becomes free in the meantime waits for it; longer pieces are worth a
+    // claim each (a 100 ms spread on a pool freed after 5 ms took 11 instead
+    // of 8.2 ms on a 32 thread AMD machine when claims of 1.6 ms pieces grew).
+    static constexpr std::uint8_t             alone_claim_shares{ 4 };
+    static constexpr std::chrono::nanoseconds alone_short_piece { 5000 };
+    void run_pieces( spread_slot & slot, hardware_concurrency_t participant, spread_slot const * quiet_inside = nullptr, bool alone_on_a_busy_pool = false ) const noexcept;
 
     // A round's pieces are size iterations long, the first longer_ones of
     // them one more.
@@ -277,7 +318,9 @@ struct shop::stack_spread
 //  - an invite is handed to a worker that was just claimed from the idle set,
 //    on that worker's own queue (wake_idle()), so it wakes, takes it first,
 //    invites up to two more while seats are left and then joins: W helpers
-//    after about log2( W ) wake-ups, with no shared entry on the way
+//    after about log2( W ) wake-ups (on x86, a spread that finds the whole
+//    pool asleep invites every seat itself, see shop::pool_sleeps()), with no
+//    shared entry on the way
 //    (the way OpenCV's pool hands each woken worker its job, and the way the
 //    spread used to hand out its slices). A worker returns to the idle set
 //    only after it emptied its own queue, so there is at most one invite per
@@ -312,6 +355,10 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     static_assert( sizeof( hardware_concurrency_t ) <= 2, "joined, seats and invites are 16 bits each" );
 
     static hardware_concurrency_t seats_of( gate_t const gate ) noexcept { return static_cast<hardware_concurrency_t>( ( gate & seats_mask ) >> seats_shift ); }
+
+    // The slot of the spread whose piece this thread runs, if any (set
+    // around stack_spread::run_pieces()).
+    static constinit thread_local spread_slot const * running_in;
 
     hardware_concurrency_t seats() const noexcept { return seats_of( gate.load( std::memory_order_relaxed ) ); }
 
@@ -478,6 +525,8 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     thrd_lite::semaphore done               ; // the owner sleeps here for its helpers to leave
 }; // struct spread_slot
 
+constinit thread_local shop::spread_slot const * shop::spread_slot::running_in{ nullptr };
+
 shop::stack_spread::stack_spread( spread_work_template_t const & work, iterations_t const iterations, hardware_concurrency_t const participants ) noexcept
     : piece{ work }
 {
@@ -506,29 +555,50 @@ shop::stack_spread::stack_spread( spread_work_template_t const & work, iteration
     }
 }
 
-shop::stack_spread::range shop::stack_spread::piece_range( cursor_t const index ) const noexcept
+std::uint8_t shop::stack_spread::round_of( cursor_t const index ) const noexcept
 {
     BOOST_ASSUME( index < pieces );
-    auto round{ &rounds[ halving_rounds ] };
-    while ( index < round->first_piece )
+    std::uint8_t round{ halving_rounds };
+    while ( index < rounds[ round ].first_piece )
         --round;
-    auto const nth   { static_cast<iterations_t>( index - round->first_piece ) };
-    auto const longer{ nth < round->longer_ones };
-    auto const start { round->start + nth * round->size + ( longer ? nth : round->longer_ones ) };
-    return { start, start + round->size + longer };
+    return round;
 }
 
-void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t const participant ) const noexcept
+shop::stack_spread::range shop::stack_spread::piece_range( cursor_t const index ) const noexcept
 {
+    auto const & round { rounds[ round_of( index ) ] };
+    auto const   nth   { static_cast<iterations_t>( index - round.first_piece ) };
+    auto const   longer{ nth < round.longer_ones };
+    auto const   start { round.start + nth * round.size + ( longer ? nth : round.longer_ones ) };
+    return { start, start + round.size + longer };
+}
+
+void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t const participant, spread_slot const * quiet_inside, bool alone_on_a_busy_pool ) const noexcept
+{
+    auto const enclosing{ spread_slot::running_in };
+    spread_slot::running_in = &slot;
     auto const    own      { ( participant < max_owned ) ? ( std::uint64_t{ 1 } << participant ) : 0 };
     std::uint8_t  round    { 0     };
     bool          own_tried{ false };
     std::uint64_t left     { 0     }; // what was last seen unclaimed in the round, once own_tried
-    // Takes the next owned piece for this participant, if any is left.
-    auto const take_owned{ [ & ]( cursor_t & index ) noexcept
+    std::uint64_t taken    { 0     }; // pieces of the round taken at once and not run yet
+    std::uint32_t claim    { 1     }; // how many pieces to take at once (more than one only alone on a busy pool)
+    auto const    alone_since{ alone_on_a_busy_pool ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{} };
+    // Takes the next owned pieces for this participant, if any are left: the
+    // first one and how many follow it.
+    auto const take_owned{ [ & ]( cursor_t & first, std::uint32_t & count ) noexcept
     {
         while ( round < owned_rounds )
         {
+            if ( taken ) // what was taken at once runs a contiguous stretch at a time
+            {
+                auto const lowest{ std::countr_zero( taken ) };
+                auto const run   { std::countr_one( taken >> lowest ) };
+                taken &= ( run == 64 ) ? 0 : ~( ( ( std::uint64_t{ 1 } << run ) - 1 ) << lowest );
+                first  = rounds[ round ].first_piece + static_cast<cursor_t>( lowest );
+                count  = static_cast<std::uint32_t>( run );
+                return true;
+            }
             auto & unclaimed_in_round{ unclaimed[ round ] };
             if ( !own_tried )
             {
@@ -539,7 +609,8 @@ void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t 
                 left      = unclaimed_in_round.fetch_and( ~own, std::memory_order_relaxed );
                 if ( left & own )
                 {
-                    index = rounds[ round ].first_piece + participant;
+                    first = rounds[ round ].first_piece + participant;
+                    count = 1;
                     return true;
                 }
             }
@@ -550,37 +621,65 @@ void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t 
                 own_tried = false;
                 continue;
             }
-            // The first piece after the own one, so that the participants
-            // that run out of pieces at once try different ones.
-            auto const bit{ std::uint64_t{ 1 } << ( ( std::countr_zero( std::rotr( left, static_cast<int>( participant % max_owned ) ) ) + participant ) % max_owned ) };
-            left = unclaimed_in_round.fetch_and( ~bit, std::memory_order_relaxed );
-            if ( left & bit )
+            std::uint64_t wanted;
+            if ( claim == 1 ) [[ likely ]]
             {
-                left &= ~bit;
-                index = rounds[ round ].first_piece + static_cast<cursor_t>( std::countr_zero( bit ) );
-                return true;
+                // The first piece after the own one, so that the participants
+                // that run out of pieces at once try different ones.
+                wanted = std::uint64_t{ 1 } << ( ( std::countr_zero( std::rotr( left, static_cast<int>( participant % max_owned ) ) ) + participant ) % max_owned );
             }
+            else
+            {
+                // The caller, alone: the first claim pieces that are left.
+                wanted = 0;
+                auto rest{ left };
+                for ( auto n{ claim }; n && rest; --n, rest &= rest - 1 )
+                    wanted |= rest & ( ~rest + 1 );
+            }
+            left   = unclaimed_in_round.fetch_and( ~wanted, std::memory_order_relaxed );
+            taken  = left & wanted;
+            left  &= ~wanted;
         }
         return false;
     } };
     for ( ; ; )
     {
-        cursor_t index;
-        if ( !take_owned( index ) )
+        cursor_t      first;
+        std::uint32_t count;
+        if ( !take_owned( first, count ) )
         {
-            index = next.fetch_add( 1, std::memory_order_relaxed );
-            if ( index >= pieces )
+            first = next.fetch_add( claim, std::memory_order_relaxed );
+            if ( first >= pieces )
                 break;
-            if ( index + 1 == pieces )
+            count = static_cast<std::uint32_t>( std::min<cursor_t>( claim, pieces - first ) );
+            if ( first + count == pieces )
                 slot.close_to_newcomers();
         }
-        auto const [ start, piece_end ]{ piece_range( index ) };
+        auto range{ piece_range( first ) };
+        if ( count > 1 ) [[ unlikely ]]
+            range.end = piece_range( first + count - 1 ).end;
         auto   claimed{ piece };
         auto & setup  { claimed.target_as<spread_work_base>() };
-        setup.start_iteration = start;
-        setup.  end_iteration = piece_end;
+        setup.start_iteration = range.start;
+        setup.  end_iteration = range.end;
         claimed();
+        if ( alone_on_a_busy_pool ) [[ unlikely ]]
+        {
+            if ( helpers.load( std::memory_order_relaxed ) || ( ( claim == 1 ) && ( std::chrono::steady_clock::now() - alone_since > alone_short_piece ) ) )
+            {
+                claim                = 1;
+                alone_on_a_busy_pool = false;
+            }
+            else // a piece of a round is half the size of one of the round before
+                claim = std::min<std::uint32_t>( claim * 2, ( alone_claim_shares * 2U ) << round_of( first + count - 1 ) );
+        }
+        if ( quiet_inside && !all_claimed() ) [[ unlikely ]]
+        {
+            if ( slot.p_parent->invite_helpers( slot, quiet_inside, false ) != invite_result::quiet )
+                quiet_inside = nullptr;
+        }
     }
+    spread_slot::running_in = enclosing;
 }
 
 void shop::spread_slot::entry::operator()() noexcept
@@ -1268,18 +1367,16 @@ bool shop::spread_with_helpers
     auto const published{ slot.publish( spread, wanted ) };
     if ( published.queue_ticket )
         queue_ticket( slot );
-    // One invite: the helpers invite the rest (see spread_slot::entry). Its
-    // leading fence is the producer half of the idle pairing for the ticket.
     // None while an invite sent for a spread that ran alone is still queued
     // (see spread_slot): the worker that runs it joins this spread and
     // invites the rest, and it empties the queue, the ticket too, before it
     // sleeps again.
-    if ( published.invite )
-        wake_for_spread( slot, 1, published.queue_ticket );
+    auto const p_enclosing{ spread_slot::running_in };
+    auto const invitation { published.invite ? invite_helpers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
     work_added_untracked();
-    spread.run_pieces( slot, 0 );
+    spread.run_pieces( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation != invite_result::sent ) );
     work_completed      ();
     events::caller_work_end();
 
@@ -1572,28 +1669,93 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 #endif
 }
 
+// One invite for the spread open in the slot (the helpers invite the rest,
+// see spread_slot::entry), unless the spread that it is nested in can still
+// seat every idle worker: the sleepers then belong to the outer spread, whose
+// invites are on their way to them and whose pieces are the coarser ones, and
+// a ticket of the inner spread is queued for any worker that runs out of work.
+// The caller tests again after each of its pieces (see
+// stack_spread::run_pieces()), so the inner spread turns to inviting within
+// one of its pieces once the outer one is full or has nothing left. An outer
+// spread that is narrower than the idle set leaves workers for the inner one
+// at once. Returns whether it invited, left the idle workers to the spread
+// around, or found none idle (docs/spread.md has the measurements).
+// The leading fence of wake_idle() is the producer half of the idle pairing
+// for the ticket queued just before: a top-level spread, and one whose outer
+// spread is closed, always take it. Only the quiet case reads the idle set
+// without it, which is bounded by the test after each piece.
+// On x86, a spread that finds the whole pool asleep invites every seat at once
+// instead (see pool_sleeps()).
+shop::invite_result shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing, bool const ticket_queued ) noexcept
+{
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    if ( p_enclosing && ( p_enclosing->p_parent == this ) && !thrd_lite::slow_thread_signals )
+    {
+        auto const outer_seats{ p_enclosing->seats() };
+        if ( outer_seats && ( idle_workers() <= outer_seats ) )
+            return invite_result::quiet;
+    }
+    auto const count{ ( invite_every_seat_of_a_sleeping_pool && pool_sleeps() ) ? slot.seats() : hardware_concurrency_t{ 1 } };
+#else
+    hardware_concurrency_t const count{ 1 };
+#endif // EWS
+    return wake_for_spread( slot, count, ticket_queued ) ? invite_result::sent : invite_result::nobody_idle;
+}
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+// Whether every worker waits for work and the one used most recently sleeps.
+// Idle workers are claimed lowest index first, so the first worker is the last
+// one that went idle: if it no longer spins, the others do not either.
+// A sleeping worker costs a system call to wake, and then takes 5 to 20 us on
+// the cloud machines of docs/spread.md before it runs. In a tree of invites
+// each level waits for the level before it to wake, so the last helpers
+// arrive several wake-ups late. When the whole pool sleeps, the caller
+// therefore wakes every seat itself and the helpers arrive together. While
+// any worker still runs (a nested spread, another caller, the end of the
+// spread before) or the first worker still spins, one invite is cheaper:
+// waking a spinning worker costs no system call, the helpers pass the wake on
+// within a microsecond or two, and waking every seat would cost a small spread
+// more than the spread itself (docs/spread.md has the measurements).
+bool shop::pool_sleeps() const noexcept
+{
+    return ( idle_workers() == number_of_worker_threads() ) && ( pool_[ 0 ].event_.pending() < 0 );
+}
+#endif // EWS
+
 // With exact worker selection every claimed idle worker is handed an invite.
 // Otherwise the ticket is the only entry and the workers share one semaphore,
 // which is signalled only for a ticket that was queued just now: a ticket that
 // was already queued was signalled when it was, and a worker that takes a
 // signal empties the queue before it waits again. So spreads made while every
 // worker is busy leave one signal behind, not one each.
-void shop::wake_for_spread( [[ maybe_unused ]] spread_slot & slot, hardware_concurrency_t const count, [[ maybe_unused ]] bool const ticket_queued ) noexcept
+hardware_concurrency_t shop::wake_for_spread( [[ maybe_unused ]] spread_slot & slot, hardware_concurrency_t const count, [[ maybe_unused ]] bool const ticket_queued ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     if ( !thrd_lite::slow_thread_signals )
     {
         events::spread_invite( count );
-        wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
-        return;
+        return wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
     }
 #endif // EWS
+    // Which workers are idle is not known here: as if one was woken.
     if ( ticket_queued )
     {
         events::spread_invite( count );
         wake_idle( count );
     }
+    return count;
 }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+hardware_concurrency_t shop::idle_workers() const noexcept
+{
+    unsigned idle{ 0 };
+    auto const words{ ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
+    for ( hardware_concurrency_t word{ 0 }; word < words; ++word )
+        idle += static_cast<unsigned>( std::popcount( idle_[ word ].bits.load( std::memory_order_relaxed ) ) );
+    return static_cast<hardware_concurrency_t>( idle );
+}
+#endif // EWS
 
 void shop::queue_ticket( spread_slot & slot ) noexcept
 {
