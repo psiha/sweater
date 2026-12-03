@@ -239,10 +239,9 @@ struct shop::stack_spread
     // passes the slot of the spread it is nested in: after each of its pieces
     // it invites as soon as the nesting rule lets it (see
     // shop::invite_helpers()).
-    // A caller that found no idle worker to invite, and whose spread is not
-    // nested in another spread of this pool, takes more pieces at a time
-    // while nobody has joined: each claim twice the one before, up to the
-    // even shares of alone_claim_shares participants. On a pool whose workers
+    // A caller that found no idle worker to invite (or left them to the
+    // spread around it) takes more pieces at a time while nobody has joined:
+    // each claim twice the one before, up to the even shares of alone_claim_shares participants. On a pool whose workers
     // are all busy the caller usually runs the whole spread alone, and every
     // claim is an atomic read-modify-write: a spread of 1024 tiny iterations
     // made 128 of them in pieces of a quarter of a share, and took 3.2 instead
@@ -253,10 +252,11 @@ struct shop::stack_spread
     // than an eighth of a spread over 32 threads. As soon as a helper has
     // joined, the caller takes one piece at a time again. Inside a spread of
     // this pool the busy workers are the helpers of the spread around, who
-    // come by the ticket as soon as their pieces end: growing claims there
-    // made the slowest nested spreads 11 to 14% slower. The claims grow only
-    // when the caller's first piece took less than alone_short_piece: a claim
-    // can last about as long as the caller has been alone, and a worker that
+    // come by the ticket as soon as their pieces end; the nested spreads of
+    // 64 short leaves, each run by its caller alone, took 10.7 instead of 8.5
+    // us on an 8 thread AMD machine when their callers claimed piece by
+    // piece. The claims grow only when the caller's first piece took less
+    // than alone_short_piece: a claim can last about as long as the caller has been alone, and a worker that
     // becomes free in the meantime waits for it; longer pieces are worth a
     // claim each (a 100 ms spread on a pool freed after 5 ms took 11 instead
     // of 8.2 ms on a 32 thread AMD machine when claims of 1.6 ms pieces grew).
@@ -1376,8 +1376,7 @@ bool shop::spread_with_helpers
 
     events::caller_work_begin( iterations );
     work_added_untracked();
-    auto const nested_here{ p_enclosing && ( p_enclosing->p_parent == this ) };
-    spread.run_pieces( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation == invite_result::nobody_idle ) && !nested_here );
+    spread.run_pieces( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation != invite_result::sent ) );
     work_completed      ();
     events::caller_work_end();
 

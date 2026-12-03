@@ -1209,6 +1209,67 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
     EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
 }
 
+// A spread nested in an outer spread that has every thread of the pool inside
+// one of its pieces cannot get a helper and is run by its caller alone, which
+// then takes several pieces with each claim instead of one: as many pieces as
+// a share of the participants, not the five claims of every participant.
+TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+
+    auto const                 everyone    { static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const                 iterations  { everyone * 64 };
+    constexpr std::uint32_t    inner_spreads{ 50 };
+    for ( auto attempt{ 0 }; ; ++attempt )
+    {
+        ASSERT_LT( attempt, 100 ) << "the pool could not be taken";
+        ASSERT_TRUE( settles( work_shop ) );
+        std::atomic<std::uint32_t> arrived       { 0     };
+        std::atomic<std::uint32_t> finished      { 0     };
+        std::atomic<bool         > shared        { false };
+        std::atomic<std::uint32_t> alone_spreads { 0     };
+        std::atomic<std::uint32_t> alone_pieces  { 0     };
+        work_shop.spread_the_sweat( everyone, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            if ( ( end - start ) != 1 )
+                shared.store( true, std::memory_order_release );
+            arrived.fetch_add( 1, std::memory_order_acq_rel );
+            if ( !wait_for( [ & ] { return arrived.load( std::memory_order_acquire ) >= everyone; }, std::chrono::milliseconds{ 500 } ) || shared.load( std::memory_order_acquire ) )
+            {
+                shared.store( true, std::memory_order_release );
+                return;
+            }
+            for ( std::uint32_t inner{ 0 }; inner < inner_spreads; ++inner )
+            {
+                std::atomic<std::uint32_t> pieces      { 0     };
+                std::atomic<bool         > other_thread{ false };
+                auto const                 caller      { std::this_thread::get_id() };
+                work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                {
+                    if ( std::this_thread::get_id() != caller )
+                        other_thread.store( true, std::memory_order_relaxed );
+                    pieces.fetch_add( 1, std::memory_order_relaxed );
+                } );
+                if ( !other_thread.load( std::memory_order_relaxed ) )
+                {
+                    alone_spreads.fetch_add( 1, std::memory_order_relaxed );
+                    alone_pieces .fetch_add( pieces.load( std::memory_order_relaxed ), std::memory_order_relaxed );
+                }
+            }
+            finished.fetch_add( 1, std::memory_order_acq_rel );
+            wait_for( [ & ] { return ( finished.load( std::memory_order_acquire ) >= everyone ) || shared.load( std::memory_order_acquire ); } );
+        } );
+        if ( shared.load( std::memory_order_acquire ) )
+            continue;
+        if ( alone_spreads.load() )
+            EXPECT_LE( alone_pieces.load(), alone_spreads.load() * ( 2 * everyone + 7 ) ) << "the callers claimed piece by piece although nobody could join them";
+        break;
+    }
+    EXPECT_TRUE( settles( work_shop ) ) << work_shop.number_of_items() << " items left in the shop";
+}
+
 // A spread nested in an outer spread that is narrower than the pool (here two
 // iterations, one helper) gets the idle workers that the outer one leaves:
 // the first inner spread starts, as a rule, before the outer one has its
