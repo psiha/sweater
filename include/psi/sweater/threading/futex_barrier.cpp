@@ -73,11 +73,8 @@ void basic_futex_barrier<Sharing>::arrive() noexcept
     // stack space or even, case not used by Sweater, freed heap memory).
     if ( PSI_UNLIKELY( everyone_arrived ) )
     {
-#   if 0
-        // In case the above scenario happens this check can fail (counter_ can
-        // contain garbage).
-        BOOST_ASSERT( counter_ == 0 );
-#   endif
+        // counter_ is not asserted to be zero: in the above scenario it can
+        // already contain garbage.
         counter_.wake_one();
     }
 }

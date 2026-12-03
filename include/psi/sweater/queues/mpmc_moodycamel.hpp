@@ -24,9 +24,6 @@
 #   define PSI_SWEATER_AUX_ALIGNED_MALLOC
 #endif
 
-#ifndef PSI_SWEATER_AUX_ALIGNED_MALLOC
-#endif // PSI_SWEATER_AUX_ALIGNED_MALLOC
-
 #ifdef _MSC_VER
 #    pragma warning( push )
 #    pragma warning( disable : 4127 ) // Conditional expression is constant @ concurrentqueue.h 775
@@ -77,9 +74,6 @@ public:
     template <typename Functor, typename ... Token>
     bool enqueue( Functor && functor, Token const & ... token ) { return queue_.enqueue( token..., std::forward<Functor>( functor ) ); }
 
-    template <typename ... Arguments>
-    bool enqueue_bulk( Arguments && ... arguments ) { return queue_.enqueue_bulk( std::forward<Arguments>( arguments )... ); }
-
     template <typename ... Token>
     bool dequeue( Work & work, Token & ... token ) noexcept( std::is_nothrow_move_assignable<Work>::value ) { return queue_.try_dequeue( token..., work ); }
 
@@ -95,26 +89,6 @@ private:
     work_queue queue_;
 }; // class mpmc_moodycamel
 
-#if 0
-template <typename Work>
-class rw_moodycamel
-{
-private:
-    using work_queue = moodycamel::ReaderWriterQueue<Work>;
-
-public:
-    template <typename Functor>
-    bool enqueue( Functor && functor ) { return queue_.enqueue( std::forward<Functor>( functor ) ); }
-
-    template <typename ... Token>
-    bool dequeue( Work & work, Token & ... token ) noexcept( std::is_nothrow_move_assignable<Work>::value ) { return queue_.try_dequeue( token..., work ); }
-
-    auto empty() const noexcept { return queue_.size_approx() == 0; }
-
-private:
-    work_queue queue_;
-}; // class rwc_moodycamel
-#endif
 //------------------------------------------------------------------------------
 } // namespace psi::sweater::queues
 //------------------------------------------------------------------------------

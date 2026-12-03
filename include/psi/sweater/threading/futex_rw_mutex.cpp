@@ -37,7 +37,7 @@ namespace
         asm volatile( "yield" ::: "memory" );
 #elif defined( _M_X64 ) || defined( _M_IX86 )
         _mm_pause();
-#elif defined( _M_ARM64 ) || defined( _M_ARM )
+#elif defined( _M_ARM64 )
         __yield();
 #else
         std::atomic_signal_fence( std::memory_order_seq_cst );

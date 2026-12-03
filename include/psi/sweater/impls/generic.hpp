@@ -41,7 +41,6 @@
 #include <cstdint>
 #include <exception>
 #include <future>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <new>
@@ -52,9 +51,6 @@
 #include <span>
 #endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <type_traits>
-#if 0 // sacrifice standard conformance to avoid the overhead of system_error
-#include <system_error>
-#endif // disabled
 //------------------------------------------------------------------------------
 
 // This impl owns its worker threads and so offers a per-worker thread-init hook
@@ -77,36 +73,6 @@ class shop
 {
 public:
     using iterations_t = std::uint32_t;
-
-#if PSI_SWEATER_HMP
-    static bool hmp;
-
-    struct hmp_clusters_info
-    {
-        static auto constexpr max_clusters{ 3 }; // big - medium - little / turbo - big - little (Android state of affairs)
-
-        hardware_concurrency_t cores[ max_clusters ];
-        float                  power[ max_clusters ]; // 'capacity' as in capacity aware scheduling
-    }; // struct hmp_clusters_info
-
-private:
-    struct hmp_config
-    {
-        static auto constexpr max_clusters{ hmp_clusters_info::max_clusters };
-        static auto constexpr max_power   { 128 };
-
-        hardware_concurrency_t cores[ max_clusters ];
-        std::uint8_t           power[ max_clusters ]; // 'capacity' as in capacity aware scheduling
-
-        std::uint8_t number_of_clusters;
-    }; // struct hmp_config
-
-    static hmp_config hmp_clusters;
-
-public:
-#else
-    static bool constexpr hmp{ false };
-#endif
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     static std::uint32_t worker_spin_count;
@@ -137,9 +103,6 @@ private:
         void const         * p_work              ;
         iterations_t         start_iteration     ;
         iterations_t         end_iteration       ;
-#   if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( _WIN32 ) && !defined( NDEBUG ) && 0 //...mrmlj...only for debugging and overflows work_t's SBO storage
-        worker_thread      * p_thread;
-#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     }; // struct spread_work_base
 
     using work_t = psi::functionoid::callable<void(), worker_traits>;
@@ -185,10 +148,6 @@ public:
         {
             void operator()() noexcept
             {
-#           if PSI_SWEATER_EXACT_WORKER_SELECTION && !defined( _WIN32 ) && !defined( NDEBUG ) && 0 //...mrmlj...todo
-                auto const tid{ ::gettid() };
-                BOOST_ASSERT( tid == p_thread->thread_id );
-#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                 BOOST_ASSUME( start_iteration < end_iteration );
                 auto & __restrict work{ *static_cast<std::decay_t<F> *>( const_cast< void * >( p_work ) ) };
                 work( start_iteration, end_iteration );
@@ -404,10 +363,6 @@ public:
 
     hardware_concurrency_t number_of_items() const noexcept;
 
-#if PSI_SWEATER_HMP
-    void configure_hmp( hmp_clusters_info config, std::uint8_t number_of_clusters );
-#endif // PSI_SWEATER_HMP
-
 private:
     void create_pool( hardware_concurrency_t size );
 
@@ -494,18 +449,11 @@ private:
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            if ( !thrd_lite::slow_thread_signals )
-            {
-                enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-            }
-            else
-#       endif
-            {
-#       if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
-                enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-                this->work_semaphore_.signal( 1 );
-#       endif
-            }
+            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+#       else
+            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
+            this->work_semaphore_.signal( 1 );
+#       endif // EWS
         }
         else
         {
@@ -551,18 +499,11 @@ private:
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            if ( !thrd_lite::slow_thread_signals )
-            {
-                enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-            }
-            else
-#       endif
-            {
-#       if !PSI_SWEATER_EXACT_WORKER_SELECTION || defined( __ANDROID__ )
-                enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-                this->work_semaphore_.signal( 1 );
-#       endif
-            }
+            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+#       else
+            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
+            this->work_semaphore_.signal( 1 );
+#       endif // EWS
         }
 
         this->work_added( enqueue_succeeded );
@@ -628,18 +569,17 @@ private:
     // self_destructed_work wrapper pairs every increment here with an
     // in_flight_dec() once the (asynchronous, fire-and-move-on) work runs.
     void work_added          ( hardware_concurrency_t items = 1 ) noexcept;
-    // Untracked: used by spread_the_sweat's dispatch paths, which have no
-    // matching in_flight_dec() anywhere (spread_the_sweat is synchronous --
+    // Untracked: used by spread_the_sweat, which has no matching
+    // in_flight_dec() anywhere (spread_the_sweat is synchronous --
     // the caller is blocked until every iteration has run, so there is no
     // fire-and-move-on window for in_flight_count()/wait_until_idle() to
     // observe). What a spread may leave queued after it returns is the
     // ticket of its slot (see spread_with_helpers()): it is counted in
     // number_of_items() until a worker discards it (or uses it for the next
-    // spread in the slot), and it runs none of the caller's work. Routing
-    // spread through the tracked
-    // work_added() above would increment the counter once per dispatched part
-    // (or once per call, depending on the code path) with nothing to ever
-    // decrement it back -- a permanent leak.
+    // spread in the slot), and it runs none of the caller's work. Routing a
+    // spread's ticket and invites through the tracked work_added() above would
+    // increment that counter with nothing to ever decrement it back: a
+    // permanent leak.
     void work_added_untracked( hardware_concurrency_t items = 1 ) noexcept;
     void work_completed(                                        ) noexcept;
 
@@ -651,8 +591,7 @@ private:
 
         void notify() noexcept;
 
-        bool enqueue(                     work_t &&                                         , my_queue & ) noexcept;
-        bool enqueue( std::move_iterator< work_t * >, hardware_concurrency_t number_of_items, my_queue &, bool notify_worker = true ) noexcept;
+        bool enqueue( work_t &&, my_queue & ) noexcept;
 
         // event_ gets its own cache line: the worker side spins/waits on (and
         // CASes) its words while the producer side takes token_mutex_ and
@@ -708,13 +647,6 @@ private:
 
     hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
     bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
-
-#if defined( __ANDROID__ )
-    // Partial fix attempt for slow thread synchronization on older Android
-    // versions (it seems to be related to the OS version rather than the
-    // kernel version).
-    thrd_lite::semaphore work_semaphore_;
-#endif // Android
 #else // PSI_SWEATER_EXACT_WORKER_SELECTION
     using worker_thread = thrd_lite::thread;
 

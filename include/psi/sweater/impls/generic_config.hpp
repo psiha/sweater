@@ -23,18 +23,13 @@
 #   define PSI_SWEATER_USE_CALLER_THREAD true
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
-#ifndef PSI_SWEATER_HMP // heterogeneous multi-core processing
-// https://android.googlesource.com/kernel/msm/+/android-msm-bullhead-3.10-marshmallow-dr/Documentation/scheduler/sched-hmp.txt
-// https://android.googlesource.com/kernel/common/+/experimental/android-4.14%5E1..experimental/android-4.14 Energy Aware Scheduling
-// https://www.kernel.org/doc/html/latest/scheduler/sched-energy.html
-// https://www.sisoftware.co.uk/2015/06/22/arm-big-little-the-trouble-with-heterogeneous-multi-processing-when-4-are-better-than-8-or-when-8-is-not-always-the-lucky-number
-// https://lwn.net/Articles/352286
-#if ( defined( __ANDROID__ ) || defined( __APPLE__ ) ) && defined( __aarch64__ )
-#   define PSI_SWEATER_HMP false // implicit balancing through work stealing works better
-#else
-#   define PSI_SWEATER_HMP false
-#endif
-#endif // PSI_SWEATER_HMP
+// There is no option for heterogeneous cores (big.LITTLE, P and E cores).
+// The former PSI_SWEATER_HMP (per-cluster weights supplied by the caller, a
+// weighted split of each spread) was removed: pieces that are claimed first
+// come, first served balance unequal cores without knowing them. What it did,
+// why it went, what the operating systems and other runtimes do (with the links
+// that used to be here), the measurements and how to bring it back are in
+// docs/heterogeneous-cores.md. The old code: git show f589c90:include/psi/sweater/impls/generic.cpp
 
 #ifndef PSI_SWEATER_USE_PARALLELIZATION_COST
 #   define PSI_SWEATER_USE_PARALLELIZATION_COST true
@@ -58,22 +53,6 @@
 #ifndef PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 #   define PSI_SWEATER_SPIN_BEFORE_SUSPENSION true
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-
-#ifndef PSI_SWEATER_EVENTS
-#if defined( __GNUC__ )
-#   define PSI_SWEATER_EVENTS true
-#else
-#   define PSI_SWEATER_EVENTS false
-#endif
-#endif // PSI_SWEATER_EVENTS
-
-#if PSI_SWEATER_HMP
-#   if defined( PSI_SWEATER_EXACT_WORKER_SELECTION ) && !PSI_SWEATER_EXACT_WORKER_SELECTION
-#       error PSI_SWEATER_HMP requires PSI_SWEATER_EXACT_WORKER_SELECTION
-#   elif !defined( PSI_SWEATER_EXACT_WORKER_SELECTION )
-#       define PSI_SWEATER_EXACT_WORKER_SELECTION true
-#   endif
-#endif // PSI_SWEATER_HMP
 
 #ifndef PSI_SWEATER_EXACT_WORKER_SELECTION
 #   define PSI_SWEATER_EXACT_WORKER_SELECTION true

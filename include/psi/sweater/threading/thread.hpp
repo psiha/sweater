@@ -206,9 +206,8 @@ private:
         {
 #       ifdef BOOST_NO_EXCEPTIONS
             std::terminate();
-#       elif 0 // disabled - avoid the overhead of (at least) <system_error>
-            throw std::system_error( std::error_code( error, std::system_category() ), "Thread creation failed" );
 #       else
+            // Not std::system_error, to avoid the overhead of (at least) <system_error>.
             throw std::runtime_error( "Not enough resources to create a new thread" );
 #       endif
         }

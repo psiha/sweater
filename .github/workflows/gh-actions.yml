@@ -38,13 +38,6 @@ jobs:
       with:
         xcode-version: latest
 
-    - name: macOS homebrew git bug workaround
-      if: matrix.config.name == 'Apple-Clang'
-      run: |
-        export PATH="/usr/bin:$PATH"
-        which git
-        git --version
-
     - name: Install LLVM/Clang 23
       if: matrix.config.name == 'Clang' || matrix.config.name == 'Clang-Outcome'
       # https://apt.llvm.org
@@ -83,7 +76,6 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.config.cxx }}
         -DCMAKE_C_COMPILER=${{ matrix.config.cc }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -DGitHubCIRun=true
         -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }}
         -S ${{ steps.strings.outputs.source-dir }}
 

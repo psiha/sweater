@@ -22,8 +22,8 @@
 #include <boost/assert.hpp>
 #include <limits>
 
-#if defined( _MSC_VER ) && !defined( __clang__ ) && !defined( _M_ARM )
-#include <emmintrin.h>
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h>
 #endif
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
@@ -65,13 +65,11 @@ void nop() noexcept // 'minimally-hot' spin nop
     asm volatile( "rep; nop" ::: "memory" );
 #elif defined( __aarch64__ )
     asm volatile( "yield" ::: "memory" );
-#elif defined( __ia64__ )
-    asm volatile ( "hint @pause" ::: "memory" );
 #elif defined( __GNUC__ )
     asm volatile( "" ::: "memory" );
 #elif defined( _MSC_VER )
-#   if defined( _M_ARM )
-        YieldProcessor();
+#   if defined( _M_ARM64 )
+        __yield();
 #   else
         _mm_pause();
 #   endif
