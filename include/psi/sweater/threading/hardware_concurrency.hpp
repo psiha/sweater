@@ -46,6 +46,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
 {
@@ -99,9 +100,46 @@ constexpr millicpus millicpus_from_cpus( unsigned const cpus ) noexcept
     return millicpus( ( cpus < max_cpus ) ? cpus * 1000 : max_cpus * 1000 );
 }
 
+// What the operating system says about one logical CPU of the machine, as far
+// as it decides whether the pool's workers will ever run on it.
+struct cpu_info
+{
+    std::uint8_t efficiency_class    { 0 };     // higher is faster; every CPU of a machine without hybrid cores has the same value
+    bool         parked              { false }; // the OS has switched the core off for now
+    bool         allocated_elsewhere { false }; // reserved for another process alone
+    bool         outside_affinity    { false }; // not in this process's affinity mask
+    bool         no_shared_cache     { false }; // outside every last level cache's group of CPUs, while other CPUs have one
+};
+
+// How many of the described CPUs will run the workers of this process. A CPU
+// does not count when it is outside the affinity mask or reserved for another
+// process. A parked CPU does not count either when it is a low-power island
+// CPU: on a hybrid machine (CPUs of more than one efficiency class), of the
+// slowest class, and without the last level cache the other CPUs share. That
+// matches the 2 LP-E cores of Intel hybrid parts, which Windows parks for good
+// and never gives ordinary threads. Any other parked CPU is ordinary core
+// parking: the OS wakes it as soon as load arrives, so it is counted. (The
+// slowest class alone is not enough: an idle E core is parked for a moment
+// too, and is in the same class.)
+// TODO: a hybrid machine without such an island can still park CPUs of any
+//       class when idle, and those are counted, as they come back under load.
+//       A pool on an idle laptop in a power-saving plan can then be larger than
+//       the cores that run it. Telling "parked for good" from "parked while
+//       idle" for those needs a second look some time after the process has
+//       started, which costs a delay or a thread at start-up.
+unsigned count_usable_cpus( std::span<cpu_info const> cpus ) noexcept;
+
+// The CPUs this process can use according to the operating system's own
+// topology information (Windows: CPU sets and the process affinity; macOS:
+// the active CPU count). 0 when there is nothing to add to the machine count
+// (Linux: the affinity mask and cpuset already exclude offline, isolated and
+// cpuset-removed CPUs) or when the information cannot be read.
+unsigned usable_cpu_count() noexcept;
+
 enum class cpu_limit : std::uint8_t
 {
     machine,  // no restriction below the machine's CPU count
+    unusable, // CPUs that are parked for good or reserved elsewhere
     affinity, // the affinity mask / cpuset of the process
     quota     // the cgroup CPU quota
 };
@@ -112,13 +150,14 @@ struct cpu_limits_t
 {
     unsigned   machine  { 0 };             // the CPUs of the machine (configured, not just online)
     unsigned   affinity { 0 };             // the CPUs the process may run on; 0: unknown or not expressible as a count
+    unsigned   usable   { 0 };             // the CPUs the OS will run threads of this process on (see usable_cpu_count()); 0: unknown
     millicpus  quota    { no_cpu_quota };  // the tightest cgroup CPU quota along the process's own cgroup branch, rounded up to a milli-CPU; no_cpu_quota: none
     millicpus  effective{ no_cpu_quota };  // the smallest of the above that applies (not rounded to whole CPUs)
-    cpu_limit  limited_by{ cpu_limit::machine }; // which of the three gave `effective`
+    cpu_limit  limited_by{ cpu_limit::machine }; // which of the limits gave `effective`
 };
 
-// The pure combination of the three numbers (0 for affinity, no_cpu_quota for quota: not in place).
-cpu_limits_t make_cpu_limits( unsigned machine, unsigned affinity, millicpus quota ) noexcept;
+// The pure combination of the numbers (0 for affinity and usable, no_cpu_quota for quota: not in place).
+cpu_limits_t make_cpu_limits( unsigned machine, unsigned affinity, millicpus quota, unsigned usable = 0 ) noexcept;
 cpu_limits_t read_cpu_limits( cgroup_paths const & = {} ) noexcept;
 
 // The directory of the process's own cgroup in the unified (v2) hierarchy,

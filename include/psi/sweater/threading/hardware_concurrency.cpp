@@ -33,11 +33,15 @@
 
 #ifdef _WIN32
 #   include <windows.h>
+
+#   include <malloc.h>
 #endif // _WIN32
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif // __APPLE__
+#include <boost/assert.hpp>
 
 #if PSI_SWEATER_DOCKER_LIMITS
-#   include <boost/assert.hpp>
-
 #   include <fcntl.h>
 #   include <sys/types.h>
 #   include <unistd.h>
@@ -61,6 +65,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <thread>
 //------------------------------------------------------------------------------
 #ifdef __ANDROID__
@@ -73,7 +79,111 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
+unsigned count_usable_cpus( std::span<cpu_info const> const cpus ) noexcept
+{
+    std::uint8_t slowest{ 255 };
+    std::uint8_t fastest{   0 };
+    for ( auto const & cpu : cpus )
+    {
+        slowest = std::min( slowest, cpu.efficiency_class );
+        fastest = std::max( fastest, cpu.efficiency_class );
+    }
+    auto const hybrid{ fastest > slowest };
+    unsigned usable{ 0 };
+    for ( auto const & cpu : cpus )
+    {
+        auto const parked_for_good{ cpu.parked && hybrid && ( cpu.efficiency_class == slowest ) && cpu.no_shared_cache };
+        usable += !( cpu.outside_affinity || cpu.allocated_elsewhere || parked_for_good );
+    }
+    return usable;
+}
+
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY != 1
+
+unsigned usable_cpu_count() noexcept
+{
+#ifdef _WIN32
+    // The system calls are given well formed arguments and do not fail: what
+    // they report is asserted. The buffers live on the stack, sized by the
+    // first call of each pair (which fails with ERROR_INSUFFICIENT_BUFFER).
+    auto const process{ ::GetCurrentProcess() };
+    ULONG bytes{ 0 };
+    BOOST_VERIFY( !::GetSystemCpuSetInformation( nullptr, 0, &bytes, process, 0 ) );
+    BOOST_ASSERT( ::GetLastError() == ERROR_INSUFFICIENT_BUFFER );
+    auto const cpu_sets{ static_cast<std::byte *>( _alloca( bytes ) ) };
+    BOOST_VERIFY( ::GetSystemCpuSetInformation( reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>( cpu_sets ), bytes, &bytes, process, 0 ) );
+
+    // The last level cache groups: the low-power island CPUs belong to none.
+    DWORD cache_bytes{ 0 };
+    BOOST_VERIFY( !::GetLogicalProcessorInformationEx( RelationCache, nullptr, &cache_bytes ) );
+    BOOST_ASSERT( ::GetLastError() == ERROR_INSUFFICIENT_BUFFER );
+    auto const caches{ static_cast<std::byte *>( _alloca( cache_bytes ) ) };
+    BOOST_VERIFY( ::GetLogicalProcessorInformationEx( RelationCache, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>( caches ), &cache_bytes ) );
+    constexpr auto max_groups{ 64 };
+    KAFFINITY cache_masks[ max_groups ]{};
+    auto any_cache{ false };
+    for ( auto it{ caches }; it < caches + cache_bytes; it += reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>( it )->Size )
+    {
+        auto const & info{ *reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>( it ) };
+        if ( ( info.Relationship == RelationCache ) && ( info.Cache.Level == 3 ) )
+        {
+            BOOST_ASSERT( info.Cache.GroupMask.Group < max_groups );
+            cache_masks[ info.Cache.GroupMask.Group ] |= info.Cache.GroupMask.Mask;
+            any_cache = true;
+        }
+    }
+
+    // The affinity mask is per processor group: it is applied only to a
+    // process that lives in group 0 alone, as in affinity_cpu_count(). (The
+    // call fails when the process spans more groups than the array holds.)
+    USHORT groups[ 2 ];
+    USHORT group_count{ 2 };
+    DWORD_PTR process_mask{ 0 };
+    DWORD_PTR system_mask { 0 };
+    auto const single_group
+    {
+        ::GetProcessGroupAffinity( process, &group_count, groups ) && ( group_count == 1 ) && ::GetProcessAffinityMask( process, &process_mask, &system_mask )
+    };
+
+    auto const end{ cpu_sets + bytes };
+    std::size_t entries{ 0 };
+    for ( auto it{ cpu_sets }; it < end; it += reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>( it )->Size )
+        entries += ( reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>( it )->Type == CpuSetInformation );
+    auto const cpus{ static_cast<cpu_info *>( _alloca( entries * sizeof( cpu_info ) ) ) };
+    std::size_t index{ 0 };
+    for ( auto it{ cpu_sets }; it < end; it += reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>( it )->Size )
+    {
+        auto const & entry{ *reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>( it ) };
+        if ( entry.Type != CpuSetInformation )
+            continue;
+        auto const & set{ entry.CpuSet };
+        BOOST_ASSERT( set.Group < max_groups );
+        std::construct_at
+        (
+            &cpus[ index++ ],
+            cpu_info
+            {
+                .efficiency_class    = set.EfficiencyClass,
+                .parked              = bool( set.Parked ),
+                .allocated_elsewhere = set.Allocated && !set.AllocatedToTargetProcess,
+                .outside_affinity    = single_group && ( ( set.Group != 0 ) || !( ( process_mask >> set.LogicalProcessorIndex ) & 1 ) ),
+                .no_shared_cache     = any_cache && !( ( cache_masks[ set.Group ] >> set.LogicalProcessorIndex ) & 1 )
+            }
+        );
+    }
+    return count_usable_cpus( { cpus, entries } );
+#elif defined( __APPLE__ )
+    // Cores can be switched off (hw.activecpu) while hw.ncpu keeps counting them.
+    // The performance and efficiency levels (hw.perflevel*) all run threads, so they need no handling.
+    std::int32_t active{ 0 };
+    auto size{ sizeof( active ) };
+    BOOST_VERIFY( ::sysctlbyname( "hw.activecpu", &active, &size, nullptr, 0 ) == 0 );
+    BOOST_ASSERT( active > 0 );
+    return static_cast<unsigned>( active );
+#else
+    return 0;
+#endif
+}
 
 namespace
 {
@@ -145,11 +255,16 @@ namespace
         );
     }
 
-    // Applies the affinity restriction (if any) to a CPU count; never below 1.
-    unsigned restrict_to_affinity( unsigned const cpus ) noexcept
+    // Applies the affinity restriction and the unusable CPUs (if any) to a CPU count; never below 1.
+    unsigned restrict_to_affinity( unsigned cpus ) noexcept
     {
         auto const affinity{ affinity_cpu_count() };
-        return std::max( ( affinity != 0 ) ? std::min( cpus, affinity ) : cpus, 1U );
+        if ( affinity != 0 )
+            cpus = std::min( cpus, affinity );
+        auto const usable{ usable_cpu_count() };
+        if ( usable != 0 )
+            cpus = std::min( cpus, usable );
+        return std::max( cpus, 1U );
     }
 } // anonymous namespace
 
@@ -445,13 +560,19 @@ hardware_concurrency_t hardware_concurrency_current() noexcept
 
 #endif // impl
 
-cpu_limits_t make_cpu_limits( unsigned const machine, unsigned const affinity, millicpus const quota ) noexcept
+cpu_limits_t make_cpu_limits( unsigned const machine, unsigned const affinity, millicpus const quota, unsigned const usable ) noexcept
 {
     cpu_limits_t limits;
     limits.machine   = machine;
     limits.affinity  = affinity;
+    limits.usable    = usable;
     limits.quota     = quota;
     limits.effective = millicpus_from_cpus( machine );
+    if ( ( usable != 0 ) && ( millicpus_from_cpus( usable ) < limits.effective ) )
+    {
+        limits.effective  = millicpus_from_cpus( usable );
+        limits.limited_by = cpu_limit::unusable;
+    }
     if ( ( affinity != 0 ) && ( millicpus_from_cpus( affinity ) < limits.effective ) )
     {
         limits.effective  = millicpus_from_cpus( affinity );
@@ -479,7 +600,7 @@ cpu_limits_t read_cpu_limits( [[ maybe_unused ]] cgroup_paths const & paths ) no
 #   else
     auto const quota{ no_cpu_quota };
 #   endif
-    return make_cpu_limits( machine_cpu_count(), affinity_cpu_count(), quota );
+    return make_cpu_limits( machine_cpu_count(), affinity_cpu_count(), quota, usable_cpu_count() );
 }
 
 bool own_cgroup_v2_directory( [[ maybe_unused ]] char * const out, [[ maybe_unused ]] std::size_t const size, [[ maybe_unused ]] cgroup_paths const & paths ) noexcept
