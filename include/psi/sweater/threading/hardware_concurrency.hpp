@@ -45,6 +45,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
 {
@@ -75,6 +76,55 @@ inline constexpr std::size_t destructive_interference_size
 
 hardware_concurrency_t hardware_concurrency_current() noexcept;
 hardware_concurrency_t get_hardware_concurrency_max() noexcept;
+
+// Where the cgroup limits are read from (the defaults are the real system's).
+struct cgroup_paths
+{
+    char const * proc_self_cgroup { "/proc/self/cgroup"   };
+    char const * cgroup_v2_root   { "/sys/fs/cgroup"      };
+    char const * cgroup_v1_cpu_root{ "/sys/fs/cgroup/cpu" };
+};
+
+// A CPU count in thousandths of a CPU (1500: one and a half CPUs). Plain
+// integer comparison orders it, so the tightest of several limits is std::min.
+enum class millicpus : std::uint32_t {};
+
+// "No quota in place": the largest value, so that it never wins a std::min.
+inline constexpr millicpus no_cpu_quota{ std::numeric_limits<std::uint32_t>::max() };
+
+// Whole CPUs as milli-CPUs (saturating at the largest value below no_cpu_quota).
+constexpr millicpus millicpus_from_cpus( unsigned const cpus ) noexcept
+{
+    constexpr auto max_cpus{ std::uint32_t( no_cpu_quota ) / 1000 };
+    return millicpus( ( cpus < max_cpus ) ? cpus * 1000 : max_cpus * 1000 );
+}
+
+enum class cpu_limit : std::uint8_t
+{
+    machine,  // no restriction below the machine's CPU count
+    affinity, // the affinity mask / cpuset of the process
+    quota     // the cgroup CPU quota
+};
+
+// What limits the CPUs a process may use, read afresh on each call (unlike
+// get_hardware_concurrency_max(), which is computed once).
+struct cpu_limits_t
+{
+    unsigned   machine  { 0 };             // the CPUs of the machine (configured, not just online)
+    unsigned   affinity { 0 };             // the CPUs the process may run on; 0: unknown or not expressible as a count
+    millicpus  quota    { no_cpu_quota };  // the tightest cgroup CPU quota along the process's own cgroup branch, rounded up to a milli-CPU; no_cpu_quota: none
+    millicpus  effective{ no_cpu_quota };  // the smallest of the above that applies (not rounded to whole CPUs)
+    cpu_limit  limited_by{ cpu_limit::machine }; // which of the three gave `effective`
+};
+
+// The pure combination of the three numbers (0 for affinity, no_cpu_quota for quota: not in place).
+cpu_limits_t make_cpu_limits( unsigned machine, unsigned affinity, millicpus quota ) noexcept;
+cpu_limits_t read_cpu_limits( cgroup_paths const & = {} ) noexcept;
+
+// The directory of the process's own cgroup in the unified (v2) hierarchy,
+// written to `out` NUL terminated. False when the process has no such cgroup
+// (or the support for cgroup limits is not built in, PSI_SWEATER_DOCKER_LIMITS).
+bool own_cgroup_v2_directory( char * out, std::size_t size, cgroup_paths const & = {} ) noexcept;
 
 extern struct hardware_concurrency_max_t
 {

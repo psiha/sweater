@@ -47,6 +47,10 @@
 #   include <cstdio>
 #   include <cstdlib>
 #   include <cstring>
+#   include <charconv>
+#   include <limits>
+#   include <string_view>
+#   include <system_error>
 #endif // PSI_SWEATER_DOCKER_LIMITS
 
 #ifdef _MSC_VER
@@ -181,65 +185,98 @@ namespace
         return true;
     }
 
-    int read_int( char const * const file_path ) noexcept
+    // Takes the decimal integer at the front of `text` and leaves what follows
+    // it. The kernel writes well-formed numbers into its cgroup files, so a
+    // failure to parse one is a bug here, not an input to handle. Independent
+    // of the locale and of errno, and it does not allocate.
+    std::int64_t take_integer( std::string_view & text ) noexcept
     {
-        char value[ 64 ];
-        if ( !read_text( file_path, value, sizeof( value ) ) )
+        std::int64_t value{ 0 };
+        auto const result{ std::from_chars( text.data(), text.data() + text.size(), value ) };
+        BOOST_ASSERT( result.ec == std::errc{} );
+        text.remove_prefix( static_cast<std::size_t>( result.ptr - text.data() ) );
+        return value;
+    }
+
+    // A file holding one integer (the cgroup v1 quota and period), -1 for the
+    // v1 "no quota" and when the file does not exist.
+    std::int64_t read_integer( char const * const file_path ) noexcept
+    {
+        char content[ 64 ];
+        if ( !read_text( file_path, content, sizeof( content ) ) )
             return -1;
-        return std::atoi( value );
+        std::string_view text{ content };
+        return take_integer( text );
+    }
+
+    // The quota of `quota` microseconds of CPU time per `period` microseconds
+    // as milli-CPUs: quota * 1000 / period in integers, rounded UP so that a
+    // limit is never understated (1.5 CPUs stay 1500m and any positive quota
+    // stays at least 1m). `no_cpu_quota` for "no quota in place" (the v1 -1)
+    // and for a quota too large for the type, which limits nothing.
+    millicpus millicpus_from_quota( std::int64_t const quota, std::int64_t const period ) noexcept
+    {
+        if ( quota <= 0 )
+            return no_cpu_quota;
+        BOOST_ASSERT( period > 0 );
+        auto const q{ static_cast<std::uint64_t>( quota  ) };
+        auto const p{ static_cast<std::uint64_t>( period ) };
+        BOOST_ASSERT( q <= ( std::numeric_limits<std::uint64_t>::max() / 1000 ) - p );
+        auto const milli{ ( q * 1000 + ( p - 1 ) ) / p };
+        return millicpus( std::min<std::uint64_t>( milli, std::uint32_t( no_cpu_quota ) ) );
     }
 
     // Docker allows non-whole core quota assignments - use some sort of
-    // heurestical rounding. Yields -1 for "no quota in place".
-    int cpus_from_quota( long const quota, long const period ) noexcept
+    // heurestical rounding: to the nearest whole CPU (halves up), never below
+    // 1. Only for a quota that is in place.
+    unsigned round_cpus( millicpus const quota ) noexcept
     {
-        if ( ( quota <= 0 ) || ( period <= 0 ) )
-            return -1;
-        return std::max( static_cast<int>( ( quota + period / 2 ) / period ), 1 );
+        BOOST_ASSERT( quota != no_cpu_quota );
+        auto const milli{ std::uint32_t( quota ) };
+        return std::max( milli / 1000 + ( ( milli % 1000 ) >= 500 ), 1U );
     }
 
-    // cgroup v2 cpu.max contents: "$MAX $PERIOD", where MAX is the quota in
+    // cgroup v2 cpu.max contents: "$MAX $PERIOD\n", where MAX is the quota in
     // microseconds or the literal "max" for an unconstrained cgroup.
-    int cpus_from_cpu_max( char const * const value_pair ) noexcept
+    millicpus millicpus_from_cpu_max( std::string_view text ) noexcept
     {
-        char * period_ptr;
-        auto const quota{ std::strtol( value_pair, &period_ptr, 10 ) };
-        if ( period_ptr == value_pair ) // "max"
-            return -1;
-        return cpus_from_quota( quota, std::strtol( period_ptr, nullptr, 10 ) );
+        if ( text.starts_with( "max" ) )
+            return no_cpu_quota;
+        auto const quota{ take_integer( text ) };
+        BOOST_ASSERT( text.starts_with( ' ' ) );
+        text.remove_prefix( 1 );
+        return millicpus_from_quota( quota, take_integer( text ) );
     }
 
-    int read_quota_v2( char const * const dir ) noexcept
+    millicpus read_quota_v2( char const * const dir ) noexcept
     {
         char path[ path_size ];
         std::snprintf( path, sizeof( path ), "%s/cpu.max", dir );
         char value_pair[ 128 ];
         if ( !read_text( path, value_pair, sizeof( value_pair ) ) )
-            return -1;
-        return cpus_from_cpu_max( value_pair );
+            return no_cpu_quota;
+        return millicpus_from_cpu_max( value_pair );
     }
 
     // cgroup v1: the quota/period pair as separate files.
-    int read_quota_v1( char const * const dir ) noexcept
+    millicpus read_quota_v1( char const * const dir ) noexcept
     {
         char path[ path_size ];
         std::snprintf( path, sizeof( path ), "%s/cpu.cfs_quota_us", dir );
-        auto const quota { read_int( path ) };
+        auto const quota { read_integer( path ) };
         std::snprintf( path, sizeof( path ), "%s/cpu.cfs_period_us", dir );
-        auto const period{ read_int( path ) };
-        return cpus_from_quota( quota, period );
+        auto const period{ read_integer( path ) };
+        return millicpus_from_quota( quota, period );
     }
 
     // Walks `dir` up to (and including) its first `root_len` characters,
     // returning the most restrictive quota found along the way. Destroys `dir`.
-    int scan_branch( char * const dir, std::size_t const root_len, bool const v2 ) noexcept
+    millicpus scan_branch( char * const dir, std::size_t const root_len, bool const v2 ) noexcept
     {
-        int limit{ -1 };
+        auto limit{ no_cpu_quota };
         for ( ;; )
         {
-            auto const quota{ v2 ? read_quota_v2( dir ) : read_quota_v1( dir ) };
-            if ( quota > 0 )
-                limit = ( limit == -1 ) ? quota : std::min( limit, quota );
+            limit = std::min( limit, v2 ? read_quota_v2( dir ) : read_quota_v1( dir ) );
             if ( std::strlen( dir ) <= root_len )
                 return limit;
             auto * const last_separator{ std::strrchr( dir + root_len, '/' ) };
@@ -297,7 +334,8 @@ namespace
         }
     }
 
-    auto get_docker_limit() noexcept
+    // The tightest quota (no_cpu_quota: none), found in the two hierarchies' roots and the process's own cgroup file.
+    millicpus get_docker_limit( cgroup_paths const & paths ) noexcept
     {
         // https://bugs.openjdk.java.net/browse/JDK-8146115
         // http://hg.openjdk.java.net/jdk/hs/rev/7f22774a5f42
@@ -316,33 +354,31 @@ namespace
         // found wins. Both hierarchies are consulted rather than one being
         // picked up front, since a host can present both.
         char proc_self[ 1024 ];
-        if ( !read_text( "/proc/self/cgroup", proc_self, sizeof( proc_self ) ) )
+        if ( !read_text( paths.proc_self_cgroup, proc_self, sizeof( proc_self ) ) )
             proc_self[ 0 ] = '\0';
 
-        static constexpr char v2_root[]{ "/sys/fs/cgroup"     };
-        static constexpr char v1_root[]{ "/sys/fs/cgroup/cpu" };
+        auto const v2_root_len{ std::strlen( paths.cgroup_v2_root     ) };
+        auto const v1_root_len{ std::strlen( paths.cgroup_v1_cpu_root ) };
 
         char relative_path[ path_size ];
-        char dir          [ path_size + sizeof( v1_root ) ];
+        char dir          [ 2 * path_size ];
 
         self_cgroup( proc_self, true, relative_path, sizeof( relative_path ) );
-        std::snprintf( dir, sizeof( dir ), "%s%s", v2_root, relative_path );
-        auto const v2_limit{ scan_branch( dir, sizeof( v2_root ) - 1, true ) };
+        std::snprintf( dir, sizeof( dir ), "%s%s", paths.cgroup_v2_root, relative_path );
+        auto const v2_limit{ scan_branch( dir, v2_root_len, true ) };
 
         self_cgroup( proc_self, false, relative_path, sizeof( relative_path ) );
-        std::snprintf( dir, sizeof( dir ), "%s%s", v1_root, relative_path );
-        auto const v1_limit{ scan_branch( dir, sizeof( v1_root ) - 1, false ) };
+        std::snprintf( dir, sizeof( dir ), "%s%s", paths.cgroup_v1_cpu_root, relative_path );
+        auto const v1_limit{ scan_branch( dir, v1_root_len, false ) };
 
-        if ( v2_limit == -1 ) return v1_limit;
-        if ( v1_limit == -1 ) return v2_limit;
         return std::min( v2_limit, v1_limit );
     }
 
     struct docker_quota_t // TODO extract a generalized 'prioritized value wrapper' template
     {
-        docker_quota_t() noexcept : value{ get_docker_limit() } {}
-        int const value;
-        __attribute__(( pure )) operator int() const noexcept { return value; }
+        docker_quota_t() noexcept : value{ get_docker_limit( cgroup_paths{} ) } {}
+        millicpus const value;
+        __attribute__(( pure )) operator millicpus() const noexcept { return value; }
     } const docker_quota __attribute__(( init_priority( 101 ) ));
 } // anonymous namespace
 
@@ -361,7 +397,7 @@ hardware_concurrency_t get_hardware_concurrency_max() noexcept
             // more threads than allowed by the Docker container but use the number
             // of all CPUs when there is no Docker CPU quota in place.
             auto const machine{ machine_cpu_count() };
-            auto const limited{ ( docker_quota != -1 ) ? std::min( machine, static_cast<unsigned>( docker_quota ) ) : machine };
+            auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( machine, round_cpus( docker_quota ) ) : machine };
             return static_cast<hardware_concurrency_t>( restrict_to_affinity( limited ) );
         }()
     };
@@ -372,7 +408,7 @@ hardware_concurrency_t hardware_concurrency_current() noexcept
 {
     // As in the max getter: a quota above the CPU count does not add CPUs.
     auto const online { static_cast<unsigned>( get_nprocs() ) };
-    auto const limited{ ( docker_quota != -1 ) ? std::min( online, static_cast<unsigned>( docker_quota ) ) : online };
+    auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( online, round_cpus( docker_quota ) ) : online };
     return static_cast<hardware_concurrency_t>( restrict_to_affinity( limited ) );
 }
 
@@ -408,6 +444,61 @@ hardware_concurrency_t hardware_concurrency_current() noexcept
 }
 
 #endif // impl
+
+cpu_limits_t make_cpu_limits( unsigned const machine, unsigned const affinity, millicpus const quota ) noexcept
+{
+    cpu_limits_t limits;
+    limits.machine   = machine;
+    limits.affinity  = affinity;
+    limits.quota     = quota;
+    limits.effective = millicpus_from_cpus( machine );
+    if ( ( affinity != 0 ) && ( millicpus_from_cpus( affinity ) < limits.effective ) )
+    {
+        limits.effective  = millicpus_from_cpus( affinity );
+        limits.limited_by = cpu_limit::affinity;
+    }
+    if ( quota < limits.effective )
+    {
+        limits.effective  = quota;
+        limits.limited_by = cpu_limit::quota;
+    }
+    return limits;
+}
+
+#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY == 1
+
+cpu_limits_t read_cpu_limits( cgroup_paths const & ) noexcept { return make_cpu_limits( 1, 0, no_cpu_quota ); }
+bool own_cgroup_v2_directory( char * const, std::size_t const, cgroup_paths const & ) noexcept { return false; }
+
+#else
+
+cpu_limits_t read_cpu_limits( [[ maybe_unused ]] cgroup_paths const & paths ) noexcept
+{
+#   if PSI_SWEATER_DOCKER_LIMITS
+    auto const quota{ get_docker_limit( paths ) };
+#   else
+    auto const quota{ no_cpu_quota };
+#   endif
+    return make_cpu_limits( machine_cpu_count(), affinity_cpu_count(), quota );
+}
+
+bool own_cgroup_v2_directory( [[ maybe_unused ]] char * const out, [[ maybe_unused ]] std::size_t const size, [[ maybe_unused ]] cgroup_paths const & paths ) noexcept
+{
+#   if PSI_SWEATER_DOCKER_LIMITS
+    char proc_self[ 1024 ];
+    if ( !read_text( paths.proc_self_cgroup, proc_self, sizeof( proc_self ) ) )
+        return false;
+    if ( ( std::strncmp( proc_self, "0::", 3 ) != 0 ) && !std::strstr( proc_self, "\n0::" ) )
+        return false;
+    char relative_path[ path_size ];
+    self_cgroup( proc_self, true, relative_path, sizeof( relative_path ) );
+    return std::snprintf( out, size, "%s%s", paths.cgroup_v2_root, relative_path ) < static_cast<int>( size );
+#   else
+    return false;
+#   endif
+}
+
+#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY == 1
 
 // http://clang-developers.42468.n3.nabble.com/Clang-equivalent-to-attribute-init-priority-td4034229.html
 // https://gcc.gnu.org/ml/gcc-help/2011-05/msg00221.html
