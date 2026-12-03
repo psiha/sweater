@@ -8,66 +8,66 @@ and options.
 
 ## The generic pool against the platform pools
 
-Medians of 10 interleaved rounds, with a rotated order of the arms, Release.
+Medians of 10 interleaved rounds, with a rotated order of the arms, Release,
+taken on a machine that was idle apart from the benchmark.
 **Bold** marks a platform pool value whose range over the rounds does not overlap
 the range of the generic pool.
 
-### Windows, Intel Core Ultra 7 255H (16 threads), clang-cl
+### Windows, Intel Core Ultra 7 255H, clang-cl
 
-Other processes ran on the machine during the measurement.
+The machine has 16 logical processors: 6 performance cores, 8 efficiency cores
+and 2 low-power efficiency cores. Windows keeps the 2 low-power cores (CPUs 14
+and 15) parked, so they never run the pool's threads. The usable machine is 14
+cores, and the generic pool ran with 14 workers (`--threads=14`). The Windows
+thread pool chose its own thread count. The machine was otherwise idle: the
+other sessions on it were paused for the whole measurement.
 
 | scenario                                         | generic | Windows thread pool |
 |--------------------------------------------------|---------|---------------------|
-| fire an empty item, ns per item                  |     346 |             **535** |
-| item fired into an awake pool, time to start, ns |     400 |            **5750** |
-| empty spread of 16, us                           |    2.15 |            **12.1** |
-| empty spread of 1024, median, us                 |    24.9 |            **32.7** |
-| empty spread of 1024, p99, us                    |      69 |                  82 |
-| spread of 16 x 20 us                             |    47.6 |             **138** |
-| spread of 1024 x 1 us                            |      99 |             **228** |
-| nested spreads, depth 3, us                      |     411 |            **3093** |
-| 12 outside threads spreading, median, us         |     170 |                 156 |
-| 12 outside threads spreading, p99, ms            |     3.9 |                 3.3 |
-| process CPU per spread, one every 2 ms, us       |     385 |             **103** |
-| pool CPU per item, one every 1 ms, us            |     202 |             **8.8** |
-| submit while all workers are held, ns per item   |      44 |             **191** |
+| fire an empty item, ns per item                  |     292 |             **552** |
+| item fired into an awake pool, time to start, ns |     350 |            **5350** |
+| empty spread of 14, us                           |    1.55 |            **12.7** |
+| empty spread of 1024, median, us                 |     5.8 |            **32.4** |
+| empty spread of 1024, p99, us                    |    12.4 |            **88.5** |
+| spread of 14 x 20 us, median, us                 |    44.6 |             **116** |
+| spread of 1024 x 1 us, median, us                |    95.8 |             **208** |
+| nested spreads, depth 3, median, us              |     262 |            **3255** |
+| 12 outside threads spreading, median, us         |     130 |                 265 |
+| 12 outside threads spreading, p99, ms            |    4.0  |                 3.6 |
+| process CPU per spread, one every 2 ms, us       |    1045 |              **95** |
+| pool CPU per item, one every 1 ms, us            |      71 |            **11.2** |
+| submit while all workers are held, ns per item   |      43 |             **218** |
 
 The generic pool is faster at most rows. The thread pool uses far less CPU when
 work only trickles in, because the generic workers spin before they sleep. With
 many outside threads spreading, the thread pool adds threads while the generic
-pool queues the spreads behind its fixed set, and its slowest percent was lower
-than the generic pool's in some runs and level in others.
+pool queues the spreads behind its fixed set. The p99 of that row overlaps
+between the two pools, and the median of the generic pool is half as long.
 
-### macOS, Apple M4 Pro (8 performance and 4 efficiency cores)
+### macOS
 
-| scenario                                         | generic |     GCD |
-|--------------------------------------------------|---------|---------|
-| fire an empty item, ns per item                  |     384 | **122** |
-| item fired into an awake pool, time to start, us |     9.2 |     3.1 |
-| empty spread of 12, us                           |    0.71 |**0.44** |
-| empty spread of 1024, us                         |    14.9 |**0.54** |
-| spread of 12 x 20 us, median, us                 |      68 |      73 |
-| spread of 12 x 20 us, p99, us                    |      89 | **262** |
-| spread of 1024 x 1 us, median, us                |     173 |     176 |
-| spread of 1024 x 1 us, p99, us                   |     234 | **701** |
-| nested spreads, depth 3, us                      |     440 |     510 |
-| 12 outside threads spreading, median, us         |     215 | **331** |
-| 12 outside threads spreading, p99, ms            |     2.9 | **1.1** |
-| spread every 2 ms, median, us                    |    28.9 |**46.6** |
-| pool CPU per item, one every 1 ms, us            |      37 |   **9** |
-| submit while all workers are held, ns per item   |      32 | **100** |
+The table of this comparison was taken on an Apple M4 Pro that also ran CI
+jobs, so its figures were noisy and have been removed.
 
-GCD is about three times faster for a stream of tiny fired items. A sample of
-that row on the generic pool shows many workers awake at once: about 7.8 cores are
-busy against about 2.6 for GCD. The workers spend much of their time in the
-loop that yields and looks again when the queue is not empty but a steal finds
-nothing, and in the semaphore's spin. The submitting thread spends most of its
-time on the item and in-flight counters, the queue and the wake. The same row
-runs at 120 ns per item when a lowered priority leaves the process about 3 cores,
-and at 250 ns with no spin, so the cost comes from the number of awake workers.
-Putting the item counter on a cache line of its own does not change the row. When
-every worker is blocked, GCD adds threads, and the generic pool lets the caller
-run its spread alone.
+TODO: measure the generic pool against GCD again on a quiet Mac, with the same
+rows as the Windows table (fire an empty item, time to start of a fired item,
+empty spreads, spreads with work, nested spreads, 12 outside threads, CPU per
+spread and per item when work trickles in, submit while all workers are held),
+10 interleaved rounds. Two machines are of interest: a Mac with 8 performance
+and 4 efficiency cores, and an Apple M1 (4 performance and 4 efficiency cores,
+the MacBook Air has no fan and can throttle, so check the clock during the
+run). Findings that came from the noisy runs and still hold in outline: GCD is
+faster for a stream of tiny fired items, because the generic workers stay awake
+and look again while the queue is not empty but a steal finds nothing, and the
+generic pool lets the caller run its spread alone when every worker is blocked
+while GCD adds threads.
+
+On every Apple CPU the pool takes the active core count (`hw.activecpu`) and runs
+on the performance and the efficiency cores alike. The pieces of a spread are
+claimed one at a time, so the slower efficiency cores claim fewer of them and
+need no special handling. Whether the M1, with its shorter and different
+spin hint timings, wants other spin counts than the 1000 rounds used on Arm is
+not measured.
 
 ## Spinning before sleep
 
@@ -77,27 +77,39 @@ sleeps. The same count lasts very different times on different cores.
 - On x86 a `pause` takes 9 to 16 ns on the performance cores and 18 to 39 ns on
   the efficiency cores of an Arrow Lake CPU, so 1000 rounds spin for 70 to 310
   us. The x86 default is 300 rounds.
-- On the Windows machine above, 300 rounds use 96 against 254 ms of CPU for 250
-  spreads at one every 2 ms (disjoint ranges) and 202 against 481 us per item at
-  one every 1 ms (overlapping ranges). The cost is the median empty spread of
-  1024 iterations, 24.9 against 18.7 us, while its p99 improves from 133 to 69 us
-  (both with disjoint ranges). The other latency rows overlap.
-- A sweep of the count on the same machine, with a different spread
-  implementation, shows that 100 rounds reduce the idle CPU further, but an item
-  fired 20 us after the previous one then starts after 7.7 us instead of 0.4 us.
-  With no spin the generic pool comes close to the thread pool's CPU use, at 9.9
-  us fire latency and much slower spreads. On a loaded Linux Zen 4 machine, also
-  with a different spread implementation, 300 rounds use about 40% of the CPU of
-  1000 rounds while mostly idle, with overlapping ranges.
-- On the Apple M4 Pro the default stays at 1000 rounds. No spin makes a fired
-  item of a stream 33% cheaper and empty spreads 41% cheaper, but the second
-  thread of a spread arrives 1.4 us later. 10 000 rounds make small spreads 19 to 28%
-  faster, but use four times the CPU under a trickle of work, 4.8 ms per second
-  of idle time, and make fired items 32% slower.
+- On the Windows machine above (14 usable cores, idle, 8 interleaved rounds),
+  300 rounds against 1000 use 0.53 against 1.43 s of CPU for 500 spreads at one
+  every 2 ms, and 75 against 162 us of pool CPU per item at one every 1 ms. The
+  p99 of the paced spreads is 203 against 289 us. The other rows overlap between
+  the two counts: the empty spread of 1024 iterations (5.85 against 5.90 us
+  median), the fire latency and the nested spreads.
+- Counts below 300 and no spin at all were measured only on earlier revisions
+  and on machines that were not idle, so this document gives no numbers for them.
+  TODO: measure 0, 100 and 300 rounds again on an idle Windows machine. The cost
+  to expect is a slower start of an item fired shortly after another, in return
+  for less idle CPU.
+- On Apple silicon the default stays at 1000 rounds. TODO: the comparison of 0,
+  1000 and 10 000 rounds was taken on a noisy machine and was removed. Measure
+  it again on a quiet Mac. The trade to look at is that no spin makes fired items
+  and empty spreads cheaper, while the second thread of a spread arrives later,
+  and a very long spin makes small spreads faster at several times the idle CPU
+  time.
 - A spin bounded by time instead of by rounds would remove the spread between the
   core types. It would change the meaning of the public `worker_spin_count`.
+- On x86 an idle worker yields its core every 32 rounds of its spin
+  (`spin_rounds_per_yield` in semaphore.hpp); the caller of a spread, which spins
+  for its helpers, does not. Without it, on a 32 thread AMD Zen 5 machine beside 16 busy
+  threads, threads of the pool that were woken or held a piece waited for a core
+  until a spinning worker went to sleep, one whole spin window (docs/spread.md,
+  "Waking a sleeping pool"). On Arm a spin of 1000 rounds lasts about 3 us, about
+  as long as a few yields, and does not yield.
 
 ## The spin hint on Arm
+
+TODO: the Apple M4 figures in this section were taken on a Mac that also ran CI
+jobs, and the Neoverse figures inside shared cloud guests. They show the size of
+the effects, not exact values. Measure them again on a quiet Mac and a quiet
+bare-metal Arm machine before relying on a percentage.
 
 The spin hint on AArch64 is `yield`. On Neoverse V2, Neoverse N1 and Apple M4
 cores a `yield` costs about as much as a `nop` (0.33 to 0.39 ns), and an `isb`
@@ -133,10 +145,15 @@ costs 9 to 11 ns.
   caller that retries while it holds the workers never returns. Removing the
   limit makes nothing measurably slower. Android and Apple's embedded systems
   keep the limit to bound the memory of the queue.
-- **Pool size on a hybrid CPU.** Sizing the pool to 14 or 12 threads instead of
-  all 16 changes no timing measurably, so the pool follows the affinity mask. The
-  pieces of a spread are claimed one at a time, so a thread on a core that is
-  rarely scheduled claims few of them.
+- **Pool size on a hybrid CPU.** The pool follows the affinity mask and leaves
+  out the CPUs that the operating system will never run its threads on (see
+  `hardware_concurrency.hpp`): on the Windows machine above the 2 parked
+  low-power cores, so the pool has 14 workers and not 16. The pieces of a spread
+  are claimed one at a time, so a thread on a core that is rarely scheduled
+  claims few of them.
+  TODO: measure a pool of 16 against one of 14 on that machine on an idle
+  system. Until then the reason for the smaller pool is that two of its
+  workers could never run, not a measured gain.
 - **Thread quality of service.** Creating and driving the pool from a user
   initiated thread on macOS changes nothing for the generic pool, whose workers
   keep the default class. Forcing Windows power throttling off changes no row.

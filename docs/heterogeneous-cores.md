@@ -52,8 +52,8 @@ and Android is still a target of sweater.
 That caller gained nothing from it since the weighted split went (`4e9bf5e`, see
 section 3): the weights were stored and never read, and the macro that enabled
 all of this has been off since 2023-09, so a build that calls the function
-stopped getting it then. Of everything `configure_hmp()` did, only the sizing of
-the pool from the clusters' core counts remains observable, and
+stopped getting it then. Only one effect of `configure_hmp()` remains
+observable: it sized the pool from the clusters' core counts, and
 `set_max_allowed_threads()` does the same.
 
 ### The split
@@ -554,7 +554,7 @@ prototype numbers under background load.
 ## 6. How to bring it back
 
 This is a guide, not a plan: the evidence says the old shape is not worth
-restoring, and what a revival needs is more than the old code had.
+restoring, and a revival needs more than the old code had.
 
 What a weighted scheme needs, none of which the old code had:
 
@@ -606,9 +606,9 @@ machine and Apple Silicon, on short and long spreads.
    over unpinned and needs the current core; not recommended now. The same cost
    signal can keep short spreads from waking a parked pool.
 4. **Opt-in worker QoS**: macOS `pthread_set_qos_class_self_np`, Windows
-   `ThreadPowerThrottling`. Do not set EcoQoS or background classes. Whether
-   opting out of OS throttling, or matching the caller's class, helps is
-   untested. At the time of writing only the GCD backend picks a QoS class.
+   `ThreadPowerThrottling`. Do not set EcoQoS or background classes. Nobody has
+   tested whether opting out of OS throttling, or matching the caller's class,
+   helps. At the time of writing only the GCD backend picks a QoS class.
 5. **Spin budget in time instead of rounds**, and whether to spin before suspend
    at all on Apple Silicon (Apple says remove spinning, Intel says use pause-type
    waits). Worth an A/B.

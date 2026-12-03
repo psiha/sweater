@@ -20,6 +20,7 @@
 #include "cpp/spin_lock.hpp"
 
 #include <algorithm>
+#include <thread>
 #ifdef PSI_SWEATER_SEMA_STATS
 #include <cinttypes>
 #include <cstdio>
@@ -126,6 +127,8 @@ void semaphore::wait( std::uint32_t const spin_count ) noexcept // TODO: dedupli
         {
             nops( 8 );
             value = value_.load( std::memory_order_acquire );
+            if ( spin_rounds_per_yield && !( ( spin_try + 1 ) % spin_rounds_per_yield ) )
+                std::this_thread::yield();
         }
 
     }

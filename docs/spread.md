@@ -40,8 +40,8 @@ Every piece of a halving round has an owner: piece i of a round belongs to
 participant i (the caller is 0, worker k is k + 1). A participant takes its own
 piece of a round first, then the pieces of that round that nobody took, starting
 after its own, and then goes on to the next round; the last round is claimed from
-one cursor. A thread that spreads over the same data again and again so finds seven
-eighths of it on the threads that ran it the time before, in their own caches: on
+one cursor. A thread that spreads over the same data again and again finds seven
+eighths of it in the caches of the threads that ran it the time before: on
 the AArch64 machine, whose 32 private L2 caches hold 64 MiB together, passes over
 30-80 MiB that do little per element were up to twice as slow without owners
 (the same thread ran a page in consecutive passes 9% of the time, against 80-90%
@@ -51,7 +51,7 @@ as without owners (0.4 to 0.8 times as long as with the parts per worker), and o
 the Intel machine a streaming pass over 32 MiB 0.65 times, while larger passes there
 do not change. A participant that is late or has no core
 loses its pieces to the others, largest first, as without owners. Only a round cut
-into a piece for every participant has owners, and so do the rounds before it: in
+into a piece for every participant has owners, and the rounds before it have owners too: in
 a spread of fewer than eight iterations per participant the later rounds have
 fewer pieces, whose owners would be the low-numbered participants, the caller
 first, which then ran a piece in every round (a 50 us spread of one iteration per
@@ -106,10 +106,9 @@ and the worker that runs the invite joins whichever spread is open in the slot b
 then and invites the rest. Without the rule a thread that spreads over and over
 wakes one more worker for every spread while the worker woken for the spread before
 is still on its way, and each invite holds the caller up before it starts on its own
-pieces. On an Apple M4 Pro, where the workers fell asleep 1.5 times per spread in a
-burst of 8 small spreads, an invite cost its caller 1.2 to 2 us, mostly the system
-call that wakes the worker, and the burst took 11.9 us without the rule and 2.5 us
-with it. A spread that had helpers says nothing about the invites still queued: the
+pieces. On macOS, where the workers fall asleep between the spreads of a burst of small
+spreads, an invite costs its caller mostly the system call that wakes the worker,
+and without the rule the burst takes several times as long. A spread that had helpers says nothing about the invites still queued: the
 quick ones have been run, and the ones left may be waiting for a core.
 
 A queue entry cannot be withdrawn. A scheme that queues one entry per invited
@@ -198,9 +197,9 @@ bodies, where only differences with disjoint ranges count.
 
 ## Waking a sleeping pool
 
-A rule decides how a spread reaches workers that sleep. It was measured on
+Two rules decide how a spread reaches workers that sleep. Both were measured on
 the two 32 thread cloud machines below, 12 rounds, against the parts per worker
-and the tickets and invites without it; medians, AMD / Intel.
+and the tickets and invites without them; medians, AMD / Intel.
 
 - **A spread that finds the whole pool asleep invites every seat at once** (x86
   only). The invites of a tree reach the last helpers several wake-ups late,
@@ -218,6 +217,20 @@ and the tickets and invites without it; medians, AMD / Intel.
   before it starts on its pieces, so a spread of 20 us of work from a parked pool
   takes 34 / 26 us instead of 20 / 17 us (spreads of 50 us and more from a
   parked pool are 2 to 40% faster).
+- **An idle worker yields its core every 32 rounds of its spin** (x86 only); the caller of a spread does not yield while it spins for
+  its helpers. Beside 16 busy threads on the AMD machine a spread from a parked
+  pool waited, in most repetitions, until a worker that was spinning for
+  work gave up its core: the delay was one spin window, 40 us with 300 rounds
+  and 130 us with 1000, and a worker woken for the spread waited up to 130 us
+  for a core. With the yield, 32 x 20 us take 71 us (111 us without it, 76 us
+  with the parts per worker), a 200 us spread 38 us (83 / 43 us), and the 99th
+  percentiles drop by 33 to 65% on both machines, except that of a 50 us spread
+  on the Intel machine, which rises from 32 to 42 us when every seat is invited.
+  A caller that yielded too while it waited for its helpers lost its core to one
+  of the busy threads: empty spreads beside them took 15 to 19% longer than with a
+  caller that keeps spinning. Without background load the yield costs nothing
+  measurable; on a spinning pool it makes spreads of 20 to 100 us 4 to 17% faster
+  (a worker that yields lets the threads of the pool that share its core run).
 
 ## Waking before joining
 
@@ -355,30 +368,17 @@ measured the same way:
 
 ## macOS
 
-An Apple M4 Pro (8 performance and 4 efficiency cores, 12 participants), generic
-pool, Release with ThinLTO, 10 rounds per revision under default scheduling and
-beside 6 spinning threads. One or two CI jobs ran on the machine during every run,
-so the figures are noisy. Medians, default / bg.
+The workers fall asleep between the spreads of a burst of small spreads, so on
+macOS the rule that a spread invites nobody while the invite of a spread that ran
+alone is on its way decides the burst. With 4 or more outside callers spreading at
+once, the median spread was slower than with the earlier design that kept the
+spread's state in a heap object, and with 80 outside callers the 99th percentile
+was about twice that of the design that gave each worker its own parts. The causes
+of these differences have not been measured.
 
-| row                                         | heap object    | tickets, invites, nesting |
-|---------------------------------------------|----------------|---------------------------|
-| empty spread of 12 iterations               |   312 / 500 ns |                63 / 63 ns |
-| nested depth 3, 35 ns leaves                | 88.7 / 87.5 us |            60.1 / 61.5 us |
-| outer spread of 4, each running 256 x 20 us | 5.31 / 6.94 ms |            2.07 / 4.05 ms |
-| a burst of 8 small spreads                  | 4.38 / 5.35 us |            2.52 / 3.48 us |
-| entries left queued after that burst        |    10.1 / 10.4 |               2.46 / 2.41 |
-| spread while every worker is held           | 5.98 / 6.06 us |            5.79 / 5.88 us |
-| 4 outside callers: one spread, p50          |  79.7 / 103 us |             99.9 / 106 us |
-| 80 outside callers: one spread, p99         | 46.0 / 51.9 ms |            50.3 / 44.7 ms |
-
-The workers of the M4 Pro fall asleep between the spreads of a burst, so on macOS
-the rule that a spread invites nobody while the invite of a spread that ran alone
-is on its way decides the burst: without it the burst takes 11.4 us. A spread on a
-held pool is slightly faster than with the heap object, and a long spread right
-after a short one gets about 6 to 7 of the 12 threads, as with the parts per worker.
-With 4 outside callers the median spread is slower than with the heap object in
-each of the 10 rounds under default scheduling, though the ranges overlap, and the
-spreads get 5.1 threads on average against 6.0. With 80 outside callers the heap
-object and this design both have a 99th percentile about twice that of the parts
-per worker (25.5 / 29.8 ms). The causes of these differences have not been
-measured.
+TODO: this section had a table of timings from a machine that was also running
+CI jobs. The table was removed because those figures were noisy. Measure the rows
+again on a quiet Mac, per revision: the empty spread of one piece per worker,
+nested spreads of depth 3, an outer spread of 4 with 256 x 20 us inner pieces, a
+burst of 8 small spreads (and the queue entries left after it), a spread while
+every worker is held, and 4 and 80 outside callers (median and p99).
