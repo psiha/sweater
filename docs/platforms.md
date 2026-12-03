@@ -44,30 +44,52 @@ many outside threads spreading, the thread pool adds threads while the generic
 pool queues the spreads behind its fixed set. The p99 of that row overlaps
 between the two pools, and the median of the generic pool is half as long.
 
-### macOS
+### macOS, Apple M1 (4 performance and 4 efficiency cores)
 
-The table of this comparison was taken on an Apple M4 Pro that also ran CI
-jobs, so its figures were noisy and have been removed.
+An Apple M1 in a MacBook Air (`hw.ncpu` 8, 4 performance and 4 efficiency
+cores), 10 interleaved rounds with a rotated order of the arms, Release. The pool
+had 8 workers. The machine was not fully idle: its one-minute load average was
+between 1.3 and 2.4 during the runs (the Wi-Fi daemon and Spotlight, with no
+build or test of ours), so treat differences under about 10% as noise. The M1
+is fanless and can throttle, so the rows were run in the same order and
+interleaved with the GCD arm.
 
-TODO: measure the generic pool against GCD again on a quiet Mac, with the same
-rows as the Windows table (fire an empty item, time to start of a fired item,
-empty spreads, spreads with work, nested spreads, 12 outside threads, CPU per
-spread and per item when work trickles in, submit while all workers are held),
-10 interleaved rounds. Two machines are of interest: a Mac with 8 performance
-and 4 efficiency cores, and an Apple M1 (4 performance and 4 efficiency cores,
-the MacBook Air has no fan and can throttle, so check the clock during the
-run). Findings that came from the noisy runs and still hold in outline: GCD is
-faster for a stream of tiny fired items, because the generic workers stay awake
-and look again while the queue is not empty but a steal finds nothing, and the
-generic pool lets the caller run its spread alone when every worker is blocked
-while GCD adds threads.
+| scenario                                         | generic |     GCD |
+|--------------------------------------------------|---------|---------|
+| fire an empty item, ns per item                  |     294 | **92**  |
+| item fired into an awake pool, time to start, ns | **1375** |    1750 |
+| empty spread of 8, us                            |    1.13 | **0.65**|
+| empty spread of 1024, median, us                 |    2.13 | **0.71**|
+| empty spread of 1024, p99, us                    |    8.3  | **2.3** |
+| spread of 8 x 20 us, median, us                  |  **58** |      75 |
+| spread of 1024 x 1 us, median, us                | **197** |     243 |
+| nested spreads, depth 3, median, us              |   506   |     688 |
+| 12 outside threads spreading, median, us         | **108** |     192 |
+| 12 outside threads spreading, p99, ms            |   1.67  |    1.31 |
+| process CPU per spread, one every 2 ms, us       |   262   |     193 |
+| pool CPU per item, one every 1 ms, us            |    29   |      18 |
+| submit while all workers are held, ns per item   |  **42** |     144 |
+
+**Bold** marks the faster value of a row whose ranges over the rounds do not
+overlap between the two arms. GCD is faster for a
+stream of tiny fired items and for empty spreads: its spread of 1024 empty
+iterations runs on the caller alone (1.0 participants), while the generic pool
+brings 2.9 threads to it and pays the wake-up. The generic pool is faster for
+spreads with real work, for outside threads spreading at once, for the item that
+is fired into an awake pool and for submitting while all workers are held.
+
+TODO: a Mac with 8 performance cores and 4 efficiency cores (an M4 Pro) needs the
+same table. The earlier table for it was taken while CI jobs ran there and was
+removed.
 
 On every Apple CPU the pool takes the active core count (`hw.activecpu`) and runs
 on the performance and the efficiency cores alike. The pieces of a spread are
 claimed one at a time, so the slower efficiency cores claim fewer of them and
-need no special handling. Whether the M1, with its shorter and different
-spin hint timings, wants other spin counts than the 1000 rounds used on Arm is
-not measured.
+need no special handling. The M1 does not need other spin counts than the 1000
+rounds used on Arm: 300, 1000 and 3000 rounds (6 rounds each) are level on
+every row except the idle CPU of a trickle of work, where 3000 rounds use about
+50% more CPU per item (35 against 22 us) and 300 rounds use less (17 us, a
+difference inside the noise).
 
 ## Spinning before sleep
 
@@ -88,12 +110,13 @@ sleeps. The same count lasts very different times on different cores.
   TODO: measure 0, 100 and 300 rounds again on an idle Windows machine. The cost
   to expect is a slower start of an item fired shortly after another, in return
   for less idle CPU.
-- On Apple silicon the default stays at 1000 rounds. TODO: the comparison of 0,
-  1000 and 10 000 rounds was taken on a noisy machine and was removed. Measure
-  it again on a quiet Mac. The trade to look at is that no spin makes fired items
-  and empty spreads cheaper, while the second thread of a spread arrives later,
-  and a very long spin makes small spreads faster at several times the idle CPU
-  time.
+- On the Apple M1 the default stays at 1000 rounds: 300, 1000 and 3000 rounds
+  differ by less than the noise, except that 3000 rounds use more CPU while the
+  pool is mostly idle (see the macOS table above). TODO: repeat the sweep, with 0
+  and 10 000 rounds as well, on a Mac with more performance cores, where an
+  earlier measurement under load had no spin make fired items and empty spreads
+  cheaper, and a very long spin make small spreads faster at several times the
+  idle CPU time.
 - A spin bounded by time instead of by rounds would remove the spread between the
   core types. It would change the meaning of the public `worker_spin_count`.
 - On x86 an idle worker yields its core every 32 rounds of its spin
