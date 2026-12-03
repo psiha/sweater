@@ -15,6 +15,10 @@
 //------------------------------------------------------------------------------
 #pragma once
 
+#include "../long_task.hpp"
+#if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
+#include "../detail/long_task_thread.hpp"
+#endif
 #include "../threading/hardware_concurrency.hpp"
 
 #include <cstdint>
@@ -88,6 +92,34 @@ public:
         return std::async( std::launch::async | std::launch::deferred, std::forward<F>( work ) );
 #   endif
     }
+
+    /// Starts work that may run long or block on a thread of its own, joined
+    /// by the task's handle (see long_task.hpp). Without threads (Emscripten
+    /// without pthreads) a task cannot start: blocking work run in place would
+    /// never return. With Emscripten's pthreads, a new thread only starts once
+    /// the browser's main thread yields to its event loop (unless the build
+    /// creates its pool of workers up front, PTHREAD_POOL_SIZE): the main
+    /// thread must not wait for a task it has just started.
+    template <typename F>
+    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    {
+#   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
+        return detail::start_long_task<no_threads_for_long_tasks>( std::forward<F>( work ) );
+#   else
+        return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
+#   endif
+    }
+
+private:
+#   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
+    // The runner of a long task (see long_task_block) where there are no
+    // threads: every start fails.
+    struct no_threads_for_long_tasks
+    {
+        [[ nodiscard ]] static bool start( detail::long_task_state & ) noexcept { return false; }
+        [[ nodiscard ]] static bool join() noexcept { return true; }
+    };
+#   endif
 }; // class shop
 
 //------------------------------------------------------------------------------

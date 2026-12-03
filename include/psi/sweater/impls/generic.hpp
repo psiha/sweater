@@ -19,6 +19,7 @@
 
 #include "../queues/mpmc_moodycamel.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../detail/long_task_thread.hpp"
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
 #include "../threading/outcome_future.hpp"
@@ -377,6 +378,20 @@ public:
         return future;
     }
 #endif // PSI_SWEATER_HAS_OUTCOME
+
+    /// Starts work that may run long or block, without taking one of the
+    /// pool's workers from the compute work (see long_task.hpp). The work runs
+    /// on a thread of its own, started for it and joined by its handle; it
+    /// gets no worker setup (events::worker_thread_init is not called for it).
+    /// Static, like on the other implementations: a task uses nothing of a
+    /// shop. The work is invoked with a std::stop_token if it takes one.
+    /// Returns an empty handle when the thread cannot be started. May be
+    /// called on any thread, also from the pool's work.
+    template <typename F>
+    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    {
+        return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
+    }
 
     using cpu_affinity_mask = thrd_lite::thread::affinity_mask;
 

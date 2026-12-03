@@ -24,6 +24,51 @@ endfunction()
 sweater_add_test( sweater_smoke_test        smoke_test.cpp             )
 sweater_add_test( sweater_shop_stress_test  sweat_shop_stress_test.cpp )
 
+# Long tasks (long_task.hpp): blocking work started next to the compute work.
+# The test replaces the aligned operator new and delete to count the
+# allocations of the tasks, and has a main() of its own (it starts copies of
+# itself), so each build of it is an executable of its own.
+function( sweater_add_long_task_test target_name )
+    add_executable( ${target_name} long_task_test.cpp )
+    target_link_libraries( ${target_name} PRIVATE GTest::gtest psi::sweater )
+    set_target_properties( ${target_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME ${target_name} COMMAND ${target_name} )
+    set_tests_properties( ${target_name} PROPERTIES TIMEOUT 600 )
+endfunction()
+
+# The implementation the build selects. It also loads a module that starts a
+# task, unloads it right after the task ended, and exits processes with such a
+# task still running (not on Emscripten, which has no such modules).
+sweater_add_long_task_test( sweater_long_task_test )
+if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
+    target_compile_definitions( sweater_long_task_test PRIVATE SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
+endif()
+if ( NOT EMSCRIPTEN )
+    # The module compiles what of the library it uses (the thread of a task)
+    # itself: the static library is not built as position independent code.
+    add_library( sweater_long_task_module MODULE long_task_module.cpp )
+    if ( NOT WIN32 )
+        find_package( Threads REQUIRED )
+        target_sources( sweater_long_task_module PRIVATE ../include/psi/sweater/threading/posix/thread.cpp )
+        target_link_libraries( sweater_long_task_module PRIVATE Threads::Threads )
+    endif()
+    target_link_libraries( sweater_long_task_module PRIVATE $<COMPILE_ONLY:psi::sweater> )
+    set_target_properties( sweater_long_task_module PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    if ( CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
+        # GCC marks the module as one that is never unloaded when it has
+        # unique symbols (the statics of inline functions), and the test needs
+        # it unloaded.
+        target_compile_options( sweater_long_task_module PRIVATE -fno-gnu-unique )
+    endif()
+    add_dependencies( sweater_long_task_test sweater_long_task_module )
+    target_compile_definitions( sweater_long_task_test PRIVATE SWEATER_LONG_TASK_TEST_MODULE="$<TARGET_FILE:sweater_long_task_module>" )
+    target_link_libraries( sweater_long_task_test PRIVATE ${CMAKE_DL_LIBS} )
+endif()
+
+# The single_threaded shop (a thread per task), on every platform.
+sweater_add_long_task_test( sweater_long_task_single_threaded_test )
+target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEATER_LONG_TASK_TEST_SINGLE_THREADED SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
+
 # Spreads started while the generic pool already has work (from one of its workers, or
 # with every worker taken). Built where the generic pool is the library's implementation.
 if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
@@ -159,6 +204,12 @@ if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
     target_link_libraries( sweater_libuv_test PRIVATE GTest::gtest_main psi::sweater "${SWEATER_LIBUV_LIBRARY}" )
     set_target_properties( sweater_libuv_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
     add_test( NAME sweater_libuv_test COMMAND sweater_libuv_test )
+
+    # Long tasks of the libuv shop (a thread per task).
+    sweater_add_long_task_test( sweater_long_task_libuv_test )
+    target_compile_definitions( sweater_long_task_libuv_test PRIVATE SWEATER_LONG_TASK_TEST_LIBUV SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
+    target_include_directories( sweater_long_task_libuv_test PRIVATE "${SWEATER_LIBUV_INCLUDE_DIR}" )
+    target_link_libraries( sweater_long_task_libuv_test PRIVATE "${SWEATER_LIBUV_LIBRARY}" )
 else()
     message( STATUS "sweater: libuv not found — skipping sweater_libuv_test" )
 endif()

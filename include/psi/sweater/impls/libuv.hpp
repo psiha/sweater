@@ -10,6 +10,7 @@
 //------------------------------------------------------------------------------
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../detail/long_task_thread.hpp"
 #include "../threading/hardware_concurrency.hpp"
 #include "../threading/thread.hpp"
 
@@ -154,6 +155,19 @@ public:
             return false;
         }
         return true;
+    }
+
+    /// Starts work that may run long or block on a thread of its own, outside
+    /// the libuv pool, whose few threads (four by default) it would otherwise
+    /// hold (see long_task.hpp). The thread is joined by the task's handle.
+    /// Static, like on the other implementations: a task needs no bound loop.
+    /// May be called on any thread. The work is invoked with a std::stop_token
+    /// if it takes one. Returns an empty handle when the thread cannot be
+    /// started.
+    template <typename F>
+    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    {
+        return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
     }
 
     using cpu_affinity_mask = thrd_lite::thread::affinity_mask;
