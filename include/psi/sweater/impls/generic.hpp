@@ -37,6 +37,7 @@
 #include <psi/functionoid/functionoid.hpp>
 
 #include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -106,6 +107,18 @@ private:
     }; // struct spread_work_base
 
     using work_t = psi::functionoid::callable<void(), worker_traits>;
+
+    // The item that schedule() fires: it resumes a coroutine.
+    struct resume_item
+    {
+        void operator()() const noexcept { handle.resume(); }
+        std::coroutine_handle<> handle;
+    }; // struct resume_item
+    static_assert( !work_t::requires_allocation<resume_item>, "a coroutine is resumed without an allocation" );
+
+    // Queues the item that resumes the coroutine (see schedule()); returns
+    // whether it did.
+    bool queue_resumption( std::coroutine_handle<> awaiting ) noexcept;
 
     using my_queue = queues::mpmc_moodycamel<work_t>;
 
@@ -177,6 +190,32 @@ public:
         using Functor = std::remove_reference_t<F>;
         return create_fire_and_destroy<Functor>( std::forward<F>( work ) );
     }
+
+    /// Moves the awaiting coroutine onto the pool: `co_await shop.schedule()`
+    /// returns on one of the pool's workers. From a thread outside the pool it
+    /// fires one item that resumes the coroutine. From one of the pool's own
+    /// workers it queues that item on the worker's own queue, without a
+    /// signal, like a yield: the worker takes it as soon as the item it runs
+    /// now returns, unless an idle worker steals it first. A coroutine handle
+    /// is one pointer, so the item fits the small buffer of a work item and
+    /// nothing is allocated. The coroutine stays on the calling thread when
+    /// the pool has no workers (a parallelism of one) and when the item
+    /// cannot be queued.
+    /// \note After the co_await the coroutine may run on another thread. A
+    /// value read from a thread-local variable before it, or a lock taken
+    /// before it, belongs to the thread the coroutine left.
+    struct schedule_awaiter
+    {
+        bool await_ready() const noexcept { return pool.pool_.empty(); }
+        // Once the item is queued a worker may resume (and finish, and
+        // destroy) the coroutine before this returns, so nothing here reads
+        // the awaiter after the item is queued.
+        bool await_suspend( std::coroutine_handle<> const awaiting ) const noexcept { return pool.queue_resumption( awaiting ); }
+        static void await_resume() noexcept {}
+
+        shop & pool;
+    }; // struct schedule_awaiter
+    [[ nodiscard ]] schedule_awaiter schedule() noexcept { return { *this }; }
 
     /// Run `work` then `after` sequentially on a worker thread.
     template <typename Work, typename After>
