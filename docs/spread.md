@@ -40,8 +40,8 @@ Every piece of a halving round has an owner: piece i of a round belongs to
 participant i (the caller is 0, worker k is k + 1). A participant takes its own
 piece of a round first, then the pieces of that round that nobody took, starting
 after its own, and then goes on to the next round; the last round is claimed from
-one cursor. A thread that spreads over the same data again and again so finds seven
-eighths of it on the threads that ran it the time before, in their own caches: on
+one cursor. A thread that spreads over the same data again and again finds seven
+eighths of it in the caches of the threads that ran it the time before: on
 the AArch64 machine, whose 32 private L2 caches hold 64 MiB together, passes over
 30-80 MiB that do little per element were up to twice as slow without owners
 (the same thread ran a page in consecutive passes 9% of the time, against 80-90%
@@ -51,7 +51,7 @@ as without owners (0.4 to 0.8 times as long as with the parts per worker), and o
 the Intel machine a streaming pass over 32 MiB 0.65 times, while larger passes there
 do not change. A participant that is late or has no core
 loses its pieces to the others, largest first, as without owners. Only a round cut
-into a piece for every participant has owners, and so do the rounds before it: in
+into a piece for every participant has owners, and the rounds before it have owners too: in
 a spread of fewer than eight iterations per participant the later rounds have
 fewer pieces, whose owners would be the low-numbered participants, the caller
 first, which then ran a piece in every round (a 50 us spread of one iteration per

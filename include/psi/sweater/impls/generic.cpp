@@ -239,7 +239,7 @@ struct shop::stack_spread
     // (a participant that is late or has no core loses its pieces to the
     // others, larger ones first, as without owners); the last round is handed
     // out by the shared cursor alone. Only a round cut into a piece for every
-    // participant has owners, and so do the rounds before it: in a spread of
+    // participant has owners, and the rounds before it have owners too: in a spread of
     // fewer than eight iterations per participant the later rounds have fewer
     // pieces, and their owners would be the low-numbered participants, the
     // caller first, which would then run a piece in every round of a short
@@ -1551,8 +1551,8 @@ bool shop::claim_idle( hardware_concurrency_t const worker_index ) noexcept
 // the worker indices (the children of i are 2i+1 and 2i+2), so that a burst
 // of work wakes log2( N ) levels of workers without its producer paying a
 // wake-up per worker. A spread's invites carry a tree of their own (every
-// helper invites two more, see spread_slot::entry). What this one is still
-// needed for are fired items: a burst fired at a sleeping pool piles up on a
+// helper invites two more, see spread_slot::entry). This one is still
+// needed for fired items: a burst fired at a sleeping pool piles up on a
 // worker that was signalled but has not woken yet (its idle bit is still set,
 // so dispatch keeps choosing it), and the busy pairing in run() wakes only one
 // thief per item that worker starts, so without this the rest of the burst
