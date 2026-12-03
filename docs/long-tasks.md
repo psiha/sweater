@@ -187,6 +187,12 @@ callbacks submitted to the default pool at once, then one short callback.
 | each on an event of its own | all running after 23 ms; the short callback ran 15 ms later | the same |
 | all on one shared event, or one shared address (`WaitOnAddress`) | all running after 24 to 26 ms; the short callback ran 15 ms later | 67 running after 10 s, 196 after 30 s; the short callback had not run after 10 s |
 
+The times in this table (23 to 26 ms, 15 ms) were not taken in an idle window of the
+machine, so read them as an order of magnitude. The counts (all running, 67
+after 10 s, 196 after 30 s) are the point of the table.
+TODO: measure the table again on an idle machine, 10 rounds, and say how many of
+its logical processors were usable.
+
 So without the mark the pool adds threads at once only for callbacks that
 block on objects of their own, and only a few per second for callbacks that
 share what they wait on, while the short work waits behind them. Long tasks
