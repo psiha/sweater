@@ -460,6 +460,10 @@ private:
     ) noexcept;
 
     spread_slot * take_slot( bool caller_is_worker ) noexcept;
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    // A waiting caller runs pieces of spreads nested in its own (generic.cpp).
+    bool leapfrog( spread_slot const & waiting ) noexcept;
+#endif // EWS
 
     // An awaited spread (spread_async()): its state lives in the awaiter, in
     // the frame of the awaiting coroutine. The spread itself (a stack_spread)
