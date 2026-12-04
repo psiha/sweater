@@ -23,6 +23,7 @@ endfunction()
 
 sweater_add_test( sweater_smoke_test        smoke_test.cpp             )
 sweater_add_test( sweater_shop_stress_test  sweat_shop_stress_test.cpp )
+sweater_add_test( sweater_spread_each_test  spread_each_test.cpp       )
 
 # Long tasks (long_task.hpp): blocking work started next to the compute work.
 # The test replaces the aligned operator new and delete to count the
