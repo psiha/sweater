@@ -15,11 +15,15 @@ asynchronous layer would look like, and why some related designs are not planned
   the one worker that the fire path picks. If the
   pool has no workers or the item cannot be queued, the coroutine continues on the
   calling thread.
-- **An asynchronous spread** would keep its state in the frame of the awaiting
-  coroutine, as the blocking spread keeps it on the caller's stack, and the last
-  participant to finish would resume the coroutine. It needs a spread whose
-  completion is announced in one place by one last participant. It is to be added
-  after such a spread, when a user needs it.
+- **`shop::spread_async()`** (generic pool) is the awaitable spread. Its state lives
+  in the awaiter, in the frame of the awaiting coroutine, as the blocking spread
+  keeps it on the caller's stack, so nothing is allocated. The awaiting thread runs
+  pieces like any caller. When it has none left and helpers are still running
+  pieces, it hands the coroutine to the slot and returns, and the helper that
+  leaves last resumes the coroutine on its own thread. A coroutine that waits this
+  way holds no thread, so spreads awaited inside the pieces of other spreads never
+  block a worker. It always takes a shared slot: the coroutine may move to another
+  thread, and a worker's own slots belong to the spreads it waits for itself.
 - **A `std::execution` `parallel_scheduler` backend** (P2079R10, backend interface in
   P3804R2) maps onto fire and spread: its three functions receive storage that the
   caller allocated in advance. It would be a later adapter.
