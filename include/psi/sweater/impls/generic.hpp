@@ -130,6 +130,38 @@ private:
 
     using spread_work_template_t = psi::functionoid::callable<void(), spread_worker_template_traits>;
 
+    // The piece of a spread that calls work( start, end ).
+    template <typename Work>
+    static spread_work_template_t make_piece( Work & work ) noexcept
+    {
+        struct spread_wrapper : spread_work_base
+        {
+            void operator()() noexcept
+            {
+                BOOST_ASSUME( start_iteration < end_iteration );
+                auto & __restrict target{ *static_cast<std::decay_t<Work> *>( const_cast< void * >( p_work ) ) };
+                target( start_iteration, end_iteration );
+#           ifndef NDEBUG
+                p_work               = nullptr;
+                start_iteration = end_iteration = static_cast<iterations_t>( -1 );
+#           endif // !NDEBUG
+            }
+        }; // struct spread_wrapper
+        static_assert( std::is_standard_layout_v<spread_wrapper> ); // required for correctness of work_t::target_as() usage
+        auto const p_work{ static_cast<void const *>( std::addressof( work ) ) };
+#   ifdef BOOST_GCC
+#       pragma GCC diagnostic push
+#       pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#   endif // GCC
+#   ifndef BOOST_MSVC // 16.7 ICE
+        BOOST_ASSERT( spread_work_template_t{ spread_wrapper{{ .p_work = p_work }} }.target_as<spread_work_base>().p_work == p_work );
+#   endif // BOOST_MSVC
+        return spread_wrapper{{ .p_work = p_work }};
+#   ifdef BOOST_GCC
+#       pragma GCC diagnostic pop
+#   endif // GCC
+    }
+
     auto number_of_worker_threads() const noexcept;
 
     auto worker_loop( hardware_concurrency_t worker_index ) noexcept;
@@ -156,32 +188,30 @@ public:
     bool spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t const parallelizable_iterations_count = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
+        return spread_work( make_piece( work ), iterations, parallelizable_iterations_count );
+    }
 
-        struct spread_wrapper : spread_work_base
-        {
-            void operator()() noexcept
-            {
-                BOOST_ASSUME( start_iteration < end_iteration );
-                auto & __restrict work{ *static_cast<std::decay_t<F> *>( const_cast< void * >( p_work ) ) };
-                work( start_iteration, end_iteration );
-#           ifndef NDEBUG
-                p_work               = nullptr;
-                start_iteration = end_iteration = static_cast<iterations_t>( -1 );
-#           endif // !NDEBUG
-            }
-        }; // struct spread_wrapper
-        static_assert( std::is_standard_layout_v<spread_wrapper> ); // required for correctness of work_t::target_as() usage
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic push
-#       pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#   endif // GCC
-#   ifndef BOOST_MSVC // 16.7 ICE
-        BOOST_ASSERT( spread_work_template_t{ spread_wrapper{{ .p_work = &work }} }.target_as<spread_work_base>().p_work == &work );
-#   endif // BOOST_MSVC
-        return spread_work( spread_wrapper{{ .p_work = &work }}, iterations, parallelizable_iterations_count );
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic pop
-#   endif // GCC
+    template <typename F> class spread_awaiter;
+
+    /// The awaitable form of spread_the_sweat(), for a coroutine:
+    /// `co_await shop.spread_async( iterations, work )` runs the iterations as
+    /// spread_the_sweat() does and resumes the coroutine once all of them are
+    /// done. The awaiting thread runs pieces of the spread like any caller, but
+    /// it does not wait for its helpers: once it has no pieces left the
+    /// coroutine suspends, and the helper that leaves the spread last resumes
+    /// it on its own thread, inline. The state of the spread lives in the
+    /// awaiter, that is in the coroutine's frame, so nothing is allocated, and
+    /// a coroutine on one of the pool's workers frees that worker while it
+    /// waits: spreads awaited from inside the pieces of other spreads never
+    /// hold a thread. <VAR>work</VAR> is kept by reference when it is an
+    /// lvalue and moved into the awaiter otherwise.
+    /// \note After the co_await the coroutine may run on another thread (see
+    /// schedule()). The rules of spread_the_sweat() for <VAR>work</VAR> apply.
+    template <typename F>
+    [[ nodiscard ]] spread_awaiter<F> spread_async( iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count = 1 ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
+    {
+        static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
+        return { *this, iterations, std::forward<F>( work ), parallelizable_iterations_count };
     }
 
     template <typename F>
@@ -436,6 +466,32 @@ private:
     ) noexcept;
 
     spread_slot * take_slot( bool caller_is_worker ) noexcept;
+
+    // An awaited spread (spread_async()): its state lives in the awaiter, in
+    // the frame of the awaiting coroutine. The spread itself (a stack_spread)
+    // is placed in the storage at the first suitably aligned address: a
+    // coroutine frame is not guaranteed the alignment of a cache line.
+    struct async_spread
+    {
+        static constexpr std::size_t spread_align{ thrd_lite::destructive_interference_size };
+        static constexpr std::size_t spread_size { 4 * spread_align };
+
+        shop        * pool;
+        spread_slot * p_slot{ nullptr }; // none: the spread ran on the awaiting thread alone, without a suspension
+        iterations_t  iterations;
+        iterations_t  parallelizable_iterations_count;
+        alignas( spread_work_template_t ) std::byte piece [ sizeof( spread_work_template_t ) ];
+        alignas( std::max_align_t       ) std::byte spread[ spread_size + spread_align - 1 ];
+    }; // struct async_spread
+    static_assert( std::is_trivially_destructible_v<spread_work_template_t> );
+
+    // Builds the spread in the state, runs pieces of it on this thread and
+    // returns whether the coroutine has to suspend (helpers are still in: the
+    // last one to leave resumes it).
+    bool spread_async_start ( async_spread &, spread_work_template_t const & piece, std::coroutine_handle<> awaiting ) noexcept;
+    // Releases the slot of the spread once every helper has left.
+    void spread_async_finish( async_spread & ) noexcept;
+    static stack_spread & spread_in( async_spread & ) noexcept; // the spread in the state's storage
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     // How the caller of a spread spins for its helpers (see generic.cpp): for
@@ -752,6 +808,31 @@ private:
 #endif
     pool_threads_t pool_;
 }; // class shop
+
+template <typename F>
+class [[ nodiscard ]] shop::spread_awaiter
+{
+public:
+    spread_awaiter( shop & pool, iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
+        : work_ ( std::forward<F>( work ) ),
+          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = parallelizable_iterations_count, .piece = {}, .spread = {} }
+    {}
+    // The spread points at the work and at the state, which therefore never move.
+    spread_awaiter( spread_awaiter const & ) = delete;
+    spread_awaiter & operator=( spread_awaiter const & ) = delete;
+
+    bool await_ready  () const noexcept { return state_.iterations == 0; }
+    // The piece is made here and not in the constructor: here the awaiter is
+    // where it stays until the coroutine resumes. Once this has handed the
+    // coroutine to the helpers, the last of them may resume (and finish, and
+    // destroy) it before this returns: nothing here reads the awaiter after.
+    bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return state_.pool->spread_async_start( state_, make_piece( work_ ), awaiting ); }
+    void await_resume () noexcept { state_.pool->spread_async_finish( state_ ); }
+
+private:
+    F            work_ ; // a reference for an lvalue, the work itself otherwise
+    async_spread state_;
+}; // class shop::spread_awaiter
 
 namespace events
 {

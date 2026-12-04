@@ -1,12 +1,14 @@
 //==============================================================================
 // The coroutine side of the generic pool: shop::schedule() moves the awaiting
-// coroutine onto one of the pool's workers, without an allocation.
+// coroutine onto one of the pool's workers, and shop::spread_async() resumes
+// it once the iterations of a spread are done, both without an allocation.
 //==============================================================================
 
 #include <psi/sweater/impls/generic.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <coroutine>
@@ -15,6 +17,7 @@
 #include <exception>
 #include <new>
 #include <thread>
+#include <vector>
 
 // Every allocation of the process is counted, so that a test can tell that a
 // stretch of work allocated nothing. Not under a sanitizer, which brings its
@@ -181,6 +184,186 @@ TEST( Schedule, ManyCoroutinesHopConcurrently )
         starter.join();
     for ( auto & result : results )
         result.wait();
+    EXPECT_TRUE( settles( pool ) );
+}
+
+namespace
+{
+    // Awaits a spread over `hits` (each iteration adds one to its element)
+    // and then sums the elements, without atomics: the sum is right only if
+    // every piece happened before the resumption.
+    detached await_spread( shop & pool, std::vector<std::uint32_t> & hits, std::uint64_t & sum, outcome & result )
+    {
+        result.before = std::this_thread::get_id();
+        co_await pool.spread_async( static_cast<shop::iterations_t>( hits.size() ), [ & ]( shop::iterations_t const begin, shop::iterations_t const end ) noexcept
+        {
+            for ( auto i{ begin }; i < end; ++i )
+                ++hits[ i ];
+        } );
+        sum = 0;
+        for ( auto const hit : hits )
+            sum += hit;
+        result.after = std::this_thread::get_id();
+        result.done.store( true, std::memory_order_release );
+        result.done.notify_one();
+    }
+
+    // Spreads nested `depth` levels deep with blocking spreads, `width` wide,
+    // counting the leaves.
+    void nested_blocking( shop & pool, unsigned const depth, unsigned const width, std::atomic<std::uint64_t> & leaves ) noexcept
+    {
+        if ( !depth )
+        {
+            leaves.fetch_add( 1, std::memory_order_relaxed );
+            return;
+        }
+        pool.spread_the_sweat( width, [ & ]( shop::iterations_t const begin, shop::iterations_t const end ) noexcept
+        {
+            for ( auto i{ begin }; i < end; ++i )
+                nested_blocking( pool, depth - 1, width, leaves );
+        } );
+    }
+
+    // Hops onto the pool and awaits a spread there, twice, each piece of
+    // which spreads `depth` levels deep with blocking spreads.
+    detached on_the_pool( shop & pool, unsigned const depth, std::atomic<std::uint64_t> & leaves, outcome & result )
+    {
+        co_await pool.schedule();
+        for ( int round{ 0 }; round < 2; ++round )
+        {
+            co_await pool.spread_async( 8, [ & ]( shop::iterations_t const begin, shop::iterations_t const end ) noexcept
+            {
+                for ( auto i{ begin }; i < end; ++i )
+                    nested_blocking( pool, depth, 4, leaves );
+            } );
+        }
+        result.done.store( true, std::memory_order_release );
+        result.done.notify_one();
+    }
+} // anonymous namespace
+
+TEST( SpreadAsync, RunsEveryIterationOnceBeforeTheCoroutineGoesOn )
+{
+    shop pool;
+    for ( std::uint32_t const iterations : { 1U, 2U, 3U, 7U, 64U, 1'000U, 100'000U } )
+    {
+        for ( int repeat{ 0 }; repeat < 50; ++repeat )
+        {
+            std::vector<std::uint32_t> hits( iterations, 0 );
+            std::uint64_t sum{ 0 };
+            outcome result;
+            await_spread( pool, hits, sum, result );
+            result.wait();
+            ASSERT_EQ( sum, iterations );
+            for ( auto const hit : hits )
+                ASSERT_EQ( hit, 1U );
+        }
+    }
+    EXPECT_TRUE( settles( pool ) );
+}
+
+TEST( SpreadAsync, AwaitingASpreadAllocatesNothing )
+{
+    if ( !SWEATER_TEST_COUNTS_ALLOCATIONS )
+        GTEST_SKIP() << "allocations are not counted under a sanitizer";
+    shop pool;
+    std::vector<std::uint32_t> hits( 4'096, 0 );
+    std::uint64_t sum{ 0 };
+    for ( int warm_up{ 0 }; warm_up < 200; ++warm_up )
+    {
+        outcome result;
+        await_spread( pool, hits, sum, result );
+        result.wait();
+    }
+    ASSERT_TRUE( settles( pool ) );
+    auto const before{ allocations.load( std::memory_order_relaxed ) };
+    constexpr int spreads{ 1'000 };
+    for ( int spread{ 0 }; spread < spreads; ++spread )
+    {
+        outcome result;
+        await_spread( pool, hits, sum, result ); // the coroutine's frame, nothing for the spread
+        result.wait();
+    }
+    EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ spreads } );
+}
+
+TEST( SpreadAsync, RunsOnTheCallerWithoutWorkers )
+{
+    shop pool;
+    pool.set_max_allowed_threads( 1 );
+    std::vector<std::uint32_t> hits( 1'000, 0 );
+    std::uint64_t sum{ 0 };
+    outcome result;
+    await_spread( pool, hits, sum, result );
+    ASSERT_TRUE( result.done.load( std::memory_order_acquire ) );
+    EXPECT_EQ( result.after, std::this_thread::get_id() );
+    EXPECT_EQ( sum, 1'000U );
+}
+
+// More coroutines than the pool has threads, each on a worker, each awaiting
+// spreads whose pieces spread four levels deep (deeper than a worker has
+// slots of its own) with blocking spreads: the pool is full all the time. An
+// awaiting coroutine holds no thread, and a blocking spread runs its pieces
+// itself when nobody joins, so all of them complete.
+TEST( SpreadAsync, CoroutinesOnAFullPoolAwaitDeeplyNestedSpreads )
+{
+    shop pool;
+    constexpr unsigned depth{ 5 };
+    auto const coroutines{ 4 * ( pool.number_of_workers() + 1 ) };
+    std::vector<outcome> results( coroutines );
+    std::atomic<std::uint64_t> leaves{ 0 };
+    for ( auto & result : results )
+        on_the_pool( pool, depth, leaves, result );
+    for ( auto & result : results )
+        result.wait();
+    EXPECT_EQ( leaves.load(), static_cast<std::uint64_t>( coroutines ) * 2 * 8 * 4 * 4 * 4 * 4 * 4 );
+    EXPECT_TRUE( settles( pool ) );
+}
+
+// Spreads awaited from many threads at once, outside the pool and on it, take
+// the shared slots together with blocking spreads from outside: every
+// iteration runs once and every coroutine resumes once.
+TEST( SpreadAsync, AwaitedAndBlockingSpreadsFromManyThreadsMix )
+{
+    shop pool;
+    constexpr int threads{ 8 };
+    constexpr int rounds { 200 };
+    std::atomic<bool> failed{ false };
+    std::thread callers[ threads ];
+    for ( int t{ 0 }; t < threads; ++t )
+    {
+        callers[ t ] = std::thread{ [ &, t ]
+        {
+            std::vector<std::uint32_t> hits( 257 + 31 * t, 0 );
+            for ( int round{ 0 }; round < rounds; ++round )
+            {
+                std::ranges::fill( hits, 0U );
+                if ( ( round + t ) % 3 )
+                {
+                    std::uint64_t sum{ 0 };
+                    outcome result;
+                    await_spread( pool, hits, sum, result );
+                    result.wait();
+                    if ( sum != hits.size() )
+                        failed = true;
+                }
+                else
+                {
+                    pool.spread_the_sweat( static_cast<shop::iterations_t>( hits.size() ), [ & ]( shop::iterations_t const begin, shop::iterations_t const end ) noexcept
+                    {
+                        for ( auto i{ begin }; i < end; ++i )
+                            ++hits[ i ];
+                    } );
+                }
+                for ( auto const hit : hits )
+                    if ( hit != 1 )
+                        failed = true;
+            }
+        } };
+    }
+    for ( auto & caller : callers )
+        caller.join();
+    EXPECT_FALSE( failed.load() );
     EXPECT_TRUE( settles( pool ) );
 }
 

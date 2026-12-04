@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <coroutine>
 #include <limits>
 #include <new>
 #include <thread>
@@ -340,8 +341,9 @@ struct shop::stack_spread
 //  - sleeper: the owner sleeps on done until joined drops to zero (set only
 //             after seats were zeroed), so the last one to leave signals it,
 //  - owned  : a slot shared by the threads that are not workers is taken,
-//  - bit 35 : kept free for an owner that is not a thread (a continuation
-//             that the last helper to leave would resume),
+//  - continuation: the owner is a coroutine (spread_async()) that suspended
+//             with helpers still joined, so the last one to leave resumes it
+//             (set only after seats were zeroed, never with sleeper),
 //  - invites: invites to the slot that are still queued: added by whoever
 //             queues one, taken off by the worker that runs it.
 // Every change of the word between a publish and the owner's return is a
@@ -393,6 +395,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     static constexpr gate_t   ticket_bit { gate_t{ 1 } << 32 };
     static constexpr gate_t   sleeper_bit{ gate_t{ 1 } << 33 };
     static constexpr gate_t   owned_bit  { gate_t{ 1 } << 34 };
+    static constexpr gate_t   continuation_bit{ gate_t{ 1 } << 35 };
     static constexpr unsigned invites_shift{ 40 };
     static constexpr gate_t   invite_one   { gate_t{ 1 } << invites_shift };
     static constexpr gate_t   invites_mask { joined_mask << invites_shift };
@@ -420,7 +423,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         // and nobody can join while seats are zero.
         p_spread = &spread;
         auto current{ gate.load( std::memory_order_relaxed ) };
-        BOOST_ASSERT( !( current & ( seats_mask | joined_mask | sleeper_bit ) ) );
+        BOOST_ASSERT( !( current & ( seats_mask | joined_mask | sleeper_bit | continuation_bit ) ) );
         // Release: a helper that joins sees p_spread and the state it points
         // to. A compare-and-swap, not a store, although only the owner opens
         // a slot: the ticket bit is not the owner's alone (whoever dequeues a
@@ -483,6 +486,34 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         // Acquire: this is what orders every helper's last access to the
         // state before the return (the semaphore orders only the last one).
         [[ maybe_unused ]] auto const last{ gate.fetch_and( ~sleeper_bit, std::memory_order_acquire ) };
+        BOOST_ASSERT( !( last & joined_mask ) );
+    }
+
+    // The owner of an awaited spread, once it has no pieces left: closes the
+    // slot to newcomers and, while helpers are still joined, hands them the
+    // coroutine to resume. Returns whether it did (the coroutine then
+    // suspends); if not, every helper has left already.
+    bool hand_over( std::coroutine_handle<> const awaiting ) noexcept
+    {
+        // Read only by a helper that saw continuation_bit, which is set below.
+        continuation = awaiting;
+        auto current{ gate.fetch_and( ~seats_mask, std::memory_order_acquire ) };
+        for ( ; ; )
+        {
+            if ( !( current & joined_mask ) )
+                return false;
+            // Release: the helper that leaves last reads continuation.
+            if ( gate.compare_exchange_weak( current, current | continuation_bit, std::memory_order_acq_rel, std::memory_order_acquire ) )
+                return true;
+        }
+    }
+
+    // The coroutine of an awaited spread runs again: every helper has left.
+    void taken_back() noexcept
+    {
+        // Acquire: every helper's last access to the spread's state comes
+        // before this, as in wait_for_helpers().
+        [[ maybe_unused ]] auto const last{ gate.fetch_and( ~continuation_bit, std::memory_order_acquire ) };
         BOOST_ASSERT( !( last & joined_mask ) );
     }
 
@@ -550,6 +581,17 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         BOOST_ASSERT( before & joined_mask );
         if ( ( before & ( joined_mask | sleeper_bit ) ) == ( joined_one | sleeper_bit ) ) [[ unlikely ]]
             done.signal(); // a semaphore of the shop: the owner may already be gone from the call
+        else if ( ( before & ( joined_mask | continuation_bit ) ) == ( joined_one | continuation_bit ) ) [[ unlikely ]]
+        {
+            // Acquire: this reads a value of the release sequence of the
+            // owner's hand_over() and of every other helper's leave(), so the
+            // coroutine sees the owner's continuation and all their pieces.
+            // Resuming it is the last access to the slot: the coroutine gives
+            // the slot back, and another spread may take it at once.
+            [[ maybe_unused ]] auto const synchronised{ gate.load( std::memory_order_acquire ) };
+            auto const awaiting{ continuation };
+            awaiting.resume();
+        }
     }
 
     // The only thing a spread queues, a ticket or an invite (see above). It
@@ -570,6 +612,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     bool                 ran_alone{ false   }; // no helper joined the spread before; only owners touch it (the owned bit orders them in a shared slot)
     shop               * p_parent{ nullptr }; // set once in create_pool()
     thrd_lite::semaphore done               ; // the owner sleeps here for its helpers to leave
+    std::coroutine_handle<> continuation   ; // the coroutine of an awaited spread (see hand_over())
 }; // struct spread_slot
 
 constinit thread_local shop::spread_slot const * shop::spread_slot::running_in{ nullptr };
@@ -1368,6 +1411,82 @@ bool shop::spread_with_helpers
 
     events::spread_end( helpers, true );
     return true;
+}
+
+// An awaited spread is a spread like the others, with two differences: it
+// always takes a shared slot, because the coroutine may move to another thread
+// and a worker's own slots are for the spreads it waits for itself, and its
+// caller does not wait for the helpers that are still running pieces when it
+// has none left. It hands the coroutine to them (spread_slot::hand_over()),
+// and the last one to leave resumes it (spread_slot::leave()). A coroutine
+// that waits this way holds no thread, so spreads awaited inside the pieces of
+// other spreads never block a worker.
+shop::stack_spread & shop::spread_in( async_spread & state ) noexcept
+{
+    static_assert( sizeof ( stack_spread ) <= async_spread::spread_size  );
+    static_assert( alignof( stack_spread ) <= async_spread::spread_align );
+    auto const address{ reinterpret_cast<std::uintptr_t>( state.spread ) };
+    auto const aligned{ ( address + async_spread::spread_align - 1 ) & ~std::uintptr_t{ async_spread::spread_align - 1 } };
+    return *std::launder( reinterpret_cast<stack_spread *>( aligned ) );
+}
+
+bool shop::spread_async_start( async_spread & state, spread_work_template_t const & piece, std::coroutine_handle<> const awaiting ) noexcept
+{
+    auto const & work_part_template{ *new ( state.piece ) spread_work_template_t{ piece } };
+    auto const   iterations        { state.iterations };
+    events::spread_begin( iterations );
+
+    [[ maybe_unused ]] auto parallelizable_iterations_count{ state.parallelizable_iterations_count };
+#if !PSI_SWEATER_USE_PARALLELIZATION_COST
+    parallelizable_iterations_count = 1;
+#endif // PSI_SWEATER_USE_PARALLELIZATION_COST
+    auto const caller_is_worker{ this_threads_shop == this };
+    auto const worker_threads  { static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
+    auto const other_workers   { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
+    auto const parts           { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
+    auto const wanted          { static_cast<hardware_concurrency_t>( parts - 1 ) };
+
+    auto const p_slot{ wanted ? take_slot( false ) : nullptr };
+    state.p_slot = p_slot;
+    if ( !p_slot )
+    {
+        if ( wanted )
+            events::spread_without_slot( iterations );
+        perform_caller_work( iterations, work_part_template );
+        return false;
+    }
+    auto & slot{ *p_slot };
+    auto const & spread{ *new ( &spread_in( state ) ) stack_spread{ work_part_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) } };
+    auto const published{ slot.publish( spread, wanted ) };
+    if ( published.queue_ticket )
+        queue_ticket( slot );
+    auto const p_enclosing{ spread_slot::running_in };
+    auto const invitation { published.invite ? invite_helpers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
+
+    events::caller_work_begin( iterations );
+    work_added_untracked();
+    spread.run_pieces( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation != invite_result::sent ) );
+    work_completed      ();
+    events::caller_work_end();
+
+    return slot.hand_over( awaiting );
+}
+
+void shop::spread_async_finish( async_spread & state ) noexcept
+{
+    if ( !state.iterations )
+        return;
+    if ( !state.p_slot )
+    {
+        events::spread_end( 0, true );
+        return;
+    }
+    auto & slot{ *state.p_slot };
+    slot.taken_back();
+    auto const helpers{ spread_in( state ).helpers.load( std::memory_order_relaxed ) };
+    slot.ran_alone = !helpers;
+    slot.give_back();
+    events::spread_end( helpers, true );
 }
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
