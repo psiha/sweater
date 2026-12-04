@@ -103,3 +103,49 @@ jobs:
     - name: Test
       working-directory: ${{ steps.strings.outputs.build-output-dir }}
       run: ctest --progress --extra-verbose --output-on-failure --build-config ${{ matrix.build_type }}
+
+  tsan:
+    # The generic pool's tests under ThreadSanitizer. test/tsan.supp says
+    # what is suppressed and why.
+    name: Clang ThreadSanitizer
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install LLVM/Clang 23
+      run: |
+        wget https://apt.llvm.org/llvm.sh
+        chmod u+x llvm.sh
+        sudo ./llvm.sh 23 all
+        sudo apt-get install -y ninja-build
+
+    - name: Configure CMake
+      shell: bash
+      run: |
+        for attempt in 1 2 3 4; do
+          cmake -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ \
+            -DCMAKE_C_COMPILER=/usr/lib/llvm-23/bin/clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS=-fsanitize=thread \
+            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
+            -DPSI_SWEATER_IMPL=generic \
+            -S . && exit 0
+          rm -rf build
+          sleep $(( attempt * 20 ))
+        done
+        exit 1
+
+    - name: Build
+      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test
+
+    - name: Test
+      working-directory: build/test
+      env:
+        TSAN_OPTIONS: suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1 second_deadlock_stack=1
+      run: |
+        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test; do
+          ./$t --gtest_brief=1 || exit 1
+        done

@@ -1,0 +1,15 @@
+# ThreadSanitizer suppressions for the tests of the generic pool.
+#
+# moodycamel::ConcurrentQueue, explicit producers: a producer writes an item
+# into a slot that a consumer moved an earlier item out of. The consumer marks
+# the slot empty with a release store; the producer reads the empty marks with
+# relaxed loads and then issues std::atomic_thread_fence( acquire ) before it
+# reuses the block (Block::is_empty() in concurrentqueue.h). That fence orders
+# the two accesses, but ThreadSanitizer does not model stand-alone fences, so
+# it reports the consumer's move-out and the producer's move-in as a race. Every report
+# of the tests on master was of this one kind: the write in
+# ExplicitProducer::enqueue against the earlier read or write in
+# ExplicitProducer::dequeue, on a block of the queue.
+# The pattern is matched against the frames of both accesses, so it also
+# hides a real race inside the move of an item while it is being enqueued.
+race:moodycamel::ConcurrentQueue*::ExplicitProducer::enqueue
