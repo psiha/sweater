@@ -737,8 +737,17 @@ private:
     // item: executing_ does (see enqueue_on()).
     void set_idle             ( hardware_concurrency_t worker_index ) noexcept; // followed by a fence
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
+    bool leave_idle           ( hardware_concurrency_t worker_index ) noexcept; // whether it was still in the set (not claimed)
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
     void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+#   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    // A spread that asks for idle workers names its slot in open_spread_. A
+    // worker that spins for work waits for a signal or for a new value there:
+    // it returns the slot to join, or nullptr once it was signalled (or slept
+    // and was woken).
+    void          announce_spread( spread_slot & ) noexcept;
+    spread_slot * spin_for_work  ( thrd_lite::semaphore & event, std::uint64_t & seen ) noexcept;
+#   endif
 
     hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
     bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
@@ -767,10 +776,24 @@ private:
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // The idle set: the workers are divided into groups, each in a word of
     // its own cache line, so that workers that run out of work at the same
-    // time (the end of a spread) do not all update the same line.
-    static constexpr hardware_concurrency_t idle_group{ 16 };
+    // time (the end of a spread) do not all update the same line, nor do the
+    // spinning workers that join a spread at the same time and leave the set
+    // (see spin_for_work()). With 16 workers to a line, 15 helpers that left
+    // the set at once took about 2 us longer to join a spread of 16 iterations
+    // of 1.3 us each on a 16 core AMD Zen 5 machine than with 4 to a line (7.7
+    // against 5.6 us per spread); with one worker to a line it was 5.6 us too.
+    static constexpr hardware_concurrency_t idle_group{ 4 };
     struct alignas( thrd_lite::destructive_interference_size ) idle_word { std::atomic<std::uint64_t> bits{ 0 }; };
     std::unique_ptr<idle_word[]> idle_;
+#   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    // The slot of the spread that last asked for idle workers, with a count
+    // of that slot's spreads above it: a worker that spins for work watches
+    // it and joins that spread without waiting for an invite (see
+    // spin_for_work()). On a line of its own: it changes once per spread and
+    // the spinning workers read it all the time.
+    alignas( thrd_lite::destructive_interference_size )
+    std::atomic<std::uint64_t> open_spread_{ 0 };
+#   endif
 #endif
 
     /// \todo Further queue refinements.
