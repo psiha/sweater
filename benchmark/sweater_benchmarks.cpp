@@ -13,8 +13,10 @@
 ///   flat loops            1024 x 1 us, one empty iteration per thread, and a
 ///                         memory bound body (STREAM triad) over three array sizes
 ///   dispatch latency      one fired task: time to its start and to the caller
-///                         seeing it done; dispatch() with a future; both again
-///                         after the pool slept; a burst fired at a sleeping pool
+///                         seeing it done; dispatch() with a future, and
+///                         dispatch_lite() with its heap slot and with a slot
+///                         of the caller; both again after the pool slept; a
+///                         burst fired at a sleeping pool
 ///
 /// TODO (cases that need what is not on master yet):
 ///   - the hop latency of `co_await shop.schedule()`, one coroutine and 64
@@ -131,7 +133,7 @@ namespace
 
     void print_header()
     {
-        std::printf( "%-22s %-24s %7s %12s %12s %8s  %s\n", "case", "size", "threads", "median", "min", "spread", "note" );
+        std::printf( "%-24s %-24s %7s %12s %12s %8s  %s\n", "case", "size", "threads", "median", "min", "spread", "note" );
     }
 
     void report( char const * const name, std::string const & size, std::vector<double> runs, std::string const & note = {} )
@@ -140,7 +142,7 @@ namespace
         auto const median{ ( runs[ ( runs.size() - 1 ) / 2 ] + runs[ runs.size() / 2 ] ) / 2 };
         auto const min   { runs.front() };
         auto const max   { runs.back () };
-        std::printf( "%-22s %-24s %7u %12s %12s %7.1f%%  %s\n",
+        std::printf( "%-24s %-24s %7u %12s %12s %7.1f%%  %s\n",
             name, size.c_str(), g_threads, format_duration( median ).c_str(), format_duration( min ).c_str(),
             median > 0 ? ( max - min ) / median * 100 : 0.0, note.c_str() );
         std::fflush( stdout );
@@ -469,6 +471,40 @@ namespace
         report( "dispatch_roundtrip", "dispatch() + get()", runs, "per task, with the future" );
     }
 
+    void bench_dispatch_lite()
+    {
+        auto const batch{ pick( 50u, 2000u, 20000u ) };
+        auto const runs{ measure( [&]
+        {
+            auto const t0{ clk::now() };
+            int sum{ 0 };
+            for ( unsigned i{ 0 }; i < batch; ++i ) { sum += g_shop->dispatch_lite( []() noexcept { return 1; } ).get(); }
+            check( sum == static_cast<int>( batch ), "dispatch_lite" );
+            return seconds_since( t0 ) / batch;
+        } ) };
+        report( "dispatch_lite_roundtrip", "dispatch_lite() + get()", runs, "per task, with the heap slot" );
+    }
+
+    // The result goes into a slot on this stack frame, reused by every task.
+    void bench_dispatch_slot()
+    {
+        auto const batch{ pick( 50u, 2000u, 20000u ) };
+        psi::thrd_lite::result_slot<int> slot;
+        auto const runs{ measure( [&]
+        {
+            auto const t0{ clk::now() };
+            int sum{ 0 };
+            for ( unsigned i{ 0 }; i < batch; ++i )
+            {
+                g_shop->dispatch_lite( slot, []() noexcept { return 1; } );
+                sum += slot.get();
+            }
+            check( sum == static_cast<int>( batch ), "dispatch_slot" );
+            return seconds_since( t0 ) / batch;
+        } ) };
+        report( "dispatch_slot_roundtrip", "slot + get()", runs, "per task, with the caller's slot" );
+    }
+
     // `burst` tiny tasks fired at once at a pool that has been idle: the time until all of them have run.
     void bench_idle_burst()
     {
@@ -500,21 +536,23 @@ namespace
     struct bench_case { char const * name; void (*run)(); };
     constexpr bench_case cases[]
     {
-        { "fib"                   , &bench_fib                 },
-        { "skynet"                , &bench_skynet              },
-        { "nqueens"               , &bench_nqueens             },
-        { "matmul"                , &bench_matmul              },
-        { "tree_coarse"           , &bench_tree_coarse         },
-        { "tree_empty"            , &bench_tree_empty          },
-        { "loop_1us"              , &bench_loop_1us            },
-        { "loop_empty"            , &bench_loop_empty          },
-        { "loop_triad"            , &bench_loop_triad          },
-        { "fire_to_start"         , &bench_fire_to_start       },
-        { "fire_roundtrip"        , &bench_fire_roundtrip      },
-        { "fire_to_start_cold"    , &bench_fire_cold_to_start  },
-        { "fire_roundtrip_cold"   , &bench_fire_cold_roundtrip },
-        { "dispatch_roundtrip"    , &bench_dispatch            },
-        { "idle_burst"            , &bench_idle_burst          },
+        { "fib"                    , &bench_fib                 },
+        { "skynet"                 , &bench_skynet              },
+        { "nqueens"                , &bench_nqueens             },
+        { "matmul"                 , &bench_matmul              },
+        { "tree_coarse"            , &bench_tree_coarse         },
+        { "tree_empty"             , &bench_tree_empty          },
+        { "loop_1us"               , &bench_loop_1us            },
+        { "loop_empty"             , &bench_loop_empty          },
+        { "loop_triad"             , &bench_loop_triad          },
+        { "fire_to_start"          , &bench_fire_to_start       },
+        { "fire_roundtrip"         , &bench_fire_roundtrip      },
+        { "fire_to_start_cold"     , &bench_fire_cold_to_start  },
+        { "fire_roundtrip_cold"    , &bench_fire_cold_roundtrip },
+        { "dispatch_roundtrip"     , &bench_dispatch            },
+        { "dispatch_lite_roundtrip", &bench_dispatch_lite       },
+        { "dispatch_slot_roundtrip", &bench_dispatch_slot       },
+        { "idle_burst"             , &bench_idle_burst          },
     };
 
     bool selected( std::string_view const only, std::string_view const name )
