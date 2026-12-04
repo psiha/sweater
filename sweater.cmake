@@ -244,6 +244,16 @@ target_include_directories( psi_sweater PUBLIC "${CMAKE_CURRENT_LIST_DIR}/includ
 if ( build_SOURCE_DIR )
     target_include_directories( psi_sweater PUBLIC "${build_SOURCE_DIR}/include" ) # PSI_COLD
 endif()
+# Psi.Err (fallible_result, the result of start_long_task()): a CPM/FetchContent
+# population (err_SOURCE_DIR) or a sibling submodule (host layout:
+# deps/psiha/err); a host that already has it on the include path needs
+# neither.
+set( _sweater_err_sibling "${CMAKE_CURRENT_LIST_DIR}/../err/include" )
+if ( err_SOURCE_DIR AND EXISTS "${err_SOURCE_DIR}/include/psi/err/fallible_result.hpp" )
+    target_include_directories( psi_sweater PUBLIC "${err_SOURCE_DIR}/include" )
+elseif ( EXISTS "${_sweater_err_sibling}/psi/err/fallible_result.hpp" )
+    target_include_directories( psi_sweater PUBLIC "${_sweater_err_sibling}" )
+endif()
 if ( PSI_SWEATER_LIBUV_INCLUDE_DIR )
     target_include_directories( psi_sweater PRIVATE "${PSI_SWEATER_LIBUV_INCLUDE_DIR}" )
 endif()

@@ -320,10 +320,11 @@ public:
     /// its own (see detail::gcd_long_task_queue), so that the task does not
     /// take a share of the width of the global queues that the short work and
     /// the spreads run on (see long_task.hpp). The work is invoked with a
-    /// std::stop_token if it takes one. Returns an empty handle when the queue
-    /// or the group cannot be created.
+    /// std::stop_token if it takes one. Returns the handle, or the error
+    /// (long_task_error) when the queue or the group cannot be created (see
+    /// long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::gcd_long_task_queue>( std::forward<F>( work ) );
     }

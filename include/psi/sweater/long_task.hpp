@@ -42,6 +42,14 @@
 /// plus the shared state of the task's std::stop_source), so nothing stays
 /// behind.
 ///
+/// start_long_task() returns a long_task_result (psi::err's fallible_result):
+/// the handle, or the reason the task could not be started. A result that is
+/// not checked throws that error as soon as it is used or destroyed, so a
+/// caller that has no use for the handle's absence just writes
+///     long_task task{ shop::start_long_task( work ) };
+/// and gets an exception (std::system_error) when the start fails; one that
+/// can go on without the task asks the result first.
+///
 /// A long task is not counted by in_flight_count() or wait_until_idle(),
 /// which are for the short work of fire_and_forget(): a task that runs for the
 /// whole life of a process would keep them from ever reporting idle.
@@ -60,14 +68,18 @@
 //------------------------------------------------------------------------------
 #include "detail/config.hpp"
 
+#include <psi/err/fallible_result.hpp>
+
 #include <boost/assert.hpp>
 #include <boost/core/no_exceptions_support.hpp>
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <new>
 #include <stop_token>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -77,6 +89,24 @@ namespace psi::sweater
 //------------------------------------------------------------------------------
 
 class long_task;
+
+/// Why a long task could not be started.
+enum class long_task_error : std::uint8_t
+{
+    out_of_memory, // the task's allocation, or the shared state of its stop token, failed
+    cannot_start   // the system did not give the task a thread (or a pool object, or a queue)
+};
+
+/// What psi::err throws for a long_task_error that nobody checked.
+[[ nodiscard, gnu::cold ]] inline std::system_error make_exception( long_task_error const error )
+{
+    switch ( error )
+    {
+        case long_task_error::out_of_memory: return std::system_error{ std::make_error_code( std::errc::not_enough_memory           ), "psi::sweater: no memory for a long task" };
+        case long_task_error::cannot_start : return std::system_error{ std::make_error_code( std::errc::resource_unavailable_try_again ), "psi::sweater: a long task could not be started" };
+    }
+    std::unreachable();
+}
 
 namespace detail
 {
@@ -190,13 +220,6 @@ namespace detail
         static long_task make( long_task_state & state, std::stop_source && stop_source ) noexcept;
     };
 
-    // The part of every shop's start_long_task() that does not depend on the
-    // platform: builds the task's allocation with the work's function object
-    // and the Runner, and starts it through Runner::start(). Work that does
-    // not start is destroyed without running, here on the calling thread, and
-    // the returned handle is empty.
-    template <typename Runner, typename F>
-    long_task start_long_task( F && work ) noexcept( nothrow_long_task_construction<F> );
 } // namespace detail
 
 /// The handle of a long task (see the top of this file). Movable, not
@@ -209,7 +232,7 @@ namespace detail
 class [[ nodiscard ]] long_task
 {
 public:
-    /// An empty handle: no task, as returned when a task could not be started.
+    /// An empty handle: no task.
     long_task() noexcept = default;
 
     long_task( long_task && other ) noexcept
@@ -233,8 +256,8 @@ public:
     /// Asks the work to stop and waits for it to end, as std::jthread does.
     ~long_task() noexcept { stop_and_wait(); }
 
-    /// Whether the handle holds a task: false when it could not be started, or
-    /// once wait() returned.
+    /// Whether the handle holds a task: false for a default constructed or
+    /// moved from handle, or once wait() returned.
     explicit operator bool() const noexcept { return p_state_ != nullptr; }
 
     /// Asks the work to stop: sets the stop token the work took, and runs the
@@ -291,8 +314,23 @@ private:
     std::stop_source          stop_source_{ std::nostopstate };
 }; // class long_task
 
+/// What start_long_task() returns: the handle of the started task, or the
+/// error. Used as psi::err's fallible_result is: a result that is not checked
+/// throws its error when it is used or destroyed. Check it with
+/// `if ( !std::move( result ) )`, or take the handle out with
+/// `long_task task{ std::move( result ) }` (or by initialising it with the
+/// call) to have the error thrown.
+using long_task_result = err::fallible_result<long_task, long_task_error>;
+
+namespace detail
+{
+/// The part of every shop's start_long_task() that does not depend on the
+/// platform: builds the task's allocation with the work's function object
+/// and the Runner, and starts it through Runner::start(). Work that does not
+/// start is destroyed without running, here on the calling thread, and the
+/// result holds the error.
 template <typename Runner, typename F>
-long_task detail::start_long_task( F && work ) noexcept( nothrow_long_task_construction<F> )
+long_task_result start_long_task( F && work ) noexcept( nothrow_long_task_construction<F> )
 {
     using Work  = std::decay_t<F>;
     using Block = long_task_block<Runner, Work>;
@@ -306,13 +344,13 @@ long_task detail::start_long_task( F && work ) noexcept( nothrow_long_task_const
     }
     BOOST_CATCH( ... )
     {
-        return {};
+        return long_task_error::out_of_memory;
     }
     BOOST_CATCH_END
 
     auto * const p_block{ new ( std::nothrow ) Block( stop_source.get_token() ) };
     if ( PSI_UNLIKELY( !p_block ) )
-        return {};
+        return long_task_error::out_of_memory;
     {
         struct free_on_throw
         {
@@ -327,15 +365,16 @@ long_task detail::start_long_task( F && work ) noexcept( nothrow_long_task_const
     {
         std::destroy_at( &p_block->work );
         delete p_block;
-        return {};
+        return long_task_error::cannot_start;
     }
     return long_task_access::make( *p_block, std::move( stop_source ) );
 }
 
-inline long_task detail::long_task_access::make( long_task_state & state, std::stop_source && stop_source ) noexcept
+inline long_task long_task_access::make( long_task_state & state, std::stop_source && stop_source ) noexcept
 {
     return long_task{ state, std::move( stop_source ) };
 }
+} // namespace detail
 
 //------------------------------------------------------------------------------
 } // namespace psi::sweater

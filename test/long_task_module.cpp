@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <stop_token>
+#include <utility>
 
 #ifdef _WIN32
 #   define SWEATER_TEST_MODULE_EXPORT extern "C" __declspec( dllexport )
@@ -30,16 +31,17 @@ namespace
 SWEATER_TEST_MODULE_EXPORT bool sweater_long_task_module_start() noexcept
 {
     started.store( false );
-    task = psi::sweater::shop::start_long_task( []( std::stop_token const token ) noexcept
+    auto result{ psi::sweater::shop::start_long_task( []( std::stop_token const token ) noexcept
     {
         std::atomic<bool> stop{ false };
         std::stop_callback const wake{ token, [ &stop ]() noexcept { stop.store( true ); stop.notify_all(); } };
         started.store( true );
         started.notify_all();
         stop.wait( false );
-    } );
-    if ( !task )
+    } ) };
+    if ( !std::move( result ) )
         return false;
+    task = *std::move( result );
     started.wait( false );
     return true;
 }

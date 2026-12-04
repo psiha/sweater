@@ -40,6 +40,7 @@ using test_shop = psi::sweater::shop;
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -126,6 +127,13 @@ namespace
     // minutes rather than at the timeout of ctest.
     constexpr auto patience{ 60s };
 
+    // The handle of a started task. A start that fails throws.
+    template <typename F>
+    psi::sweater::long_task start_task( F && work )
+    {
+        return *test_shop::start_long_task( std::forward<F>( work ) );
+    }
+
     template <typename Predicate>
     bool eventually( Predicate && predicate )
     {
@@ -193,7 +201,7 @@ TEST( LongTask, RunsOnAnotherThreadAndWaitReturnsAfterItsEnd )
 {
     std::atomic<bool>            ran{ false };
     std::atomic<std::thread::id> runner{};
-    auto task{ test_shop::start_long_task( [ & ]() noexcept
+    auto task{ start_task( [ & ]() noexcept
     {
         runner.store( std::this_thread::get_id() );
         std::this_thread::sleep_for( 50ms );
@@ -212,7 +220,7 @@ TEST( LongTask, StopRequestReachesTheWork )
 {
     test_shop shop;
     std::atomic<bool> running{ false };
-    auto task{ shop.start_long_task( [ & ]( std::stop_token const token ) noexcept
+    auto task{ start_task( [ & ]( std::stop_token const token ) noexcept
     {
         running.store( true );
         while ( !token.stop_requested() )
@@ -237,7 +245,7 @@ TEST( LongTask, StopCallbackWakesBlockedWork )
 {
     std::atomic<int> started{ 0 };
     std::atomic<int> ended  { 0 };
-    auto task{ test_shop::start_long_task( blocks_until_stopped{ &started, &ended } ) };
+    auto task{ start_task( blocks_until_stopped{ &started, &ended } ) };
     ASSERT_TRUE( task );
     ASSERT_TRUE( eventually( [ & ] { return started.load() == 1; } ) );
     std::this_thread::sleep_for( 20ms );
@@ -257,7 +265,7 @@ TEST( LongTask, StopRequestFromAnotherThreadWhileTheOwnerWaits )
         std::atomic<int>  started{ 0 }, ended{ 0 };
         std::atomic<bool> owner_returned{ false };
         std::atomic<int>  tokens_not_stopped{ 0 };
-        auto task{ test_shop::start_long_task( blocks_until_stopped{ &started, &ended } ) };
+        auto task{ start_task( blocks_until_stopped{ &started, &ended } ) };
         ASSERT_TRUE( task );
         ASSERT_TRUE( eventually( [ & ] { return started.load() == 1; } ) );
         std::thread stopper{ [ & ]() noexcept
@@ -283,7 +291,7 @@ TEST( LongTask, DestructorStopsAndWaits )
 {
     std::atomic<bool> stopped_and_ended{ false };
     {
-        auto task{ test_shop::start_long_task( [ & ]( std::stop_token const token ) noexcept
+        auto task{ start_task( [ & ]( std::stop_token const token ) noexcept
         {
             while ( !token.stop_requested() )
                 std::this_thread::sleep_for( 1ms );
@@ -298,7 +306,7 @@ TEST( LongTask, DestructorStopsAndWaits )
 TEST( LongTask, WaitReturnsOnlyOnceTheWorkIsDestroyed )
 {
     std::atomic<bool> destroyed{ false };
-    auto task{ test_shop::start_long_task( slow_to_destroy{ destroyed } ) };
+    auto task{ start_task( slow_to_destroy{ destroyed } ) };
     ASSERT_TRUE( task );
     task.wait();
     EXPECT_TRUE( destroyed.load() );
@@ -331,7 +339,7 @@ namespace
 TEST( LongTask, WaitReturnsOnlyOnceTheThreadHasExited )
 {
     thread_exit_done.store( false );
-    auto task{ test_shop::start_long_task( []() noexcept { at_thread_exit.armed = true; } ) };
+    auto task{ start_task( []() noexcept { at_thread_exit.armed = true; } ) };
     ASSERT_TRUE( task );
     task.wait();
     EXPECT_TRUE( thread_exit_done.load() );
@@ -341,11 +349,11 @@ TEST( LongTask, WaitReturnsOnlyOnceTheThreadHasExited )
 TEST( LongTask, MoveAssignmentEndsTheTaskItReplaces )
 {
     std::atomic<int> first_started{ 0 }, first_ended{ 0 }, second_started{ 0 }, second_ended{ 0 };
-    auto task{ test_shop::start_long_task( blocks_until_stopped{ &first_started, &first_ended } ) };
+    auto task{ start_task( blocks_until_stopped{ &first_started, &first_ended } ) };
     ASSERT_TRUE( task );
     ASSERT_TRUE( eventually( [ & ] { return first_started.load() == 1; } ) );
 
-    task = test_shop::start_long_task( blocks_until_stopped{ &second_started, &second_ended } );
+    task = start_task( blocks_until_stopped{ &second_started, &second_ended } );
     EXPECT_EQ( first_ended.load(), 1 ); // stopped and waited for by the assignment
     ASSERT_TRUE( task );
     ASSERT_TRUE( eventually( [ & ] { return second_started.load() == 1; } ) );
@@ -375,7 +383,7 @@ namespace
         std::vector<psi::sweater::long_task> tasks;
         for ( int i{ 0 }; i < count; ++i )
         {
-            tasks.push_back( shop.start_long_task( blocks_until_stopped{ &started, &ended } ) );
+            tasks.push_back( start_task( blocks_until_stopped{ &started, &ended } ) );
             ASSERT_TRUE( tasks.back() );
         }
         ASSERT_TRUE( eventually( [ & ] { return started.load() == count; } ) ) << started.load() << " of " << count << " started";
@@ -454,7 +462,7 @@ TEST( LongTask, TasksBlockedOnOneSharedObjectStartPromptly )
     std::vector<psi::sweater::long_task> tasks;
     for ( int i{ 0 }; i < count; ++i )
     {
-        tasks.push_back( test_shop::start_long_task( blocks_on_a_shared_flag{ &flag, &started } ) );
+        tasks.push_back( start_task( blocks_on_a_shared_flag{ &flag, &started } ) );
         ASSERT_TRUE( tasks.back() );
     }
     auto const deadline{ std::chrono::steady_clock::now() + promptly };
@@ -469,7 +477,7 @@ TEST( LongTask, TasksBlockedOnOneSharedObjectStartPromptly )
 TEST( LongTask, IsNotCountedAsWorkInFlight )
 {
     std::atomic<int> started{ 0 }, ended{ 0 };
-    auto task{ test_shop::start_long_task( blocks_until_stopped{ &started, &ended } ) };
+    auto task{ start_task( blocks_until_stopped{ &started, &ended } ) };
     ASSERT_TRUE( task );
     ASSERT_TRUE( eventually( [ & ] { return started.load() == 1; } ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( patience ) );
@@ -480,7 +488,7 @@ TEST( LongTask, IsNotCountedAsWorkInFlight )
 TEST( LongTask, WorkThatTakesNoStopToken )
 {
     std::atomic<bool> ran{ false };
-    auto task{ test_shop::start_long_task( [ &ran ]() noexcept { ran.store( true ); } ) };
+    auto task{ start_task( [ &ran ]() noexcept { ran.store( true ); } ) };
     ASSERT_TRUE( task );
     task.wait();
     EXPECT_TRUE( ran.load() );
@@ -492,7 +500,7 @@ TEST( LongTask, NothingIsLeftBehind )
 
     std::atomic<bool> ran{ false };
     {
-        auto task{ test_shop::start_long_task( counted_work{ &ran } ) };
+        auto task{ start_task( counted_work{ &ran } ) };
         ASSERT_TRUE( task );
         EXPECT_EQ( counted_allocations.load(), 1 ); // the state, the runner and the work: one allocation
         task.wait();
@@ -502,7 +510,7 @@ TEST( LongTask, NothingIsLeftBehind )
 
     ran.store( false );
     {
-        auto task{ test_shop::start_long_task( counted_work{ &ran } ) };
+        auto task{ start_task( counted_work{ &ran } ) };
         ASSERT_TRUE( task );
         ASSERT_TRUE( eventually( [ & ] { return task.finished(); } ) );
         EXPECT_EQ( counted_allocations.load(), 1 ); // the task has ended, but its handle has not waited yet
@@ -531,13 +539,43 @@ TEST( LongTask, AFailedStartDestroysTheWorkWithoutRunningIt )
         slow_to_destroy destroy;
         void operator()( std::stop_token const token ) noexcept { counted( token ); }
     };
-    auto task{ psi::sweater::detail::start_long_task<refusing_runner>( work_that_must_not_run{ counted_work{ &ran }, slow_to_destroy{ destroyed } } ) };
-    EXPECT_FALSE( task );
-    EXPECT_TRUE ( task.finished() );
-    EXPECT_FALSE( task.get_stop_token().stop_possible() );
+    auto result{ psi::sweater::detail::start_long_task<refusing_runner>( work_that_must_not_run{ counted_work{ &ran }, slow_to_destroy{ destroyed } } ) };
+    EXPECT_FALSE( std::move( result ) ); // checking the result keeps it from throwing
     EXPECT_FALSE( ran.load() );
     EXPECT_TRUE ( destroyed.load() );
     EXPECT_EQ   ( counted_allocations.load(), 0 );
+}
+
+// A failed start that is not checked throws when the handle is taken from it.
+TEST( LongTask, AFailedStartThrowsWhenItIsNotChecked )
+{
+    std::atomic<bool> ran      { false };
+    std::atomic<bool> destroyed{ false };
+    struct work_that_must_not_run
+    {
+        counted_work    counted;
+        slow_to_destroy destroy;
+        void operator()( std::stop_token const token ) noexcept { counted( token ); }
+    };
+    try
+    {
+        auto task{ *psi::sweater::detail::start_long_task<refusing_runner>( work_that_must_not_run{ counted_work{ &ran }, slow_to_destroy{ destroyed } } ) };
+        FAIL() << "the failed start did not throw";
+    }
+    catch ( std::system_error const & error )
+    {
+        EXPECT_TRUE( error.code() == std::errc::resource_unavailable_try_again );
+    }
+    EXPECT_FALSE( ran.load() );
+    EXPECT_TRUE ( destroyed.load() );
+    EXPECT_EQ   ( counted_allocations.load(), 0 );
+}
+
+TEST( LongTask, TheErrorsOfAStartAreThrownAsSystemErrors )
+{
+    using psi::sweater::long_task_error;
+    EXPECT_TRUE( make_exception( long_task_error::out_of_memory ).code() == std::errc::not_enough_memory );
+    EXPECT_TRUE( make_exception( long_task_error::cannot_start ).code() == std::errc::resource_unavailable_try_again );
 }
 
 // Tasks that end at once, waited for at once or dropped at once.
@@ -548,11 +586,11 @@ TEST( LongTask, ManyShortTasks )
     constexpr int count{ 500 };
     for ( int i{ 0 }; i < count; ++i )
     {
-        auto task{ test_shop::start_long_task( [ &runs ]() noexcept { runs.fetch_add( 1 ); } ) };
+        auto task{ start_task( [ &runs ]() noexcept { runs.fetch_add( 1 ); } ) };
         ASSERT_TRUE( task );
         if ( i % 2 )
             task.wait();
-        auto counted{ test_shop::start_long_task( counted_work{ &ran } ) };
+        auto counted{ start_task( counted_work{ &ran } ) };
         ASSERT_TRUE( counted );
     }
     EXPECT_EQ( runs.load(), count );
@@ -562,9 +600,9 @@ TEST( LongTask, ManyShortTasks )
 TEST( LongTask, StartedFromALongTask )
 {
     std::atomic<bool> inner_ran{ false };
-    auto outer{ test_shop::start_long_task( [ & ]() noexcept
+    auto outer{ start_task( [ & ]() noexcept
     {
-        auto inner{ test_shop::start_long_task( [ & ]() noexcept { inner_ran.store( true ); } ) };
+        auto inner{ start_task( [ & ]() noexcept { inner_ran.store( true ); } ) };
         if ( inner )
             inner.wait();
     } ) };
@@ -582,7 +620,7 @@ TEST( LongTaskDeathTest, WorkThatWaitsForItsOwnTaskTerminates )
     {
         std::atomic<bool>                       handle_stored{ false };
         std::optional<psi::sweater::long_task> task;
-        task.emplace( test_shop::start_long_task( [ & ]() noexcept
+        task.emplace( start_task( [ & ]() noexcept
         {
             handle_stored.wait( false );
             task.reset();
@@ -605,7 +643,7 @@ TEST( LongTask, AnEmptyHandle )
     task.wait();
     EXPECT_FALSE( task );
 
-    auto started{ test_shop::start_long_task( []() noexcept {} ) };
+    auto started{ start_task( []() noexcept {} ) };
     ASSERT_TRUE( started );
     auto moved{ std::move( started ) };
     started.wait(); // moved from: nothing to wait for
