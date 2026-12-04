@@ -72,6 +72,7 @@ namespace events
     WEAK void spread_end               ( hardware_concurrency_t /*helpers*/         , bool /*caller_used*/                                 ) noexcept {}
     WEAK void spread_without_slot      (                                          std::uint32_t /*iterations*/                             ) noexcept {}
     WEAK void spread_invite            ( hardware_concurrency_t /*workers*/                                                                ) noexcept {}
+    WEAK void alone_claims_decided     ( std::chrono::nanoseconds /*alone_for*/, bool /*larger_claims*/                                    ) noexcept {}
 
     WEAK void worker_thread_init       ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
 
@@ -767,7 +768,14 @@ void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t 
         claimed();
         if ( alone_on_a_busy_pool ) [[ unlikely ]]
         {
-            if ( helpers.load( std::memory_order_relaxed ) || ( ( claim == 1 ) && ( std::chrono::steady_clock::now() - alone_since > alone_short_piece ) ) )
+            auto keep_to_one{ helpers.load( std::memory_order_relaxed ) != 0 };
+            if ( !keep_to_one && ( claim == 1 ) )
+            {
+                auto const alone_for{ std::chrono::steady_clock::now() - alone_since };
+                keep_to_one = ( alone_for > alone_short_piece );
+                events::alone_claims_decided( std::chrono::duration_cast<std::chrono::nanoseconds>( alone_for ), !keep_to_one );
+            }
+            if ( keep_to_one )
             {
                 claim                = 1;
                 alone_on_a_busy_pool = false;

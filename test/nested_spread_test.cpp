@@ -52,13 +52,23 @@ namespace test_events
     constinit thread_local bool let_through  { false };
     std::atomic<unsigned>       held         { 0     }; // threads held up right now
     constexpr auto              hold_for     { std::chrono::milliseconds{ 300 } };
+    // What this thread's last spread decided about claiming in larger steps
+    // while alone.
+    constinit thread_local bool larger_claims_decided{ false };
+    constinit thread_local bool larger_claims        { false };
 } // namespace test_events
 namespace events
 {
     void spread_without_slot( std::uint32_t          iterations   ) noexcept;
     void worker_sleep_end   ( hardware_concurrency_t worker_index ) noexcept;
     void spread_invite      ( hardware_concurrency_t workers      ) noexcept;
+    void alone_claims_decided( std::chrono::nanoseconds alone_for, bool larger_claims ) noexcept;
 
+    void alone_claims_decided( std::chrono::nanoseconds /*alone_for*/, bool const larger_claims ) noexcept
+    {
+        test_events::larger_claims_decided = true;
+        test_events::larger_claims         = larger_claims;
+    }
     void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
     void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
     void spread_invite      ( hardware_concurrency_t workers          ) noexcept
@@ -1664,20 +1674,41 @@ TEST( NestedSpread, AnOutsideCallerDoesNotWaitForABusyPool )
 // nobody joins it, up to the shares of four participants (16 pieces): a spread
 // of 64 iterations per participant then takes about one claim for every four
 // participants instead of four claims per participant.
+// The caller decides on that after its first piece, from how long it has been
+// alone (a preemption counts), so each spread is judged by what the caller
+// itself decided: every spread in which it chose the larger claims must stay
+// within the limit, and the spreads where it did not (a slowed down one) say
+// nothing and are not counted.
 TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 1 )
         GTEST_SKIP() << "needs a worker thread";
 
-    auto const                 participants{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
-    auto const                 iterations  { participants * 64 };
-    iteration_counts           counts{ iterations };
-    std::atomic<std::uint32_t> pieces{ 0 };
-    std::atomic<bool>          alone { true };
-    std::atomic<std::int64_t>  first_piece_ns{ 0 };
-    std::thread::id            caller_id;
-    std::thread                caller;
+    auto const participants{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const iterations  { participants * 64 };
+    // Piece by piece the spread has 5 pieces per participant (three halving
+    // rounds and a last one of twice as many). Alone the caller takes its own
+    // piece of each halving round and then the rest of that round in
+    // growing claims, so it makes at least two claims in each of those rounds
+    // and one in the last: 7 however few participants there are.
+    constexpr std::uint32_t claims_in_the_smallest_spread{ 7 };
+    auto const              claims_allowed{ 2 * participants + claims_in_the_smallest_spread };
+    if ( 5 * participants <= claims_allowed )
+        GTEST_SKIP() << "with so few participants the claims cannot be told from piece by piece";
+    constexpr unsigned wanted_spreads{ 10 }, least_spreads{ 3 }, most_attempts{ 300 };
+#if !SWEATER_TEST_OVERRIDES_EVENTS
+    // Without the shop's event the decision cannot be read: a spread whose
+    // first piece, from the call, took under half of the 5 us that the caller
+    // allows itself surely was one in which it chose the larger claims.
+    constexpr std::int64_t surely_short_ns{ 2500 };
+#endif
+    std::atomic<unsigned> judged         { 0 }; // spreads in which the caller took the larger claims
+    std::atomic<unsigned> attempts_made  { 0 };
+    std::atomic<unsigned> over_the_limit { 0 };
+    std::atomic<unsigned> most_pieces    { 0 };
+    std::atomic<unsigned> wrong_runs     { 0 };
+    std::thread           caller;
     ASSERT_TRUE( settles( work_shop ) );
     auto const pool_was_taken
     {
@@ -1691,17 +1722,41 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
                 {
                     [&]
                     {
-                        caller_id = std::this_thread::get_id();
-                        work_shop.spread_the_sweat( iterations, [&]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                        auto const caller_id{ std::this_thread::get_id() };
+                        for ( auto attempt{ 0u }; ( attempt < most_attempts ) && ( judged.load() < wanted_spreads ); ++attempt )
                         {
-                            if ( std::this_thread::get_id() != caller_id )
-                                alone.store( false, std::memory_order_relaxed );
-                            auto const began{ std::chrono::steady_clock::now() };
-                            auto const first{ pieces.fetch_add( 1, std::memory_order_relaxed ) == 0 };
-                            counts.ran( start, end );
-                            if ( first )
-                                first_piece_ns.store( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - began ).count(), std::memory_order_relaxed );
-                        } );
+                            iteration_counts           counts{ iterations };
+                            std::atomic<std::uint32_t> pieces{ 0 };
+                            std::atomic<bool>          alone { true };
+                            std::atomic<std::int64_t>  first_piece_end_ns{ 0 };
+                            auto const                 called{ std::chrono::steady_clock::now() };
+#if SWEATER_TEST_OVERRIDES_EVENTS
+                            test_events::larger_claims_decided = false;
+#endif
+                            work_shop.spread_the_sweat( iterations, [&]( std::uint32_t const start, std::uint32_t const end ) noexcept
+                            {
+                                if ( std::this_thread::get_id() != caller_id )
+                                    alone.store( false, std::memory_order_relaxed );
+                                auto const first{ pieces.fetch_add( 1, std::memory_order_relaxed ) == 0 };
+                                counts.ran( start, end );
+                                if ( first )
+                                    first_piece_end_ns.store( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - called ).count(), std::memory_order_relaxed );
+                            } );
+                            attempts_made.fetch_add( 1, std::memory_order_relaxed );
+                            wrong_runs.fetch_add( counts.not_run_exactly_once() != 0, std::memory_order_relaxed );
+#if SWEATER_TEST_OVERRIDES_EVENTS
+                            auto const took_larger_claims{ test_events::larger_claims_decided && test_events::larger_claims };
+#else
+                            auto const took_larger_claims{ first_piece_end_ns.load() < surely_short_ns };
+#endif
+                            if ( !alone.load() || !took_larger_claims ) // a worker that became free in the meantime may have joined
+                                continue;
+                            judged.fetch_add( 1, std::memory_order_relaxed );
+                            auto const made{ pieces.load() };
+                            if ( made > most_pieces.load( std::memory_order_relaxed ) )
+                                most_pieces.store( made, std::memory_order_relaxed );
+                            over_the_limit.fetch_add( made > claims_allowed, std::memory_order_relaxed );
+                        }
                     }
                 };
                 caller.join();
@@ -1709,24 +1764,13 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
         )
     };
     ASSERT_TRUE( pool_was_taken );
-    EXPECT_EQ( counts.not_run_exactly_once(), 0u );
-    // Piece by piece the spread has 5 pieces per participant (three halving
-    // rounds and a last one of twice as many). Alone the caller takes its own
-    // piece of each halving round and then the rest of that round in
-    // growing claims, so it makes at least two claims in each of those rounds
-    // and one in the last: 7 however few participants there are.
-    constexpr std::uint32_t claims_in_the_smallest_spread{ 7 };
-    auto const              claims_allowed{ 2 * participants + claims_in_the_smallest_spread };
-    // The caller takes more pieces at a time only after a first piece that
-    // took under 5 us (a slow one, a Debug build or a preempted thread, means
-    // that a worker may be free by now), so a slow first piece proves nothing.
-    constexpr std::int64_t short_first_piece_ns{ 2000 };
-    auto const             first_piece_was_short{ first_piece_ns.load() < short_first_piece_ns };
-    if ( alone.load() && first_piece_was_short && ( 5 * participants > claims_allowed ) ) // a worker that became free in the meantime may have joined
-    {
-        EXPECT_LE( pieces.load(), claims_allowed ) << "the caller claimed piece by piece although nobody could join it";
-    }
+    EXPECT_EQ( wrong_runs.load(), 0u ) << "an iteration did not run exactly once";
+    EXPECT_EQ( over_the_limit.load(), 0u ) << "the caller claimed piece by piece although it decided on larger claims and nobody could join it; most pieces: " << most_pieces.load() << ", limit " << claims_allowed;
+    RecordProperty( "spreads_judged", static_cast<int>( judged.load() ) );
+    std::fprintf( stderr, "[   INFO   ] %u of %u spreads were alone with larger claims chosen (most pieces %u, limit %u)\n", judged.load(), attempts_made.load(), most_pieces.load(), claims_allowed );
     EXPECT_TRUE( settles( work_shop ) );
+    if ( judged.load() < least_spreads )
+        GTEST_SKIP() << "only " << judged.load() << " of " << attempts_made.load() << " spreads were run alone with larger claims chosen: the machine is too busy to tell";
 }
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 #endif // PSI_SWEATER_USE_CALLER_THREAD
