@@ -88,6 +88,9 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
+    if ( PSI_SWEATER_WITH_OUTCOME )
+        sweater_add_test( sweater_outcome_tasks_test outcome_tasks_test.cpp ) # Outcome's coroutine tasks on the pool
+    endif()
 endif()
 
 # TYPED_TEST_SUITE coverage for rw_mutex/futex_rw_mutex and their

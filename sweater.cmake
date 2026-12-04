@@ -96,6 +96,7 @@ set( sources_threading
 )
 if ( PSI_SWEATER_WITH_OUTCOME )
     list( APPEND sources_threading ${src_root}/threading/outcome_future.hpp )
+    list( APPEND sweater_sources   ${src_root}/outcome_tasks.hpp            )
 endif()
 source_group( "ThrdLite" FILES ${sources_threading} )
 list( APPEND sweater_sources ${sources_threading} )
