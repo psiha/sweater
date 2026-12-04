@@ -251,7 +251,7 @@ TEST( SweaterSmoke, AParallelismOfOneReportsAThreadItCannotCreate )
 
     struct counted
     {
-        counted( std::atomic<int> & alive ) noexcept : alive{ &alive } { alive.fetch_add( 1 ); }
+        counted( std::atomic<int> & counter ) noexcept : alive{ &counter } { counter.fetch_add( 1 ); }
         counted( counted && other ) noexcept : alive{ std::exchange( other.alive, nullptr ) } {}
         ~counted() noexcept { if ( alive ) alive->fetch_sub( 1 ); }
         std::atomic<int> * alive;

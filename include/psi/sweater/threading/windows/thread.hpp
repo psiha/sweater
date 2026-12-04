@@ -15,6 +15,8 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include "../../detail/config.hpp"
+
 #include <boost/assert.hpp>
 #include <psi/build/attributes.hpp>
 #include <windows.h>
@@ -59,7 +61,7 @@ public:
 
     static auto get_active_thread_id() noexcept { return ::GetCurrentThreadId(); }
 
-    [[gnu::optimize("Os")]]
+    PSI_SWEATER_OPTIMIZE_FOR_SIZE
     bool set_priority( priority const new_priority ) noexcept
     {
         /// \note SetThreadPriority() silently falls back to the highest

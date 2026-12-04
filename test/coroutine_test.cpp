@@ -309,7 +309,7 @@ TEST( SpreadAsync, CoroutinesOnAFullPoolAwaitDeeplyNestedSpreads )
 {
     shop pool;
     constexpr unsigned depth{ 5 };
-    auto const coroutines{ 4 * ( pool.number_of_workers() + 1 ) };
+    auto const coroutines{ 4u * ( static_cast<unsigned>( pool.number_of_workers() ) + 1 ) };
     std::vector<outcome> results( coroutines );
     std::atomic<std::uint64_t> leaves{ 0 };
     for ( auto & result : results )
@@ -334,7 +334,7 @@ TEST( SpreadAsync, AwaitedAndBlockingSpreadsFromManyThreadsMix )
     {
         callers[ t ] = std::thread{ [ &, t ]
         {
-            std::vector<std::uint32_t> hits( 257 + 31 * t, 0 );
+            std::vector<std::uint32_t> hits( 257u + 31u * static_cast<unsigned>( t ), 0 );
             for ( int round{ 0 }; round < rounds; ++round )
             {
                 std::ranges::fill( hits, 0U );

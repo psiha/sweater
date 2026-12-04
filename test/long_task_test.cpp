@@ -618,11 +618,11 @@ namespace
     {
         static std::string const path{ []
         {
-            std::string path{ SWEATER_LONG_TASK_TEST_MODULE };
+            std::string native{ SWEATER_LONG_TASK_TEST_MODULE };
 #       ifdef _WIN32
-            std::replace( path.begin(), path.end(), '/', '\\' );
+            std::replace( native.begin(), native.end(), '/', '\\' );
 #       endif
-            return path;
+            return native;
         }() };
         return path;
     }
@@ -695,7 +695,7 @@ namespace
             char path[ MAX_PATH ];
             ::GetModuleFileNameA( nullptr, path, MAX_PATH );
             std::string command_line{ std::string{ '"' } + path + "\" " + argument };
-            STARTUPINFOA        startup{ .cb = sizeof( STARTUPINFOA ) };
+            STARTUPINFOA        startup{}; startup.cb = sizeof( startup );
             PROCESS_INFORMATION process;
             if ( !::CreateProcessA( path, command_line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process ) )
                 std::abort();

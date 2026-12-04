@@ -24,12 +24,12 @@ namespace psi::sweater
 
 using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 
-chunked_spread::chunked_spread( iterations_t const iterations, iterations_t const number_of_chunks ) noexcept
+chunked_spread::chunked_spread( iterations_t const total_iterations, iterations_t const number_of_chunks ) noexcept
     :
-    iterations_per_chunk{                                      iterations / number_of_chunks   },
-    extra_iterations    { static_cast<hardware_concurrency_t>( iterations % number_of_chunks ) }
+    iterations_per_chunk{                                      total_iterations / number_of_chunks   },
+    extra_iterations    { static_cast<hardware_concurrency_t>( total_iterations % number_of_chunks ) }
 #ifndef NDEBUG
-   ,iterations          { iterations }
+   ,iterations          { total_iterations }
 #endif
 {}
 

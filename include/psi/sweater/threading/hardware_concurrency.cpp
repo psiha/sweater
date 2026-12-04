@@ -364,7 +364,7 @@ namespace
 
     millicpus read_quota_v2( char const * const dir ) noexcept
     {
-        char path[ path_size ];
+        char path[ 2 * path_size + 16 ]; // room for the longest directory (dir below) and the file name
         std::snprintf( path, sizeof( path ), "%s/cpu.max", dir );
         char value_pair[ 128 ];
         if ( !read_text( path, value_pair, sizeof( value_pair ) ) )

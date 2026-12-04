@@ -138,7 +138,7 @@ namespace
 
     private:
         std::string          name_;
-        bool                 owner_;
+        [[ maybe_unused ]] bool owner_; // only the POSIX unlink reads it
         std::vector<void *>  views_;
 #ifdef _WIN32
         HANDLE               handle_{};
@@ -171,7 +171,7 @@ namespace
             char path[ MAX_PATH ];
             ::GetModuleFileNameA( nullptr, path, MAX_PATH );
             std::string command_line{ std::string{ '"' } + path + "\" --child " + scenario + ' ' + shm.name() + ' ' + view };
-            STARTUPINFOA        startup{ .cb = sizeof( STARTUPINFOA ) };
+            STARTUPINFOA        startup{}; startup.cb = sizeof( startup );
             PROCESS_INFORMATION process;
             if ( !::CreateProcessA( path, command_line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process ) )
                 std::abort();

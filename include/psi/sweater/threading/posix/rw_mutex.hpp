@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include <psi/sweater/detail/config.hpp>
 #include <psi/sweater/threading/read_recursion_registry.hpp>
 #include <psi/sweater/threading/rw_preference.hpp>
 
@@ -42,7 +43,7 @@ class
     // (on OSX deadlock was observed when trying to use a single statically
     // initialized pthread_rwlock_t instance as an initializer for the
     // rw_mutex::lock_ member)
-    [[ clang::trivial_abi ]]
+    PSI_SWEATER_TRIVIAL_ABI
 #endif
 rw_mutex
 {
@@ -194,7 +195,7 @@ inline rw_mutex::rw_mutex( reader_preferring_t ) noexcept
 #ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
 class
 #ifdef PTHREAD_RWLOCK_INITIALIZER
-    [[ clang::trivial_abi ]] // matches the base: no new data members, so trivial relocation is preserved
+    PSI_SWEATER_TRIVIAL_ABI // matches the base: no new data members, so trivial relocation is preserved
 #endif
 reader_preferring_rw_mutex : public rw_mutex
 {

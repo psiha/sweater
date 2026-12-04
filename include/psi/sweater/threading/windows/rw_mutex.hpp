@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include <psi/sweater/detail/config.hpp>
 #include <psi/sweater/threading/read_recursion_registry.hpp>
 
 #include <boost/assert.hpp>
@@ -26,7 +27,7 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-class [[ clang::trivial_abi ]] rw_mutex
+class PSI_SWEATER_TRIVIAL_ABI rw_mutex
 {
 public:
     constexpr rw_mutex() noexcept = default;

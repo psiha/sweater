@@ -89,6 +89,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=${{ matrix.config.cxx }} \
             -DCMAKE_C_COMPILER=${{ matrix.config.cc }} \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPSI_SWEATER_STRICT_WARNINGS=ON \
             -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }} \
             -DPSI_SWEATER_IMPL=${{ matrix.config.impl }} \
             -S "${{ steps.strings.outputs.source-dir }}" && exit 0

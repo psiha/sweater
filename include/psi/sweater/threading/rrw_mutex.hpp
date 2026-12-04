@@ -137,7 +137,7 @@ class
 // bitwise-relocate objects embedding the mutex (trivial relocation is deduced from
 // trivial_abi).
 #if defined( _WIN32 ) || defined( PTHREAD_RWLOCK_INITIALIZER )
-    [[ clang::trivial_abi ]]
+    PSI_SWEATER_TRIVIAL_ABI
 #endif
 basic_rrw_mutex : public rw_mutex
 {

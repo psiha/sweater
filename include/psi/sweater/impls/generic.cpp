@@ -757,13 +757,13 @@ void shop::stack_spread::run_pieces( spread_slot & slot, hardware_concurrency_t 
             if ( first + count == pieces )
                 slot.close_to_newcomers();
         }
-        auto range{ piece_range( first ) };
+        auto claimed_range{ piece_range( first ) };
         if ( count > 1 ) [[ unlikely ]]
-            range.end = piece_range( first + count - 1 ).end;
+            claimed_range.end = piece_range( first + count - 1 ).end;
         auto   claimed{ piece };
         auto & setup  { claimed.target_as<spread_work_base>() };
-        setup.start_iteration = range.start;
-        setup.  end_iteration = range.end;
+        setup.start_iteration = claimed_range.start;
+        setup.  end_iteration = claimed_range.end;
         claimed();
         if ( alone_on_a_busy_pool ) [[ unlikely ]]
         {
@@ -860,7 +860,7 @@ static constexpr std::uint32_t spread_slots_per_worker       {  4 };
 static constexpr std::uint32_t spread_slots_for_other_threads{ 64 };
 static constexpr std::uint32_t spread_slots_looked_at        {  8 };
 
-auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_index ) noexcept
+auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_worker_index ) noexcept
 {
     /// \note PSI_SWEATER_EXACT_WORKER_SELECTION requires the worker
     /// index to be captured by the worker lambda - this makes it larger
@@ -883,14 +883,21 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
     static_assert( sizeof( void * ) == 8 );
     static std::byte /*const - MSVC '& on constant'!?*/ dummy_reference_object{};
     auto const shop_offset{ reinterpret_cast<std::byte const *>( this ) - &dummy_reference_object };
+#   ifdef BOOST_GCC // narrowing into the bit field, the assertion below checks that nothing is lost
+#       pragma GCC diagnostic push
+#       pragma GCC diagnostic ignored "-Wconversion"
+#   endif
     struct shop_and_worker_t
     {
         std:: int64_t shop_offset  : 48;
         std::uint64_t worker_index : 16;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = worker_index };
+    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
+#   ifdef BOOST_GCC
+#       pragma GCC diagnostic pop
+#   endif
     static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
     BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == worker_index );
+    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
 #elif PSI_SWEATER_EXACT_WORKER_SELECTION
     static_assert( sizeof( void * ) == 4 );
 #   ifdef _WIN32
@@ -905,10 +912,10 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
     {
         global_offset_t shop_offset  : 27;
         std::uint32_t   worker_index :  5;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = worker_index };
+    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
     static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
     BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == worker_index );
+    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
 #else
     auto const p_shop{ this };
 #endif // EWS
@@ -917,7 +924,9 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
         [=]() noexcept
         {
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            auto & parent{ const_cast< shop & >( *reinterpret_cast<shop const *>( &dummy_reference_object + shop_and_worker.shop_offset ) ) };
+            // Integer arithmetic: the offset leaves the dummy object, which pointer arithmetic may not do
+            // (and GCC rightly flags as out of bounds).
+            auto & parent{ *reinterpret_cast<shop *>( reinterpret_cast<std::uintptr_t>( &dummy_reference_object ) + static_cast<std::uintptr_t>( static_cast<std::ptrdiff_t>( shop_and_worker.shop_offset ) ) ) };
             auto const worker_index{ static_cast<hardware_concurrency_t>( shop_and_worker.worker_index ) };
 #       else
             auto & parent{ *p_shop };
@@ -1150,7 +1159,7 @@ hardware_concurrency_t shop::number_of_workers() const noexcept
 // https://web.archive.org/web/20161026022836/http://www.route32.net/2016/09/ticks-scheduling-and-confighz-overview.html
 // https://unix.stackexchange.com/questions/466722/how-to-change-the-length-of-time-slices-used-by-the-linux-cpu-scheduler
 
-[[gnu::optimize("Os")]]
+PSI_SWEATER_OPTIMIZE_FOR_SIZE
 bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
 {
 #ifdef __EMSCRIPTEN__

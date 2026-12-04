@@ -19,6 +19,22 @@
 
 #include <boost/config_ex.hpp> // BOOST_ASSUME, BOOST_LIKELY/UNLIKELY, BOOST_NOINLINE, ...
 
+// -- Size optimization of cold functions ---------------------------------------
+// Only GCC has gnu::optimize; Clang ignores it with a warning.
+#if defined( __GNUC__ ) && !defined( __clang__ )
+#   define PSI_SWEATER_OPTIMIZE_FOR_SIZE [[gnu::optimize("Os")]]
+#else
+#   define PSI_SWEATER_OPTIMIZE_FOR_SIZE
+#endif
+
+// -- Trivial relocation --------------------------------------------------------
+// Only Clang knows clang::trivial_abi; GCC warns about the unknown attribute.
+#ifdef __clang__
+#   define PSI_SWEATER_TRIVIAL_ABI [[ clang::trivial_abi ]]
+#else
+#   define PSI_SWEATER_TRIVIAL_ABI
+#endif
+
 // ── Branch prediction hints ───────────────────────────────────────────────────
 #if __has_builtin( __builtin_expect )
 #   define PSI_LIKELY(x)   __builtin_expect( !!(x), 1 )

@@ -14,6 +14,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 //------------------------------------------------------------------------------
 #include "thread.hpp"
+#include "../../detail/config.hpp"
 #include <psi/build/attributes.hpp>
 
 #ifdef __APPLE__
@@ -62,7 +63,7 @@ void thread_impl::join  ()       noexcept { BOOST_VERIFY( pthread_join  ( handle
 void thread_impl::detach()       noexcept { BOOST_VERIFY( pthread_detach( handle_          ) == 0 ); handle_ = {}; }
 thread_impl::native_handle_type thread_impl::get_id() const noexcept { return handle_; }
 
-[[gnu::optimize("Os")]]
+PSI_SWEATER_OPTIMIZE_FOR_SIZE
 bool thread_impl::set_priority( priority const new_priority ) noexcept
 {
 #ifdef __EMSCRIPTEN__
