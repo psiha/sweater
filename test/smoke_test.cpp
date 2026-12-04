@@ -7,6 +7,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <new>
 #include <stdexcept>
 #include <thread>
@@ -17,6 +19,57 @@
 #   include <pthread.h>
 #   include <sys/resource.h>
 #endif
+
+namespace psi::sweater::generic { class shop; } // to tell whether it is the implementation
+
+// Every allocation of the process is counted, so that a test can tell that a
+// stretch of work allocated nothing. Not under a sanitizer, which brings its
+// own operator new.
+#if defined( __SANITIZE_THREAD__ ) || defined( __SANITIZE_ADDRESS__ )
+#   define SWEATER_TEST_COUNTS_ALLOCATIONS 0
+#elif defined( __has_feature )
+#   if __has_feature( thread_sanitizer ) || __has_feature( address_sanitizer )
+#       define SWEATER_TEST_COUNTS_ALLOCATIONS 0
+#   endif
+#endif
+#ifndef SWEATER_TEST_COUNTS_ALLOCATIONS
+#   define SWEATER_TEST_COUNTS_ALLOCATIONS 1
+#endif
+
+namespace
+{
+    std::atomic<std::uint64_t> allocations{ 0 };
+} // anonymous namespace
+
+#if SWEATER_TEST_COUNTS_ALLOCATIONS
+// GCC pairs a replaced operator delete that calls free() with the operator new
+// that it sees inlined at the call site (the tests' factory), and reports a
+// mismatch although both are the replacements below.
+#if defined( __GNUC__ ) && !defined( __clang__ )
+#   pragma GCC diagnostic push
+#   pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+void * operator new( std::size_t const size )
+{
+    allocations.fetch_add( 1, std::memory_order_relaxed );
+    if ( auto const p{ std::malloc( size ? size : 1 ) } )
+    {
+        return p;
+    }
+    throw std::bad_alloc{};
+}
+void * operator new( std::size_t const size, std::nothrow_t const & ) noexcept
+{
+    allocations.fetch_add( 1, std::memory_order_relaxed );
+    return std::malloc( size ? size : 1 );
+}
+void operator delete( void * const p                       ) noexcept { std::free( p ); }
+void operator delete( void * const p, std::size_t          ) noexcept { std::free( p ); }
+void operator delete( void * const p, std::nothrow_t const & ) noexcept { std::free( p ); }
+#if defined( __GNUC__ ) && !defined( __clang__ )
+#   pragma GCC diagnostic pop
+#endif
+#endif // SWEATER_TEST_COUNTS_ALLOCATIONS
 
 TEST( SweaterSmoke, SpreadTheSweat )
 {
@@ -51,6 +104,101 @@ TEST( SweaterSmoke, DispatchLiteVoidResult )
     psi::sweater::shop work_shop;
     auto future{ work_shop.dispatch_lite( []() noexcept {} ) };
     future.get(); // must not throw
+}
+
+TEST( SweaterSmoke, DispatchLiteIntoASlot )
+{
+    psi::sweater::shop work_shop;
+    psi::thrd_lite::result_slot<int> number;
+    for ( int value{ 0 }; value < 1'000; ++value )
+    {
+        work_shop.dispatch_lite( number, [ value ]() noexcept { return value; } );
+        ASSERT_EQ( number.get(), value );
+    }
+    work_shop.dispatch_lite( number, []() -> int { throw std::runtime_error{ "boom" }; } );
+    EXPECT_THROW( number.get(), std::runtime_error );
+
+    std::atomic<bool> ran{ false };
+    psi::thrd_lite::result_slot<void> nothing;
+    work_shop.dispatch_lite( nothing, [ &ran ]() noexcept { ran.store( true, std::memory_order_relaxed ); } );
+    nothing.get();
+    EXPECT_TRUE( ran.load( std::memory_order_relaxed ) );
+}
+
+namespace
+{
+    // Work whose move constructor throws: it cannot be handed to the pool.
+    struct throwing_move
+    {
+        throwing_move() = default;
+        throwing_move( throwing_move && ) { throw std::runtime_error{ "move" }; }
+        int operator()() const noexcept { return 1; }
+    }; // struct throwing_move
+
+    // The generic pool's work items cannot hold work that throws when moved
+    // (only the generic pool has schedule()), so that pool is not asked.
+    template <typename Shop>
+    bool check_failure_to_queue( Shop & work_shop )
+    {
+        if constexpr ( requires { work_shop.schedule(); } )
+        {
+            return false;
+        }
+        else
+        {
+            psi::thrd_lite::result_slot<int> number;
+            work_shop.dispatch_lite( number, throwing_move{} );
+            EXPECT_THROW( number.get(), std::runtime_error );
+            work_shop.dispatch_lite( number, []() noexcept { return 5; } );
+            EXPECT_EQ( number.get(), 5 );
+            return true;
+        }
+    }
+} // anonymous namespace
+
+// Work that cannot be handed to the pool arrives in the slot as an exception
+// instead of ending the program, and the slot is usable afterwards.
+TEST( SweaterSmoke, DispatchLiteIntoASlotDeliversAFailureToQueueTheWork )
+{
+    psi::sweater::shop work_shop;
+    if ( !check_failure_to_queue( work_shop ) )
+        GTEST_SKIP() << "the generic pool's work items cannot hold work that throws when moved";
+}
+
+// On the generic pool the item of a work that fits the small buffer of a work
+// item, a pointer to the slot and the work, is queued without an allocation,
+// and the slot needs none either.
+TEST( SweaterSmoke, DispatchLiteIntoASlotAllocatesNothing )
+{
+    if constexpr ( !std::is_same_v<psi::sweater::shop, psi::sweater::generic::shop> )
+    {
+        GTEST_SKIP() << "the operating system's pools allocate the work's closure";
+    }
+    else
+    {
+        if ( !SWEATER_TEST_COUNTS_ALLOCATIONS )
+        {
+            GTEST_SKIP() << "allocations are not counted under a sanitizer";
+        }
+        psi::sweater::shop work_shop;
+        if ( work_shop.number_of_workers() < 2 )
+        {
+            GTEST_SKIP() << "without workers fired work runs on a thread of its own";
+        }
+        psi::thrd_lite::result_slot<int> number;
+        for ( int value{ 0 }; value < 1'000; ++value ) // the queues get their blocks
+        {
+            work_shop.dispatch_lite( number, [ value ]() noexcept { return value; } );
+            ASSERT_EQ( number.get(), value );
+        }
+        auto const before{ allocations.load( std::memory_order_relaxed ) };
+        for ( int value{ 0 }; value < 10'000; ++value )
+        {
+            work_shop.dispatch_lite( number, [ value ]() noexcept { return value; } );
+            ASSERT_EQ( number.get(), value );
+        }
+        EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, 0U );
+    }
 }
 
 #if PSI_SWEATER_HAS_OUTCOME
