@@ -248,7 +248,9 @@ option( PSI_SWEATER_STRICT_WARNINGS "Compile sweater and its tests with a strict
 if ( PSI_SWEATER_STRICT_WARNINGS )
     if ( CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" ) # cl.exe and clang-cl
         set( PSI_SWEATER_STRICT_WARNING_FLAGS -W4 -WX )
-        if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
+        if ( NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
+            list( APPEND PSI_SWEATER_STRICT_WARNING_FLAGS -wd4324 ) # "structure was padded due to alignment specifier": the tests align on purpose
+        else()
             list( APPEND PSI_SWEATER_STRICT_WARNING_FLAGS -Wshadow -Wconversion -Wmissing-field-initializers -Wmissing-designated-field-initializers -Wunknown-attributes -Wvla-cxx-extension )
         endif()
     else()

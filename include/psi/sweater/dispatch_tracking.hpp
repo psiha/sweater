@@ -25,10 +25,17 @@ namespace psi::sweater::detail
 // to the linker it lands among the read-mostly globals of the pools (e.g. the
 // spin counts every worker reads when it runs out of work), and which of them
 // it lands next to changes with the sizes of unrelated objects.
+#ifdef _MSC_VER
+#   pragma warning( push )
+#   pragma warning( disable : 4324 ) // padded to the alignment, which is the point
+#endif
 struct alignas( thrd_lite::destructive_interference_size ) in_flight_counter
 {
     std::atomic<std::size_t> value{ 0 };
 };
+#ifdef _MSC_VER
+#   pragma warning( pop )
+#endif
 
 inline in_flight_counter g_in_flight;
 

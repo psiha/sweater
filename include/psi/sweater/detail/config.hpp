@@ -27,6 +27,14 @@
 #   define PSI_SWEATER_OPTIMIZE_FOR_SIZE
 #endif
 
+// -- Pure functions ------------------------------------------------------------
+// gnu::pure is not known to MSVC, which warns about it.
+#if defined( __GNUC__ ) || defined( __clang__ )
+#   define PSI_SWEATER_PURE [[ gnu::pure ]]
+#else
+#   define PSI_SWEATER_PURE
+#endif
+
 // -- Trivial relocation --------------------------------------------------------
 // Only Clang knows clang::trivial_abi; GCC warns about the unknown attribute.
 #ifdef __clang__
@@ -36,7 +44,7 @@
 #endif
 
 // ── Branch prediction hints ───────────────────────────────────────────────────
-#if __has_builtin( __builtin_expect )
+#if defined( __GNUC__ ) || defined( __clang__ ) // (MSVC warns about even testing __has_builtin)
 #   define PSI_LIKELY(x)   __builtin_expect( !!(x), 1 )
 #   define PSI_UNLIKELY(x) __builtin_expect( !!(x), 0 )
 #else
