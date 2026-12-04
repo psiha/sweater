@@ -99,9 +99,11 @@ public:
     /// never return. With Emscripten's pthreads, a new thread only starts once
     /// the browser's main thread yields to its event loop (unless the build
     /// creates its pool of workers up front, PTHREAD_POOL_SIZE): the main
-    /// thread must not wait for a task it has just started.
+    /// thread must not wait for a task it has just started. Returns the
+    /// handle, or the error (os_error: ENOTSUP) when the task cannot start
+    /// (see long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
 #   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
         return detail::start_long_task<no_threads_for_long_tasks>( std::forward<F>( work ) );
@@ -116,7 +118,7 @@ private:
     // threads: every start fails.
     struct no_threads_for_long_tasks
     {
-        [[ nodiscard ]] static bool start( detail::long_task_state & ) noexcept { return false; }
+        [[ nodiscard ]] static os_error start( detail::long_task_state & ) noexcept { return os_error{ ENOTSUP }; }
         [[ nodiscard ]] static bool join() noexcept { return true; }
     };
 #   endif

@@ -344,10 +344,11 @@ public:
     /// gets no worker setup (events::worker_thread_init is not called for it).
     /// Static, like on the other implementations: a task uses nothing of a
     /// shop. The work is invoked with a std::stop_token if it takes one.
-    /// Returns an empty handle when the thread cannot be started. May be
-    /// called on any thread, also from the pool's work.
+    /// Returns the handle, or the error (os_error, what the system
+    /// reported) when the thread cannot be started (see long_task_result). May be called on any thread,
+    /// also from the pool's work.
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
     }

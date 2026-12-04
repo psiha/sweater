@@ -77,7 +77,7 @@ public:
             ::CloseThreadpoolWork( p_work_ );
     }
 
-    [[ nodiscard ]] bool start( long_task_state & state ) noexcept
+    [[ nodiscard ]] os_error start( long_task_state & state ) noexcept
     {
         // An environment without a pool binds the work to the default pool.
         // The work object takes what it needs from the environment when it is
@@ -91,11 +91,12 @@ public:
             &state,
             &environment
         );
+        auto const error{ os_error{} }; // CreateThreadpoolWork's own error
         ::DestroyThreadpoolEnvironment( &environment );
         if ( PSI_UNLIKELY( !p_work_ ) )
-            return false;
+            return error;
         ::SubmitThreadpoolWork( p_work_ );
-        return true;
+        return os_error{ os_error::no_error };
     }
 
     [[ nodiscard ]] bool join() noexcept
@@ -378,10 +379,11 @@ public:
     /// that the pool does not wait for it to return before it adds threads for
     /// the short work and the spreads. The tasks share the pool's limit on
     /// threads with all other work of the process. The work is invoked with a
-    /// std::stop_token if it takes one. Returns an empty handle when the work
-    /// object cannot be created.
+    /// std::stop_token if it takes one. Returns the handle, or the error
+    /// (os_error, what the system reported) when the work object cannot be
+    /// created (see long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::windows_long_task_work>( std::forward<F>( work ) );
     }

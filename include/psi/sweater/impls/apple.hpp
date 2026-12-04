@@ -65,18 +65,20 @@ public:
     }
 #endif
 
-    [[ nodiscard ]] bool start( long_task_state & state ) noexcept
+    [[ nodiscard ]] os_error start( long_task_state & state ) noexcept
     {
         auto const queue{ dispatch_queue_create( "psi.sweater.long_task", dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0 ) ) };
+        // GCD reports a failed creation with a null object and no code: the
+        // only reason it has is memory.
         if ( PSI_UNLIKELY( !queue ) )
-            return false;
+            return detail::out_of_memory();
         group_ = dispatch_group_create();
         if ( PSI_LIKELY( group_ ) )
             dispatch_group_async_f( group_, queue, &state, []( void * const p_state ) noexcept { static_cast<long_task_state *>( p_state )->run(); } );
 #   if !OS_OBJECT_USE_OBJC_RETAIN_RELEASE // (with ARC the queue is released at the end of the scope)
         dispatch_release( queue );
 #   endif
-        return group_ != nullptr;
+        return group_ ? os_error{ os_error::no_error } : detail::out_of_memory();
     }
 
     [[ nodiscard ]] bool join() noexcept
@@ -320,10 +322,11 @@ public:
     /// its own (see detail::gcd_long_task_queue), so that the task does not
     /// take a share of the width of the global queues that the short work and
     /// the spreads run on (see long_task.hpp). The work is invoked with a
-    /// std::stop_token if it takes one. Returns an empty handle when the queue
-    /// or the group cannot be created.
+    /// std::stop_token if it takes one. Returns the handle, or the error
+    /// (os_error, what the system reported) when the queue or the group cannot
+    /// be created (see long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::gcd_long_task_queue>( std::forward<F>( work ) );
     }

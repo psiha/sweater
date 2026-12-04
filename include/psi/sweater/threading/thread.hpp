@@ -152,11 +152,21 @@ public:
     template <class F>
     [[ nodiscard ]] bool try_start( F && functor ) noexcept
     {
+        return start_with_error( std::forward<F>( functor ) ) == 0;
+    }
+
+    /// Like try_start(), but returns the platform's own error for a thread
+    /// that could not be created (pthread_create's error number, the Win32
+    /// error), 0 for success.
+    template <class F>
+    [[ nodiscard ]] auto start_with_error( F && functor ) noexcept
+    {
         using Functor = std::decay_t<F>;
         static_assert( detail::fits_into_a_pointer< Functor > );
         void * context;
         new ( &context ) Functor( std::forward<F>( functor ) );
-        return try_create( &invoke_tiny_functor<Functor>, context );
+        BOOST_ASSERT_MSG( !joinable(), "A thread already created" );
+        return thread_impl::create( &invoke_tiny_functor<Functor>, context );
     }
 
     auto native_handle() const noexcept { return handle_; }

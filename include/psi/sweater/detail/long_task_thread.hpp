@@ -34,9 +34,9 @@ namespace psi::sweater::detail
 class long_task_thread
 {
 public:
-    [[ nodiscard ]] bool start( long_task_state & state ) noexcept
+    [[ nodiscard ]] os_error start( long_task_state & state ) noexcept
     {
-        return thread_.try_start( [ p_state = &state ]() noexcept { p_state->run(); } );
+        return os_error{ static_cast<os_error::value_type>( thread_.start_with_error( [ p_state = &state ]() noexcept { p_state->run(); } ) ) };
     }
 
     [[ nodiscard ]] bool join() noexcept
