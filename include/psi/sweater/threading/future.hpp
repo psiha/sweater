@@ -29,6 +29,10 @@
 ///
 /// result_slot (below) is the variant without the heap slot: the caller keeps
 /// the result in its own frame or object and outlives the work.
+///
+/// The design was inspired by Niall Douglas's lightweight future/promise work
+/// of 2014 and 2015 (the expected_future prototype in Boost.Spinlock, which
+/// became Boost.Monad).
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 //------------------------------------------------------------------------------
