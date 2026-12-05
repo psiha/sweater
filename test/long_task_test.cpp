@@ -575,9 +575,10 @@ TEST( LongTask, AFailedStartThrowsWhenItIsNotChecked )
         auto task{ *psi::sweater::detail::start_long_task<refusing_runner>( work_that_must_not_run{ counted_work{ &ran }, slow_to_destroy{ destroyed } } ) };
         FAIL() << "the failed start did not throw";
     }
-    catch ( std::runtime_error const & error )
+    catch ( std::system_error const & error )
     {
-        // psi::err's text for the system's own error
+        // psi::err's exception carries the system's own error code and text
+        EXPECT_EQ   ( error.code().value(), static_cast<int>( refusal_code ) );
         EXPECT_FALSE( std::string_view{ error.what() }.empty() );
 #   ifndef _WIN32
         EXPECT_EQ( std::string_view{ error.what() }, std::string_view{ std::strerror( refusal_code ) } );

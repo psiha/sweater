@@ -46,8 +46,8 @@ and `psi::err::last_errno` elsewhere: what `pthread_create`, `CreateThread` or
 `CreateThreadpoolWork` reported, `ENOMEM` / `ERROR_NOT_ENOUGH_MEMORY` for an
 allocation, `ENOTSUP` where there are no threads). When the task cannot be
 started the work is destroyed without running. A result that nobody checked
-throws psi::err's exception for that error (the system's text for it) when it
-is used or destroyed, so a caller that cannot go on without the task needs no `if`:
+throws a `std::system_error` with the system's own error code (and its text)
+when it is used or destroyed, so a caller that cannot go on without the task needs no `if`:
 
 ```cpp
 psi::sweater::long_task task{ *shop.start_long_task( work ) }; // throws if it cannot start
