@@ -51,8 +51,8 @@ asynchronous layer would look like, and why some related designs are not planned
 
 - **A helping join that runs any queued work** while a caller waits. Work in a
   piece may hold a lock that the waiting caller or other pieces wait for, so
-  running unrelated work on a waiting thread can deadlock. A caller already runs
-  the pieces of its own spread.
+  running unrelated work on a waiting thread can deadlock. A caller runs the
+  pieces of its own spread and of the spreads nested in it (see `spread.md`).
 - **Fibers.** A switch costs about 9 ns, but thread-local state moves with a
   fiber: sweater's registry of recursive reads, per-thread allocator heaps and
   `errno` are keyed by thread, and sanitizers and debuggers cope poorly.

@@ -56,6 +56,8 @@ namespace test_events
     // while alone.
     constinit thread_local bool larger_claims_decided{ false };
     constinit thread_local bool larger_claims        { false };
+    // Pieces of nested spreads that a waiting caller joined, on this thread.
+    constinit thread_local std::uint64_t leapfrogs{ 0 };
 } // namespace test_events
 namespace events
 {
@@ -63,6 +65,9 @@ namespace events
     void worker_sleep_end   ( hardware_concurrency_t worker_index ) noexcept;
     void spread_invite      ( hardware_concurrency_t workers      ) noexcept;
     void alone_claims_decided( std::chrono::nanoseconds alone_for, bool larger_claims ) noexcept;
+    void spread_leapfrog    (                                     ) noexcept;
+
+    void spread_leapfrog    (                                         ) noexcept { ++test_events::leapfrogs; }
 
     void alone_claims_decided( std::chrono::nanoseconds /*alone_for*/, bool const larger_claims ) noexcept
     {
@@ -1853,6 +1858,113 @@ TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
     release.store( true, std::memory_order_release );
     ASSERT_EQ( fired, items );
     EXPECT_EQ( counted, items );
+    EXPECT_TRUE( settles( work_shop ) );
+}
+
+// A caller whose own pieces are done while its helpers still run theirs,
+// each of which spreads again, runs pieces of those nested spreads instead of
+// only waiting (leapfrogging), and every leaf still runs once.
+TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
+{
+#if !SWEATER_TEST_OVERRIDES_EVENTS || !PSI_SWEATER_EXACT_WORKER_SELECTION
+    GTEST_SKIP() << "needs the shop's events and exact worker selection";
+#else
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+    auto const participants{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    constexpr std::uint32_t inner{ 32 };
+    bool joined{ false };
+    for ( int round{ 0 }; ( round < 20 ) && !joined; ++round )
+    {
+        iteration_counts  counts{ participants * inner };
+        auto const        caller{ std::this_thread::get_id() };
+        auto const        before{ test_events::leapfrogs };
+        std::atomic<bool> helper_began{ false };
+        work_shop.spread_the_sweat( participants, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+        {
+            for ( auto i{ start }; i < end; ++i )
+            {
+                if ( std::this_thread::get_id() == caller ) // the caller's own pieces end as soon as a helper has taken one
+                {
+                    // A caller that is quicker than the wake-up of its helpers
+                    // runs the whole spread alone and has nothing to leapfrog
+                    // into: wait for a helper before ending the piece.
+                    wait_for( [ & ] { return helper_began.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 200 } );
+                    counts.ran( i * inner, ( i + 1 ) * inner );
+                    continue;
+                }
+                helper_began.store( true, std::memory_order_release );
+                work_shop.spread_the_sweat( inner, [ &, i ]( std::uint32_t const b, std::uint32_t const e ) noexcept
+                {
+                    for ( auto j{ b }; j < e; ++j )
+                    {
+                        auto const until{ steady::now() + std::chrono::microseconds{ 200 } };
+                        while ( steady::now() < until ) {}
+                        counts.ran( i * inner + j, i * inner + j + 1 );
+                    }
+                } );
+            }
+        } );
+        ASSERT_EQ( counts.not_run_exactly_once(), 0u ) << "round " << round;
+        joined = test_events::leapfrogs > before;
+    }
+    EXPECT_TRUE( joined ) << "the waiting caller never ran a piece of a nested spread";
+    EXPECT_TRUE( settles( work_shop ) );
+#endif
+}
+
+// Uneven trees of nested spreads, deeper than a worker's own slots, from
+// several outside threads at once, so that every thread of the pool is busy
+// and every caller that waits may join spreads nested in its own: all of them
+// finish and every leaf runs once (a cycle of waits would hang here).
+TEST( NestedSpread, WaitingCallersThatHelpNestedSpreadsFinishUnevenTrees )
+{
+    shop work_shop;
+    struct tree
+    {
+        shop &             work_shop;
+        iteration_counts & counts;
+
+        void operator()( unsigned const level, std::uint32_t const prefix ) const noexcept
+        {
+            work_shop.spread_the_sweat( 3, [ &, level, prefix ]( std::uint32_t const start, std::uint32_t const end ) noexcept
+            {
+                for ( auto i{ start }; i < end; ++i )
+                {
+                    auto const index{ prefix * 3 + i };
+                    if ( level == 1 )
+                    {
+                        auto const until{ steady::now() + std::chrono::microseconds{ ( index * 7919U ) % 23U } };
+                        while ( steady::now() < until ) {}
+                        counts.ran( index, index + 1 );
+                    }
+                    else
+                        ( *this )( level - 1, index );
+                }
+            } );
+        }
+    };
+    constexpr unsigned      levels { 6 };
+    constexpr std::uint32_t leaves { 3 * 3 * 3 * 3 * 3 * 3 };
+    constexpr int           callers{ 4 };
+    std::atomic<std::uint32_t> wrong{ 0 };
+    std::thread threads[ callers ];
+    for ( auto & thread : threads )
+    {
+        thread = std::thread{ [ & ]
+        {
+            for ( int round{ 0 }; round < 10; ++round )
+            {
+                iteration_counts counts{ leaves };
+                tree{ work_shop, counts }( levels, 0 );
+                wrong.fetch_add( counts.not_run_exactly_once(), std::memory_order_relaxed );
+            }
+        } };
+    }
+    for ( auto & thread : threads )
+        thread.join();
+    EXPECT_EQ( wrong.load(), 0u );
     EXPECT_TRUE( settles( work_shop ) );
 }
 

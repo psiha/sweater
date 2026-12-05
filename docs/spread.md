@@ -141,6 +141,16 @@ spread's coarser pieces were meant for. Because the wake of the pool also brings
 helpers to a nested spread, the tests of the rule count invites through
 `events::spread_invite()` instead of timing them.
 
+A caller that has no pieces of its own spread left but waits for helpers runs
+pieces of the spreads that those helpers opened inside their pieces of its spread
+(leapfrogging, Wagner and Calder 1993; the helping join of Java's ForkJoinPool).
+It joins only spreads nested in its own, never other queued work, so it keeps the
+rule that a piece's locks are needed by no unrelated work, and no cycle of waits
+can form: each waiting thread joins only spreads deeper in its own tree. A worker
+that opens a spread inside a piece sets its bit in the enclosing spread's mask of
+nested spreads, and the waiting caller looks at the slots of those workers only,
+when it starts waiting, every 64 rounds of its spin and before it sleeps.
+
 ## The item counter
 
 The shop's item counter changes with every queued or finished item, and the exit

@@ -73,6 +73,7 @@ namespace events
     WEAK void spread_without_slot      (                                          std::uint32_t /*iterations*/                             ) noexcept {}
     WEAK void spread_invite            ( hardware_concurrency_t /*workers*/                                                                ) noexcept {}
     WEAK void alone_claims_decided     ( std::chrono::nanoseconds /*alone_for*/, bool /*larger_claims*/                                    ) noexcept {}
+    WEAK void spread_leapfrog          (                                                                                                   ) noexcept {}
 
     WEAK void worker_thread_init       ( hardware_concurrency_t /*worker_index*/                                                           ) noexcept {}
 
@@ -322,6 +323,13 @@ struct shop::stack_spread
     mutable std::atomic<std::uint64_t>          unclaimed[ halving_rounds ]{}; // per round, the owned pieces nobody has taken yet, a bit each
     mutable std::atomic<cursor_t>               next   { 0 }; // the shared cursor, past the owned pieces
     mutable std::atomic<hardware_concurrency_t> helpers{ 0 }; // how many joined, for spread_slot::ran_alone and events::spread_end()
+    // The workers (a bit each, the index modulo 64) that run a spread nested
+    // in a piece of this one right now: where the caller looks for pieces to
+    // run while it waits for its helpers (see shop::leapfrog()). A bit can
+    // stand for two workers and be cleared by one of them while the other's
+    // spread is still open: the caller then misses that spread, which is
+    // only a lost chance to help.
+    mutable std::atomic<std::uint64_t>          nested { 0 };
 }; // struct stack_spread
 
 // The gate between the queue entries for a spread and the spread's state on
@@ -466,6 +474,16 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         {
             if ( ( signalled = done.try_wait() ) )
                 break;
+#       if PSI_SWEATER_EXACT_WORKER_SELECTION
+            // Every 64 rounds, and in the first one: pieces of spreads nested
+            // in this one (see shop::leapfrog()). Running them counts as
+            // progress for the patience below.
+            if ( !( round % 64 ) && p_parent->leapfrog( *this ) )
+            {
+                rounds_without_one = 0;
+                continue;
+            }
+#       endif // EWS
             thrd_lite::nops( 8 );
             if ( spin.patience ) // spins on only while helpers keep leaving
             {
@@ -479,9 +497,19 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
                     break;
             }
         }
+#   if PSI_SWEATER_EXACT_WORKER_SELECTION
+        while ( !signalled && p_parent->leapfrog( *this ) )
+            signalled = done.try_wait();
+#   endif // EWS
         if ( !signalled )
             done.wait();
 #   else
+#   if PSI_SWEATER_EXACT_WORKER_SELECTION
+        auto signalled{ false };
+        while ( !signalled && p_parent->leapfrog( *this ) )
+            signalled = done.try_wait();
+        if ( !signalled )
+#   endif // EWS
         done.wait();
 #   endif
         // Acquire: this is what orders every helper's last access to the
@@ -621,6 +649,11 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
 
     std::atomic<gate_t>  gate    { 0       };
     stack_spread const * p_spread{ nullptr }; // written by the owner before publish(), read by a helper after enter()
+    // The slot of the spread in whose piece the owner opened the spread in
+    // this slot (a blocking spread only), or none. Written by the owner
+    // before publish(), read by callers that look for spreads nested in
+    // theirs (shop::leapfrog()), and read again once they have joined.
+    std::atomic<spread_slot const *> enclosing{ nullptr };
     bool                 ran_alone{ false   }; // no helper joined the spread before; only owners touch it (the owned bit orders them in a shared slot)
     std::uint32_t        announced{ 0       }; // spreads of this slot named in shop::open_spread_; only owners touch it
     shop               * p_parent{ nullptr }; // set once in create_pool()
@@ -1478,8 +1511,9 @@ bool shop::spread_with_helpers
     ++this_threads_spread_depth;
 
     stack_spread const spread{ work_part_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) };
-    auto const published{ slot.publish( spread, wanted ) };
     auto const p_enclosing{ spread_slot::running_in };
+    slot.enclosing.store( p_enclosing, std::memory_order_relaxed ); // published by publish()
+    auto const published{ slot.publish( spread, wanted ) };
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     // The spinning workers learn of a spread that is not nested before
     // anything else is done for it (a nested one is announced only when it
@@ -1487,6 +1521,11 @@ bool shop::spread_with_helpers
     if ( published.invite && !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
         announce_spread( slot );
 #endif
+    // A worker that opens a spread inside a piece of another spread of this
+    // pool tells that spread's caller where to find it (see leapfrog()).
+    auto const nested_bit{ ( caller_is_worker && p_enclosing && ( p_enclosing->p_parent == this ) ) ? ( std::uint64_t{ 1 } << ( this_threads_worker % 64 ) ) : 0 };
+    if ( nested_bit )
+        p_enclosing->p_spread->nested.fetch_or( nested_bit, std::memory_order_relaxed );
     if ( published.queue_ticket )
         queue_ticket( slot );
     // None while an invite sent for a spread that ran alone is still queued
@@ -1504,6 +1543,8 @@ bool shop::spread_with_helpers
     events::caller_join_begin( !caller_is_worker );
     slot.wait_for_helpers( caller_is_worker );
     events::caller_join_end();
+    if ( nested_bit )
+        p_enclosing->p_spread->nested.fetch_and( ~nested_bit, std::memory_order_relaxed );
     auto const helpers{ spread.helpers.load( std::memory_order_relaxed ) };
     slot.ran_alone = !helpers;
     if ( is_shared )
@@ -1558,6 +1599,9 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     }
     auto & slot{ *p_slot };
     auto const & spread{ *new ( &spread_in( state ) ) stack_spread{ work_part_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) } };
+    // Not nested in the sense of leapfrog(): the piece that awaits this may
+    // return before it ends.
+    slot.enclosing.store( nullptr, std::memory_order_relaxed );
     auto const published{ slot.publish( spread, wanted ) };
     if ( published.queue_ticket )
         queue_ticket( slot );
@@ -1986,6 +2030,65 @@ hardware_concurrency_t shop::idle_workers() const noexcept
     for ( hardware_concurrency_t word{ 0 }; word < words; ++word )
         idle += static_cast<unsigned>( std::popcount( idle_[ word ].bits.load( std::memory_order_relaxed ) ) );
     return static_cast<hardware_concurrency_t>( idle );
+}
+#endif // EWS
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+// A caller that has no pieces of its own spread left, but waits for helpers
+// that are still in it, runs pieces of the spreads that those helpers opened
+// inside their pieces of its spread (leapfrogging: Wagner and Calder, "Leapfrogging:
+// a portable technique for implementing efficient futures", PPoPP 1993; the
+// helping join of Java's ForkJoinPool works the same way). Only spreads
+// nested in its own, never other queued work: a piece may hold a lock that
+// unrelated work needs, but pieces of one call follow the rules of that call
+// (see spread_the_sweat()). No cycle of waits can form: a caller joins only
+// spreads that are nested in the one it waits for, so every thread waits for
+// threads deeper in the same tree of spreads, and the leaves of the tree wait
+// for nobody.
+// A spread is nested in the waiting one when the slot it is open in names
+// the waiting slot as the slot it was opened from: the spreads opened from a
+// piece of the waiting spread end before the piece does, and the pieces end
+// before the waiting spread does, so no older spread can still be open with
+// that name. The name is read before joining and again after, when the
+// spread cannot change any more; a spread that changed in between is left at
+// once, untouched. The workers that may have such a spread are those whose
+// bit is set in the waiting spread's nested mask; each has a slot per level.
+// Returns whether it ran any pieces.
+bool shop::leapfrog( spread_slot const & waiting ) noexcept
+{
+    auto candidates{ waiting.p_spread->nested.load( std::memory_order_relaxed ) };
+    if ( !candidates )
+        return false;
+    auto const workers    { static_cast<std::uint32_t>( number_of_worker_threads() ) };
+    auto const participant{ static_cast<hardware_concurrency_t>( ( this_threads_shop == this ) ? ( this_threads_worker + 1 ) : stack_spread::max_owned ) }; // an outside caller owns no pieces
+    while ( candidates )
+    {
+        auto const low{ static_cast<std::uint32_t>( std::countr_zero( candidates ) ) };
+        candidates &= candidates - 1;
+        for ( auto worker{ low }; worker < workers; worker += 64 )
+        {
+            for ( std::uint32_t level{ 0 }; level < spread_slots_per_worker; ++level )
+            {
+                auto & slot{ slots_[ worker * spread_slots_per_worker + level ] };
+                if ( ( slot.enclosing.load( std::memory_order_relaxed ) != &waiting ) || !slot.seats() )
+                    continue;
+                if ( !slot.enter( spread_slot::came_by::ticket_put_back ).joined )
+                    continue;
+                if ( slot.enclosing.load( std::memory_order_relaxed ) != &waiting ) [[ unlikely ]]
+                {
+                    slot.leave(); // another spread took the slot in between
+                    continue;
+                }
+                auto const & spread{ *slot.p_spread };
+                spread.helpers.fetch_add( 1, std::memory_order_relaxed );
+                events::spread_leapfrog();
+                spread.run_pieces( slot, participant );
+                slot.leave();
+                return true;
+            }
+        }
+    }
+    return false;
 }
 #endif // EWS
 
