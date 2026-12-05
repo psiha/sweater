@@ -25,6 +25,11 @@ build/benchmark/sweater_benchmarks --list
   shows the size of the pool that ran.
 - Build in Release. The program warns when `NDEBUG` is not defined.
 
+The Windows thread pool shop skips `fib`, `skynet`, `nqueens` and `matmul`: its
+`spread_the_sweat` blocks the calling pool thread without running queued work, so deeply
+nested spreads use up the pool's threads and never finish. `-DPSI_SWEATER_IMPL=generic`
+runs every case.
+
 ## Reading the table
 
 Every case is run once unmeasured, then `--runs` times (3 for smoke, 7 by default, 11 for

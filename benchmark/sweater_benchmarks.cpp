@@ -107,6 +107,17 @@ namespace
         switch ( g_level ) { case level::smoke: return smoke; case level::normal: return normal; default: return large; }
     }
 
+    // The OS pools size themselves and have no limit to set. A template, so that
+    // the call is discarded for a shop that does not have it.
+    template <typename Shop>
+    void limit_threads( Shop & pool, unsigned const threads ) noexcept
+    {
+        if constexpr ( requires { pool.set_max_allowed_threads( 1 ); } )
+        {
+            if ( threads ) { pool.set_max_allowed_threads( static_cast<psi::sweater::hardware_concurrency_t>( threads ) ); }
+        }
+    }
+
     // The fork of k children and the wait for all of them.
     template <typename G>
     void fork_join( std::size_t const k, G && g ) noexcept
@@ -532,13 +543,18 @@ namespace
 
     //--------------------------------------------------------------------------
 
-    struct bench_case { char const * name; void (*run)(); };
+    // The spread of the Windows thread pool shop blocks its thread until the other
+    // chunks are done and does not run queued ones meanwhile. Deep nesting uses
+    // up the threads of the pool and never finishes.
+    constexpr bool spread_blocks_pool_thread{ std::string_view{ SWEATER_BENCH_STRINGIZE( PSI_SWEATER_IMPL ) } == "windows" };
+
+    struct bench_case { char const * name; void (*run)(); bool nests_deeply{ false }; };
     constexpr bench_case cases[]
     {
-        { "fib"                    , &bench_fib                 },
-        { "skynet"                 , &bench_skynet              },
-        { "nqueens"                , &bench_nqueens             },
-        { "matmul"                 , &bench_matmul              },
+        { "fib"                    , &bench_fib                 , true },
+        { "skynet"                 , &bench_skynet              , true },
+        { "nqueens"                , &bench_nqueens             , true },
+        { "matmul"                 , &bench_matmul              , true },
         { "tree_coarse"            , &bench_tree_coarse         },
         { "tree_empty"             , &bench_tree_empty          },
         { "loop_1us"               , &bench_loop_1us            },
@@ -605,10 +621,7 @@ int main( int argc, char * argv[] )
 
     auto const owned{ std::make_unique<shop>() };
     g_shop = owned.get();
-    if constexpr ( requires( shop & s ) { s.set_max_allowed_threads( 1 ); } )
-    {
-        if ( requested_threads ) { g_shop->set_max_allowed_threads( static_cast<psi::sweater::hardware_concurrency_t>( requested_threads ) ); }
-    }
+    limit_threads( *g_shop, requested_threads );
     g_threads = g_shop->number_of_workers();
 
     std::printf( "sweater benchmarks: implementation %s, size %s, %u runs (+1 unmeasured), %u threads\n",
@@ -619,7 +632,9 @@ int main( int argc, char * argv[] )
     print_header();
     for ( auto const & c : cases )
     {
-        if ( selected( only, c.name ) ) { c.run(); }
+        if ( !selected( only, c.name ) ) { continue; }
+        if ( spread_blocks_pool_thread && c.nests_deeply ) { std::printf( "%-24s skipped: deeply nested spreads do not finish on this pool\n", c.name ); continue; }
+        c.run();
     }
     return g_failed ? 1 : 0;
 }

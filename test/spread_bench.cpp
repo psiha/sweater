@@ -285,10 +285,10 @@ namespace
         std::atomic<std::uint64_t> join_sum_ns         { 0 };
         std::atomic<std::uint64_t> join_count          { 0 };
         std::atomic<std::uint64_t> join_long           { 0 }; // joins over 50 us
-        std::vector<double>        join_ns; // written by the one thread whose joins are timed
+        std::vector<double>        join_ns{}; // written by the one thread whose joins are timed
     }; // struct shop_events
     shop_events events_seen{ .available = defined_events };
-    thread_local std::chrono::steady_clock::time_point join_started;
+    [[ maybe_unused ]] thread_local std::chrono::steady_clock::time_point join_started; // only the event hooks use it
 } // anonymous namespace
 
 #if SWEATER_BENCH_EVENTS
@@ -1762,18 +1762,20 @@ namespace
         for ( int i{ 1 }; i < argc; ++i )
         {
             std::string_view const a{ argv[ i ] };
-            auto const value{ [&]( std::string_view const key ) -> std::string_view { return a.starts_with( key ) ? a.substr( key.size() ) : std::string_view{}; } };
+            std::string_view v;
+            // Stores what follows the key in v. False if the argument is another one or the value is empty.
+            auto const value{ [&]( std::string_view const key ) { v = a.starts_with( key ) ? a.substr( key.size() ) : std::string_view{}; return !v.empty(); } };
             if      ( a == "--quick"                     ) o.quick      = true;
-            else if ( auto const v{ value( "--only="       ) }; !v.empty() ) o.only       = std::string{ v };
-            else if ( auto const v{ value( "--threads="    ) }; !v.empty() ) o.threads    = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
-            else if ( auto const v{ value( "--max-mb="     ) }; !v.empty() ) o.max_mb     = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
-            else if ( auto const v{ value( "--reps-scale=" ) }; !v.empty() ) o.reps_scale = std::strtod( std::string{ v }.c_str(), nullptr );
-            else if ( auto const v{ value( "--seed="       ) }; !v.empty() ) o.seed       = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
-            else if ( auto const v{ value( "--background-load=" ) }; !v.empty() ) o.background = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
-            else if ( auto const v{ value( "--settle-us="  ) }; !v.empty() ) o.settle_us  = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
-            else if ( auto const v{ value( "--caller-spin=" ) }; !v.empty() ) o.caller_spin = std::strtol( std::string{ v }.c_str(), nullptr, 10 );
-            else if ( auto const v{ value( "--loc-mb="     ) }; !v.empty() ) o.loc_mb     = std::string{ v };
-            else if ( auto const v{ value( "--kernels="    ) }; !v.empty() ) o.kernels    = std::string{ v };
+            else if ( value( "--only="            ) ) o.only       = std::string{ v };
+            else if ( value( "--threads="         ) ) o.threads    = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
+            else if ( value( "--max-mb="          ) ) o.max_mb     = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
+            else if ( value( "--reps-scale="      ) ) o.reps_scale = std::strtod( std::string{ v }.c_str(), nullptr );
+            else if ( value( "--seed="            ) ) o.seed       = std::strtoull( std::string{ v }.c_str(), nullptr, 10 );
+            else if ( value( "--background-load=" ) ) o.background = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
+            else if ( value( "--settle-us="       ) ) o.settle_us  = static_cast<unsigned>( std::strtoul( std::string{ v }.c_str(), nullptr, 10 ) );
+            else if ( value( "--caller-spin="     ) ) o.caller_spin = std::strtol( std::string{ v }.c_str(), nullptr, 10 );
+            else if ( value( "--loc-mb="          ) ) o.loc_mb     = std::string{ v };
+            else if ( value( "--kernels="         ) ) o.kernels    = std::string{ v };
             else
             {
                 std::println( stderr, "usage: {} [--quick] [--only=fire,small,large,nested,after_spreads,busy,locality,work,ramp,nested_work,after_short,freed,fire_busy,concurrent,wakes,locsweep,uneven,nested_widths] [--threads=N] [--max-mb=M] [--reps-scale=F] [--seed=S] [--background-load=N] [--settle-us=N] [--caller-spin=N] [--loc-mb=M,...] [--kernels=K,...]", argv[ 0 ] );
@@ -1791,7 +1793,7 @@ int main( int const argc, char const * const * const argv )
     if ( !opt.seed ) opt.seed = static_cast<std::uint64_t>( clk::now().time_since_epoch().count() );
 
     shop_t shop;
-    if ( opt.threads ) shop.set_max_allowed_threads( opt.threads );
+    if ( opt.threads ) shop.set_max_allowed_threads( static_cast<decltype( shop.number_of_workers() )>( opt.threads ) );
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION && PSI_SWEATER_USE_CALLER_THREAD
     if ( opt.caller_spin >= 0 ) shop_t::caller_spin_count = static_cast<std::uint32_t>( opt.caller_spin );
 #endif

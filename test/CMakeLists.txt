@@ -237,7 +237,7 @@ endif()
 add_executable( sweater_shop_bench EXCLUDE_FROM_ALL shop_overhead_bench.cpp )
 target_link_libraries( sweater_shop_bench PRIVATE psi::sweater )
 set_target_properties( sweater_shop_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
-if ( WIN32 OR APPLE ) # platforms whose default impl is native exclude generic.cpp from the library — the bench compares against it, so compile it in directly
+if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # a native default leaves generic.cpp out of the library; the bench compares against it
     target_sources( sweater_shop_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
 if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
@@ -286,7 +286,7 @@ endif()
 add_executable( sweater_spread_bench EXCLUDE_FROM_ALL spread_bench.cpp )
 target_link_libraries( sweater_spread_bench PRIVATE psi::sweater )
 set_target_properties( sweater_spread_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
-if ( WIN32 OR APPLE ) # the library leaves generic.cpp out where a native pool is the default
+if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # the library leaves generic.cpp out where a native pool is the default
     target_sources( sweater_spread_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
 file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/impls/generic.hpp" sweater_bench_generic_hpp )

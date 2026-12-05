@@ -155,8 +155,8 @@ jobs:
           ./$t --gtest_brief=1 || exit 1
         done
 
-  # The benchmark suite builds and every case runs and computes the right answer at its
-  # smallest size. No timing is asserted: the times of a shared runner mean nothing.
+  # The benchmark suite and the spread benchmark build, and every case of the suite runs
+  # and computes the right answer at its smallest size. No timing is asserted: the times of a shared runner mean nothing.
   benchmarks:
     name: Benchmarks smoke — ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
@@ -168,6 +168,10 @@ jobs:
         config:
           - { os: ubuntu-26.04,        name: Clang,    cc: clang, cxx: clang++, gen: '-G Ninja', llvm: true }
           - { os: windows-2025-vs2026, name: Clang-CL, cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
+          # The OS pools, which lack some of the generic pool's interface.
+          - { os: windows-2025-vs2026, name: Clang-CL-OS-pool,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL' }
+          - { os: windows-2025-vs2026, name: MSVC-OS-pool,        cc: msvc,  cxx: msvc,    gen: ''           }
+          - { os: macos-26,            name: Apple-Clang-OS-pool, cc: clang, cxx: clang++, gen: '-G Ninja'   }
 
     steps:
     - uses: actions/checkout@v4
@@ -191,6 +195,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DPSI_SWEATER_IMPL=${{ matrix.config.impl }} \
             -DSWEATER_BENCHMARKS=ON \
+            -DPSI_SWEATER_STRICT_WARNINGS=ON \
             -S . && exit 0
           rm -rf build
           sleep $(( attempt * 20 ))
@@ -198,7 +203,7 @@ jobs:
         exit 1
 
     - name: Build
-      run: cmake --build build --config Release --target sweater_benchmarks -j
+      run: cmake --build build --config Release --target sweater_benchmarks sweater_spread_bench -j
 
     - name: Smoke run
       working-directory: build
