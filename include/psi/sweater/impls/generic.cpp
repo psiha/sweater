@@ -1867,7 +1867,12 @@ shop::invite_result shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]]
     if ( p_enclosing && ( p_enclosing->p_parent == this ) ) // the others were announced when they opened
         announce_spread( slot );
 #   endif
-    auto const count{ ( invite_every_seat_of_a_sleeping_pool && pool_sleeps() ) ? slot.seats() : hardware_concurrency_t{ 1 } };
+    // A spinning worker may have joined the spread, and finished it, before
+    // its caller got here: no seat is left then, but the ticket queued just
+    // before is, and it stays queued until a worker wakes and discards it. So
+    // one worker is invited at least, as for a spread on a pool that is not
+    // asleep.
+    auto const count{ ( invite_every_seat_of_a_sleeping_pool && pool_sleeps() ) ? std::max<hardware_concurrency_t>( 1, slot.seats() ) : hardware_concurrency_t{ 1 } };
 #else
     hardware_concurrency_t const count{ 1 };
 #endif // EWS
