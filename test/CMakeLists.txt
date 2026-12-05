@@ -34,7 +34,8 @@ sweater_add_test( sweater_smoke_test        smoke_test.cpp             )
 sweater_add_test( sweater_interleave_test   interleave_test.cpp        ) # interleave.hpp: one thread, no pool
 sweater_add_test( sweater_shop_stress_test  sweat_shop_stress_test.cpp )
 sweater_add_test( sweater_spread_each_test  spread_each_test.cpp       )
-sweater_add_test( sweater_schedule_test     schedule_test.cpp          ) # submit_raw() and schedule() on every shop
+sweater_add_test( sweater_schedule_test     schedule_test.cpp          ) # submit_raw(), schedule() and spread_async() on every shop
+set_tests_properties( sweater_schedule_test PROPERTIES TIMEOUT 600 ) # a spread that is never resumed hangs the test
 
 # Long tasks (long_task.hpp): blocking work started next to the compute work.
 # The test replaces the aligned operator new and delete to count the
