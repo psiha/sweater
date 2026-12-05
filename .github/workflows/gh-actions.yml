@@ -27,6 +27,10 @@ jobs:
           # standalone (non-Boost) Outcome fetch path, since that's the one
           # every other lane here would otherwise never exercise.
           - { os: ubuntu-26.04,        name: Clang-Outcome, cc: clang, cxx: clang++, gen: '-G Ninja', outcome: 'ON' }
+          # The same variant on the OS pools, which have awaiters of their own.
+          - { os: windows-2025-vs2026, name: MSVC-Outcome,        cc: msvc,  cxx: msvc,    gen: '',           outcome: 'ON' }
+          - { os: windows-2025-vs2026, name: Clang-CL-Outcome,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', outcome: 'ON' }
+          - { os: macos-26,            name: Apple-Clang-Outcome, cc: clang, cxx: clang++, gen: '-G Ninja',   outcome: 'ON' }
           # The library's own pool on the platforms whose default is the OS pool.
           - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
           - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }

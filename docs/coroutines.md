@@ -48,7 +48,8 @@ asynchronous layer would look like, and why some related designs are not planned
 - **Boost.Outcome's coroutine tasks** (`outcome_tasks.hpp`, with
   `PSI_SWEATER_WITH_OUTCOME`): a `lazy<T>` or `atomic_lazy<T>` task awaits
   `schedule()`, `spread_async()` and `when_all()` like any coroutine, and
-  `block_on()` runs one on the pool for a thread that is not a coroutine. The
+  `block_on()` runs one on the shop for a thread that is not a coroutine (every
+  shop but libuv; the calling thread must not be one of the shop's workers). The
   coroutine that drives the task has its frame on the blocked thread's stack, so
   only the task's own frame is allocated. An eager task must end on the thread
   that awaits it: Outcome hands it its awaiter without synchronising with its end.
