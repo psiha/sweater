@@ -24,6 +24,12 @@ asynchronous layer would look like, and why some related designs are not planned
   way holds no thread, so spreads awaited inside the pieces of other spreads never
   block a worker. It always takes a shared slot: the coroutine may move to another
   thread, and a worker's own slots belong to the spreads it waits for itself.
+- **`shop::when_all()`** (generic pool) runs several callables and resumes the
+  coroutine when all of them have returned, with a tuple of their results. It is
+  `spread_async()` over the children, one iteration each, so its state and the
+  results live in the awaiter and nothing is allocated. A throw does not stop the
+  other children: once all of them have returned, the first exception that was
+  caught is rethrown.
 - **A `std::execution` `parallel_scheduler` backend** (P2079R10, backend interface in
   P3804R2) maps onto fire and spread: its three functions receive storage that the
   caller allocated in advance. It would be a later adapter.
