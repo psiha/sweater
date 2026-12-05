@@ -114,7 +114,7 @@ namespace
     {
         if constexpr ( requires { pool.set_max_allowed_threads( 1 ); } )
         {
-            if ( threads ) { pool.set_max_allowed_threads( static_cast<psi::sweater::hardware_concurrency_t>( threads ) ); }
+            if ( threads ) { pool.set_max_allowed_threads( static_cast<psi::thrd_lite::hardware_concurrency_t>( threads ) ); }
         }
     }
 
