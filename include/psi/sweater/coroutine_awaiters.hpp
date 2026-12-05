@@ -30,13 +30,21 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include <boost/config.hpp>
+#include <boost/core/no_exceptions_support.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <optional>
+#include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 //------------------------------------------------------------------------------
 namespace psi::sweater
 {
@@ -187,6 +195,170 @@ private:
     std::coroutine_handle<>   awaiting_    {};
 }; // class counted_spread_awaiter
 
+namespace coroutines
+{
+    // The first exception that a child of when_all() throws.
+    struct first_exception
+    {
+        // Called from a catch block. Only the first caller keeps its exception.
+        void record() noexcept
+        {
+            if ( !taken.exchange( true, std::memory_order_relaxed ) )
+            {
+                exception = std::current_exception();
+            }
+        }
+
+        void rethrow() const
+        {
+            if ( exception ) [[ unlikely ]]
+            {
+                std::rethrow_exception( exception );
+            }
+        }
+
+        std::atomic<bool>  taken{ false };
+        std::exception_ptr exception; // written by the thread that took the record, read after the spread
+    }; // struct first_exception
+    // Children that cannot throw need no record.
+    struct no_exception
+    {
+        static void rethrow() noexcept {}
+    }; // struct no_exception
+
+    /// The children of a when_all() and what they leave behind, as the work of
+    /// a spread with one iteration per child.
+    template <typename ... F>
+    class when_all_children
+    {
+    private:
+        static_assert( sizeof...( F ) > 0, "when_all() needs a child" );
+
+        template <typename Child> using result_of     = std::invoke_result_t<std::remove_reference_t<Child> &>;
+        // A child that returns a reference hands its caller a copy of what it refers to.
+        template <typename Child> using stored_result = std::conditional_t<std::is_void_v<result_of<Child>>, std::monostate, std::remove_cvref_t<result_of<Child>>>;
+
+        // A child may throw from its call or from the move of its result.
+        template <typename Child>
+        static constexpr bool child_may_throw{ !std::is_nothrow_invocable_v<std::remove_reference_t<Child> &> || !std::is_nothrow_move_constructible_v<stored_result<Child>> };
+
+        static constexpr bool returns_values{ ( !std::is_void_v<result_of<F>> || ... ) };
+
+    public:
+        static constexpr std::uint32_t count    { sizeof...( F ) };
+        static constexpr bool          may_throw{ ( child_may_throw<F> || ... ) };
+
+        explicit when_all_children( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
+            : children_( std::forward<F>( children ) ... ) {}
+
+        // The piece of the spread: runs the children with the indices in [begin, end).
+        void operator()( std::uint32_t const begin, std::uint32_t const end ) noexcept
+        {
+            for ( auto child{ begin }; child < end; ++child )
+            {
+                run_child( child, std::index_sequence_for<F ...>{} );
+            }
+        }
+
+        // What the co_await of when_all() returns, once every child has returned.
+        auto take() noexcept( !may_throw )
+        {
+            failure_.rethrow();
+            if constexpr ( returns_values )
+            {
+                return take_results( std::index_sequence_for<F ...>{} );
+            }
+        }
+
+    private:
+        template <std::size_t ... I>
+        void run_child( std::uint32_t const child, std::index_sequence<I ...> ) noexcept
+        {
+            static_cast<void>( ( ( child == I && ( run<I>(), true ) ) || ... ) );
+        }
+
+        template <std::size_t I>
+        void run() noexcept
+        {
+            auto & child { std::get<I>( children_ ) };
+            auto & result{ std::get<I>( results_  ) };
+            if constexpr ( !child_may_throw<std::tuple_element_t<I, std::tuple<F ...>>> )
+            {
+                store( result, child );
+            }
+            else
+            {
+                BOOST_TRY
+                {
+                    store( result, child );
+                }
+                BOOST_CATCH( ... )
+                {
+                    failure_.record();
+                }
+                BOOST_CATCH_END
+            }
+        }
+
+        template <typename Result, typename Child>
+        static void store( std::optional<Result> & result, Child & child )
+        {
+            if constexpr ( std::is_void_v<std::invoke_result_t<Child &>> )
+            {
+                child();
+                result.emplace();
+            }
+            else
+            {
+                result.emplace( child() );
+            }
+        }
+
+        template <std::size_t ... I>
+        std::tuple<stored_result<F> ...> take_results( std::index_sequence<I ...> ) noexcept( ( std::is_nothrow_move_constructible_v<stored_result<F>> && ... ) )
+        {
+            return { std::move( *std::get<I>( results_ ) ) ... };
+        }
+
+        using failure_t = std::conditional_t<may_throw, first_exception, no_exception>;
+
+        std::tuple<F ...>                               children_; // references for lvalues, the children themselves otherwise
+        std::tuple<std::optional<stored_result<F>> ...> results_ ;
+        BOOST_ATTRIBUTE_NO_UNIQUE_ADDRESS failure_t     failure_ ;
+    }; // class when_all_children
+} // namespace coroutines
+
+/// The awaiter of `shop.when_all()` on every shop that has spread_async(): the
+/// spread of the shop over the children, one iteration each. The children,
+/// their results and the state of the spread live in the awaiter.
+template <typename Shop, typename ... F>
+class [[ nodiscard ]] when_all_awaiter
+{
+private:
+    using children_t = coroutines::when_all_children<F ...>;
+
+public:
+    when_all_awaiter( Shop & shop, F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
+        : children_( std::forward<F>( children ) ... ),
+          spread_  ( shop.spread_async( children_t::count, children_ ) )
+    {}
+    // The spread points at the children, which therefore never move.
+    when_all_awaiter( when_all_awaiter const & ) = delete;
+    when_all_awaiter & operator=( when_all_awaiter const & ) = delete;
+
+    static bool await_ready() noexcept { return false; }
+    bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return spread_.await_suspend( awaiting ); }
+    auto await_resume() noexcept( !children_t::may_throw )
+    {
+        spread_.await_resume();
+        return children_.take();
+    }
+
+private:
+    children_t children_;
+    decltype( std::declval<Shop &>().spread_async( children_t::count, std::declval<children_t &>() ) ) spread_;
+}; // class when_all_awaiter
+
 /// The coroutine members of a shop that builds them on submit_raw(): the
 /// shop derives from this (see the file comment).
 template <typename Shop>
@@ -213,6 +385,18 @@ public:
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
         return { static_cast<Shop &>( *this ), iterations, std::forward<F>( work ), parallelizable_iterations_count };
+    }
+
+    /// `auto [ a, b ] = co_await shop.when_all( f, g );` runs each child once,
+    /// as one iteration of spread_async(), and goes on when all of them have
+    /// returned. The result is a std::tuple of what they returned, with a
+    /// std::monostate for a child that returns nothing, or nothing when no
+    /// child returns a value. The first exception that a child throws comes
+    /// out of the co_await, after every child has run.
+    template <typename ... F>
+    [[ nodiscard ]] when_all_awaiter<Shop, F ...> when_all( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
+    {
+        return { static_cast<Shop &>( *this ), std::forward<F>( children ) ... };
     }
 }; // class with_counted_awaitables
 

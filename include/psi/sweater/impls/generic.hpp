@@ -41,7 +41,6 @@
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <future>
 #include <limits>
 #include <memory>
@@ -50,7 +49,6 @@
 #if !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <span>
 #endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -210,8 +208,6 @@ public:
         return { *this, iterations, std::forward<F>( work ), parallelizable_iterations_count };
     }
 
-    template <typename ... F> class when_all_awaiter;
-
     /// Runs each of <VAR>children</VAR>, callables without arguments, once and
     /// resumes the coroutine when all of them have returned:
     /// `auto [ a, b ] = co_await shop.when_all( f, g );`. The co_await returns
@@ -231,7 +227,7 @@ public:
     /// schedule()). The rules of spread_the_sweat() for its work apply to the
     /// children.
     template <typename ... F>
-    [[ nodiscard ]] when_all_awaiter<F ...> when_all( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
+    [[ nodiscard ]] when_all_awaiter<shop, F ...> when_all( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
     {
         return { *this, std::forward<F>( children ) ... };
     }
@@ -558,35 +554,6 @@ private:
     // Releases the slot of the spread once every helper has left.
     void spread_async_finish( async_spread & ) noexcept;
     static stack_spread & spread_in( async_spread & ) noexcept; // the spread in the state's storage
-
-    // The first exception that a child of when_all() throws.
-    struct first_exception
-    {
-        // Called from a catch block. Only the first caller keeps its exception.
-        void record() noexcept
-        {
-            if ( !taken.exchange( true, std::memory_order_relaxed ) )
-            {
-                exception = std::current_exception();
-            }
-        }
-
-        void rethrow() const
-        {
-            if ( exception ) [[ unlikely ]]
-            {
-                std::rethrow_exception( exception );
-            }
-        }
-
-        std::atomic<bool>  taken{ false };
-        std::exception_ptr exception; // written by the thread that took the record, read after the spread
-    }; // struct first_exception
-    // Children that cannot throw need no record.
-    struct no_exception
-    {
-        static void rethrow() noexcept {}
-    }; // struct no_exception
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     // How the caller of a spread spins for its helpers (see generic.cpp): for
@@ -951,115 +918,6 @@ private:
     F            work_ ; // a reference for an lvalue, the work itself otherwise
     async_spread state_;
 }; // class shop::spread_awaiter
-
-template <typename ... F>
-class [[ nodiscard ]] shop::when_all_awaiter
-{
-private:
-    static_assert( sizeof...( F ) > 0, "when_all() needs a child" );
-
-    template <typename Child> using result_of     = std::invoke_result_t<std::remove_reference_t<Child> &>;
-    // A child that returns a reference hands its caller a copy of what it refers to.
-    template <typename Child> using stored_result = std::conditional_t<std::is_void_v<result_of<Child>>, std::monostate, std::remove_cvref_t<result_of<Child>>>;
-
-    // A child may throw from its call or from the move of its result.
-    template <typename Child>
-    static constexpr bool child_may_throw{ !std::is_nothrow_invocable_v<std::remove_reference_t<Child> &> || !std::is_nothrow_move_constructible_v<stored_result<Child>> };
-
-    static constexpr bool returns_values{ ( !std::is_void_v<result_of<F>> || ... ) };
-    static constexpr bool may_throw     { ( child_may_throw<F> || ... ) };
-
-public:
-    when_all_awaiter( shop & pool, F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
-        : children_( std::forward<F>( children ) ... ),
-          state_{ .pool = &pool, .iterations = sizeof...( F ), .parallelizable_iterations_count = 1, .piece = {}, .spread = {} }
-    {}
-    // The spread points at the awaiter, which therefore never moves.
-    when_all_awaiter( when_all_awaiter const & ) = delete;
-    when_all_awaiter & operator=( when_all_awaiter const & ) = delete;
-
-    static bool await_ready() noexcept { return false; }
-    // As in spread_awaiter: nothing here reads the awaiter once the coroutine
-    // is handed to the helpers.
-    bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return state_.pool->spread_async_start( state_, make_piece( *this ), awaiting ); }
-    auto await_resume() noexcept( !may_throw )
-    {
-        state_.pool->spread_async_finish( state_ );
-        failure_.rethrow();
-        if constexpr ( returns_values )
-        {
-            return take_results( std::index_sequence_for<F ...>{} );
-        }
-    }
-
-private:
-    friend class shop; // make_piece() calls the piece below
-
-    // The piece of the spread: runs the children with the indices in [begin, end).
-    void operator()( iterations_t const begin, iterations_t const end ) noexcept
-    {
-        for ( auto child{ begin }; child < end; ++child )
-        {
-            run_child( child, std::index_sequence_for<F ...>{} );
-        }
-    }
-
-    template <std::size_t ... I>
-    void run_child( iterations_t const child, std::index_sequence<I ...> ) noexcept
-    {
-        static_cast<void>( ( ( child == I && ( run<I>(), true ) ) || ... ) );
-    }
-
-    template <std::size_t I>
-    void run() noexcept
-    {
-        auto & child { std::get<I>( children_ ) };
-        auto & result{ std::get<I>( results_  ) };
-        if constexpr ( !child_may_throw<std::tuple_element_t<I, std::tuple<F ...>>> )
-        {
-            store( result, child );
-        }
-        else
-        {
-            BOOST_TRY
-            {
-                store( result, child );
-            }
-            BOOST_CATCH( ... )
-            {
-                failure_.record();
-            }
-            BOOST_CATCH_END
-        }
-    }
-
-    template <typename Result, typename Child>
-    static void store( std::optional<Result> & result, Child & child )
-    {
-        if constexpr ( std::is_void_v<std::invoke_result_t<Child &>> )
-        {
-            child();
-            result.emplace();
-        }
-        else
-        {
-            result.emplace( child() );
-        }
-    }
-
-    template <std::size_t ... I>
-    std::tuple<stored_result<F> ...> take_results( std::index_sequence<I ...> ) noexcept( ( std::is_nothrow_move_constructible_v<stored_result<F>> && ... ) )
-    {
-        return { std::move( *std::get<I>( results_ ) ) ... };
-    }
-
-    using failure_t = std::conditional_t<may_throw, first_exception, no_exception>;
-
-    std::tuple<F ...>                                           children_; // references for lvalues, the children themselves otherwise
-    std::tuple<std::optional<stored_result<F>> ...>             results_ ;
-    BOOST_ATTRIBUTE_NO_UNIQUE_ADDRESS failure_t                 failure_ ;
-    async_spread                                                state_   ;
-}; // class shop::when_all_awaiter
 
 namespace events
 {
