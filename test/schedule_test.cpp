@@ -1,7 +1,8 @@
 //==============================================================================
 // The coroutine side that every shop has: submit_raw(), the one primitive that
 // the shared awaiters (coroutine_awaiters.hpp) are built on,
-// co_await shop.schedule() and co_await shop.spread_async(). The test runs on the shop that the build selects
+// co_await shop.schedule(), co_await shop.spread_async() and co_await
+// shop.when_all(). The test runs on the shop that the build selects
 // (the generic pool, Grand Central Dispatch, the Windows thread pool...) and
 // on the single-threaded shop.
 //==============================================================================
@@ -16,8 +17,13 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
 static_assert( psi::sweater::raw_submitter<psi::sweater::shop> );
@@ -157,6 +163,109 @@ namespace
             }
         } );
         finish( held.remaining );
+    }
+
+    using mixed_results = std::tuple<int, std::monostate, std::string>;
+
+    // when_all() over children that return an int, nothing and a string.
+    template <typename Shop>
+    detached await_mixed( Shop & shop, std::atomic<int> & calls, mixed_results & values, std::atomic<std::uint32_t> & remaining )
+    {
+        auto const count{ [ &calls ] { calls.fetch_add( 1, std::memory_order_relaxed ); } };
+        values = co_await shop.when_all
+        (
+            [ & ] { count(); return 42; },
+            [ & ] { count(); },
+            [ & ] { count(); return std::string{ "forty-two" }; }
+        );
+        finish( remaining );
+    }
+
+    constexpr std::size_t many_children{ 64 };
+
+    // when_all() over one child per index in I: child i adds one to hits[ i ].
+    template <typename Shop, std::size_t ... I>
+    auto when_all_numbered( Shop & shop, std::uint32_t * const hits, std::index_sequence<I ...> )
+    {
+        return shop.when_all( [ hits ]() noexcept { ++hits[ I ]; } ... );
+    }
+
+    // Hops onto the shop and awaits when_all() over many children there.
+    template <typename Shop>
+    detached many_on_the_shop( Shop & shop, std::uint32_t * const hits, std::atomic<std::uint32_t> & remaining )
+    {
+        co_await shop.schedule();
+        co_await when_all_numbered( shop, hits, std::make_index_sequence<many_children>{} );
+        finish( remaining );
+    }
+
+    // Counts the objects of its kind that are alive.
+    struct counted
+    {
+        explicit counted( std::atomic<int> & alive ) noexcept : p_alive{ &alive } { p_alive->fetch_add( 1, std::memory_order_relaxed ); }
+        counted( counted && other ) noexcept : p_alive{ other.p_alive } { p_alive->fetch_add( 1, std::memory_order_relaxed ); }
+        ~counted() noexcept { p_alive->fetch_sub( 1, std::memory_order_relaxed ); }
+
+        std::atomic<int> * p_alive;
+    }; // struct counted
+
+    // when_all() over eight children of which the odd ones throw; keeps the
+    // message of the exception that came out.
+    template <typename Shop>
+    detached await_throwing( Shop & shop, std::atomic<int> & calls, std::atomic<int> & alive, std::string & caught, std::atomic<std::uint32_t> & remaining )
+    {
+        auto const child
+        {
+            [ & ]( int const index )
+            {
+                return [ &, index ]
+                {
+                    calls.fetch_add( 1, std::memory_order_relaxed );
+                    if ( index % 2 )
+                        throw std::runtime_error{ std::string( 1, static_cast<char>( '0' + index ) ) };
+                    return counted{ alive };
+                };
+            }
+        };
+        try
+        {
+            co_await shop.when_all( child( 0 ), child( 1 ), child( 2 ), child( 3 ), child( 4 ), child( 5 ), child( 6 ), child( 7 ) );
+        }
+        catch ( std::runtime_error const & error )
+        {
+            caught = error.what();
+        }
+        finish( remaining );
+    }
+
+    // A result whose move throws.
+    struct throwing_move
+    {
+        throwing_move() noexcept = default;
+        throwing_move( throwing_move && ) { throw std::runtime_error{ "move" }; }
+    }; // struct throwing_move
+
+    // A child that cannot throw but whose result throws when it is moved.
+    template <typename Shop>
+    detached await_throwing_move( Shop & shop, std::string & caught, std::atomic<std::uint32_t> & remaining )
+    {
+        try
+        {
+            co_await shop.when_all( []() noexcept { return throwing_move{}; }, []() noexcept { return 1; } );
+        }
+        catch ( std::runtime_error const & error )
+        {
+            caught = error.what();
+        }
+        finish( remaining );
+    }
+
+    // Children that return references.
+    template <typename Shop>
+    detached await_references( Shop & shop, int & shared, std::tuple<int, int> & values, std::atomic<std::uint32_t> & remaining )
+    {
+        values = co_await shop.when_all( [ & ]() noexcept -> int & { return shared; }, [ & ]() noexcept -> int const & { return shared; } );
+        finish( remaining );
     }
 
     // A shop that takes a given number of calls, runs each on a thread of its
@@ -338,4 +447,78 @@ TYPED_TEST( ShopCoroutines, SpreadAsyncDoesNotHoldTheAwaitingThread )
     held.caller_left.store( true );
     held.caller_left.notify_all();
     wait_for_zero( held.remaining );
+}
+
+// The results come back in the order of the children, and the co_await cannot
+// throw when no child can.
+TYPED_TEST( ShopCoroutines, WhenAllReturnsTheResultsOfTheChildrenInTheirOrder )
+{
+    TypeParam shop;
+    for ( int repeat{ 0 }; repeat < 200; ++repeat )
+    {
+        std::atomic<int> calls{ 0 };
+        mixed_results values;
+        std::atomic<std::uint32_t> remaining{ 1 };
+        await_mixed( shop, calls, values, remaining );
+        wait_for_zero( remaining );
+        ASSERT_EQ( calls.load(), 3 );
+        ASSERT_EQ( std::get<0>( values ), 42 );
+        ASSERT_EQ( std::get<2>( values ), "forty-two" );
+    }
+    static_assert(  noexcept( shop.when_all( []() noexcept { return 1; } ).await_resume() ) );
+    static_assert( !noexcept( shop.when_all( []()          { return 1; } ).await_resume() ) );
+    static_assert( std::is_void_v<decltype( shop.when_all( []() noexcept {} ).await_resume() )> );
+}
+
+TYPED_TEST( ShopCoroutines, WhenAllWithManyChildrenFromMoreCoroutinesThanWorkers )
+{
+    TypeParam shop;
+    auto const coroutines{ 4U * ( static_cast<std::uint32_t>( shop.number_of_workers() ) + 1 ) };
+    std::vector<std::uint32_t> hits( coroutines * many_children, 0 );
+    std::atomic<std::uint32_t> remaining{ coroutines };
+    for ( std::uint32_t c{ 0 }; c < coroutines; ++c )
+        many_on_the_shop( shop, &hits[ c * many_children ], remaining );
+    wait_for_zero( remaining );
+    for ( auto const hit : hits )
+        ASSERT_EQ( hit, 1U );
+}
+
+// A throw does not stop the other children, and the results of the ones that
+// returned are destroyed.
+TYPED_TEST( ShopCoroutines, WhenAllRunsEveryChildAndRethrowsTheFirstException )
+{
+    TypeParam shop;
+    for ( int repeat{ 0 }; repeat < 200; ++repeat )
+    {
+        std::atomic<int> calls{ 0 };
+        std::atomic<int> alive{ 0 };
+        std::string caught;
+        std::atomic<std::uint32_t> remaining{ 1 };
+        await_throwing( shop, calls, alive, caught, remaining );
+        wait_for_zero( remaining );
+        ASSERT_EQ( calls.load(), 8 );
+        ASSERT_TRUE( caught == "1" || caught == "3" || caught == "5" || caught == "7" ) << caught;
+        ASSERT_EQ( alive.load(), 0 );
+    }
+}
+
+TYPED_TEST( ShopCoroutines, WhenAllCopiesWhatAChildReturnsByReference )
+{
+    TypeParam shop;
+    int shared{ 7 };
+    std::tuple<int, int> values;
+    std::atomic<std::uint32_t> remaining{ 1 };
+    await_references( shop, shared, values, remaining );
+    wait_for_zero( remaining );
+    EXPECT_EQ( values, ( std::tuple{ 7, 7 } ) );
+}
+
+TYPED_TEST( ShopCoroutines, WhenAllTreatsAThrowingResultMoveAsAThrowOfTheChild )
+{
+    TypeParam shop;
+    std::string caught;
+    std::atomic<std::uint32_t> remaining{ 1 };
+    await_throwing_move( shop, caught, remaining );
+    wait_for_zero( remaining );
+    EXPECT_EQ( caught, "move" );
 }
