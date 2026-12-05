@@ -1289,9 +1289,22 @@ void shop::perform_caller_work
     auto & chunk_setup{ caller_chunk.target_as<spread_work_base>() };
     chunk_setup.start_iteration = 0;
     chunk_setup.  end_iteration = iterations;
-    work_added_untracked();
-    caller_chunk        ();
-    work_completed      ();
+    // A worker that runs a spread on its own is already counted: it runs an
+    // item of the shop. Counting the spread too adds nothing to what the
+    // count is read for, and every worker would update the counter at every
+    // nested spread: with recursive spreads that run on their callers (fork-
+    // join recursion past the slots of the workers) the updates of that one
+    // cache line took most of the time.
+    if ( this_threads_shop == this )
+    {
+        caller_chunk();
+    }
+    else
+    {
+        work_added_untracked();
+        caller_chunk        ();
+        work_completed      ();
+    }
     events::caller_work_end();
 }
 
