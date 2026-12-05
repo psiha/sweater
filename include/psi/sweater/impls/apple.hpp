@@ -125,7 +125,7 @@ public:
     }
 
     template <typename F>
-    static void spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count: unused, the platform pool chooses its own split*/ = 1 ) noexcept
+    static std::true_type spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count: unused, the platform pool chooses its own split*/ = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
 
@@ -164,10 +164,12 @@ public:
                 the_worker( chunk );
             }
         );
+        return {};
     }
 
+    /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
     template <typename F>
-    static void fire_and_forget( F && work ) noexcept
+    static std::true_type fire_and_forget( F && work ) noexcept
     {
         static_assert( noexcept( work() ), "Fire and forget work has to be noexcept" );
 
@@ -235,6 +237,7 @@ public:
                 }
             );
         }
+        return {};
     }
 
     template <typename F>

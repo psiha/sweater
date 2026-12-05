@@ -254,18 +254,11 @@ TEST( SweatShopStress, LastIdleWorkerRunsWorkFiredBehindBlockedTasks )
 
 namespace
 {
-    // Whether fire_and_forget() queued the work. Some backends return nothing:
-    // theirs cannot refuse it.
+    // Whether fire_and_forget() queued the work.
     template <typename Shop, typename Work>
     bool fire_reporting( Shop & work_shop, Work && work )
     {
-        if constexpr ( std::is_void_v<decltype( work_shop.fire_and_forget( std::forward<Work>( work ) ) )> )
-        {
-            work_shop.fire_and_forget( std::forward<Work>( work ) );
-            return true;
-        }
-        else
-            return work_shop.fire_and_forget( std::forward<Work>( work ) );
+        return work_shop.fire_and_forget( std::forward<Work>( work ) );
     }
 
     // Workers held busy by tasks that block until released, one at a time (each

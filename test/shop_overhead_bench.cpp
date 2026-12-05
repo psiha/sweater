@@ -59,15 +59,9 @@ namespace
 
         auto const submit{ [&]
         {
-            if constexpr ( std::is_void_v<decltype( shop.fire_and_forget( work ) )> )
-            {
-                shop.fire_and_forget( work );
-            }
-            else
-            {   // bounded queues may refuse — retry (counts toward the overhead,
-                // as it would in production)
-                while ( !shop.fire_and_forget( work ) ) { std::this_thread::yield(); }
-            }
+            // bounded queues may refuse: retry (counts toward the overhead,
+            // as it would in production)
+            while ( !shop.fire_and_forget( work ) ) { std::this_thread::yield(); }
         } };
 
         // Warmup (pool spin-up, queue allocation, page faults).
