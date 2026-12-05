@@ -50,6 +50,8 @@ machine, the compiler and the load with every figure.
 | `fire_to_start` | One `fire_and_forget` task from the calling thread: time until it starts, back to back and after 5 ms idle (a sleeping pool). |
 | `fire_roundtrip` | The same, until the calling thread sees the task done. |
 | `dispatch_roundtrip` | `dispatch()` and `get()` of a future: the single task round trip with a result. |
+| `dispatch_lite_roundtrip` | The same with `dispatch_lite()`: a `thrd_lite::future` and its heap slot. |
+| `dispatch_slot_roundtrip` | The same with `dispatch_lite( slot, work )`: the result goes into a slot on the caller's stack, so nothing is allocated for it. |
 | `idle_burst` | 64 tasks of 1 us fired at once at a pool that has been idle for 5 ms: until all have run (how fast a sleeping pool fans out). |
 
 The definitions of `fib`, `skynet`, `nqueens` and `matmul` are those of
