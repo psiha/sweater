@@ -91,7 +91,7 @@ private:
         static constexpr auto rtti        = false;
     }; // struct worker_traits
 
-    // TODO
+    // Not tried: an event count instead of a semaphore per worker for waking workers:
     // http://www.1024cores.net/home/lock-free-algorithms/eventcounts
     // https://github.com/facebook/folly/blob/master/folly/experimental/EventCount.h
 

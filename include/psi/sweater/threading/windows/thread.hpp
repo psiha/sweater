@@ -25,7 +25,7 @@ namespace psi::thrd_lite
 
 enum struct priority : int
 {
-    idle          = THREAD_PRIORITY_LOWEST, // TODO THREAD_MODE_BACKGROUND_BEGIN
+    idle          = THREAD_PRIORITY_LOWEST, // not THREAD_MODE_BACKGROUND_BEGIN, which also lowers I/O and memory priority
     background    = THREAD_PRIORITY_LOWEST,
     low           = THREAD_PRIORITY_BELOW_NORMAL,
     normal        = THREAD_PRIORITY_NORMAL,

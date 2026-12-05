@@ -372,7 +372,7 @@ if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
     include( FetchContent )
     FetchContent_Declare( concurrentqueue
         GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
-        GIT_TAG        d655418bb644b7f85159d94c591d7d983949fb81
+        GIT_TAG        f8ea55c7e889fe9ba009eee166283ea24a531001
         GIT_SHALLOW    FALSE
         SOURCE_DIR     ${CMAKE_BINARY_DIR}/_deps/cq/concurrentqueue
     )
