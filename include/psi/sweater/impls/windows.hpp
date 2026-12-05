@@ -132,7 +132,7 @@ using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 // whose worker-thread pool happens to drain to empty before honoring
 // shutdown). Use wait_until_idle() to know fire_and_forget work has actually
 // completed -- do not rely on end-of-scope/destruction for this.
-class shop : public with_schedule<shop>
+class shop : public with_counted_awaitables<shop>
 {
 public:
     using iterations_t = std::uint32_t;

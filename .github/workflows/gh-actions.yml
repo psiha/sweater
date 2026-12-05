@@ -140,14 +140,14 @@ jobs:
         exit 1
 
     - name: Build
-      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test
+      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test
 
     - name: Test
       working-directory: build/test
       env:
         TSAN_OPTIONS: suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1 second_deadlock_stack=1
       run: |
-        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test; do
+        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test; do
           ./$t --gtest_brief=1 || exit 1
         done
 
