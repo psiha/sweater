@@ -8,6 +8,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 //------------------------------------------------------------------------------
+#include "../coroutine_awaiters.hpp"
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
 #include "../detail/long_task_thread.hpp"
@@ -30,7 +31,7 @@ namespace psi::sweater::libuv
 
 using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 
-class shop
+class shop : public with_schedule<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -45,9 +46,9 @@ public:
     /// asserts on open handles in uv_loop_close). Safe to call when never/
     /// no-longer bound. The close completes on a subsequent loop iteration.
     /// The host must quiesce dispatchers first: no spread_the_sweat /
-    /// fire_with_after call may be in flight or start concurrently with (or
-    /// after) this call — drain the pool (e.g. wait_until_idle()) before
-    /// unbinding.
+    /// fire_with_after / submit_raw call (and so no co_await on this shop) may
+    /// be in flight or start concurrently with (or after) this call — drain the
+    /// pool (e.g. wait_until_idle()) before unbinding.
     void unbind_loop() noexcept;
 
     [[ nodiscard ]] uv_loop_t * loop() const noexcept { return loop_.load( std::memory_order_relaxed ); }
@@ -125,9 +126,10 @@ public:
             std::remove_reference_t<Work>  work;
             std::remove_reference_t<After> after;
             uv_work_t                      req{};
+            shop                         * pool{};
         };
 
-        auto * const state{ new ( std::nothrow ) ctx{ std::forward<Work>( work ), std::forward<After>( after ) } };
+        auto * const state{ new ( std::nothrow ) ctx{ std::forward<Work>( work ), std::forward<After>( after ), {}, this } };
         if ( !state )
         {
             return false;
@@ -145,6 +147,7 @@ public:
                  {
                      auto * const self{ static_cast<ctx *>( req->data ) };
                      self->after();
+                     self->pool->queue_raw_requests(); // what the work handed to submit_raw()
                      detail::in_flight_dec();
                      delete self;
                  }
@@ -155,6 +158,25 @@ public:
             return false;
         }
         return true;
+    }
+
+    /// Queues one call of `fn( context )` on the libuv pool (see
+    /// coroutine_awaiters.hpp). May be called on any thread. Returns false when
+    /// no loop is bound or the request cannot be allocated: a libuv work
+    /// request has to live until the loop is done with it, so, unlike on the
+    /// other shops, every call allocates one.
+    ///
+    /// Only the loop thread may call uv_queue_work(), so a call from another
+    /// thread reaches the pool through the loop: the loop has to be running.
+    /// A call made by work that fire_and_forget(), fire_with_after() or
+    /// submit_raw() put on the pool is picked up when that work ends, and a call
+    /// made by a piece of a spread_the_sweat() of the loop thread is picked up
+    /// when the spread returns. A call from any other thread needs a loop that
+    /// something else keeps alive, because the handle that wakes it does not.
+    template <void ( * fn )( void * ) noexcept>
+    bool submit_raw( void * const context ) noexcept
+    {
+        return submit_raw_request( []( uv_work_t * const req ) noexcept { fn( req->data ); }, context );
     }
 
     /// Starts work that may run long or block on a thread of its own, outside
@@ -176,6 +198,7 @@ public:
 
 private:
     struct spread_node; // single-allocation per-spread state, defined in libuv.cpp
+    struct raw_request; // one submit_raw() call, defined in libuv.cpp
 
     using spread_invoke_t = void (*)( void const * p_work, iterations_t start, iterations_t end ) /*noexcept*/;
 
@@ -185,6 +208,13 @@ private:
     /// Loop thread only.
     void queue_chunks( spread_node * node ) noexcept;
 
+    [[ nodiscard ]] bool submit_raw_request( uv_work_cb run, void * context ) noexcept;
+    /// Loop thread only.
+    [[ nodiscard ]] bool queue_raw_request ( raw_request & ) noexcept;
+    /// Hands the submit_raw() calls of other threads to the pool. Loop thread only.
+    void queue_raw_requests() noexcept;
+
+    static void raw_after_cb   ( uv_work_t  * req, int status ) noexcept;
     static void spread_work_cb ( uv_work_t  * req ) noexcept;
     static void spread_after_cb( uv_work_t  * req, int status ) noexcept;
     static void on_spread_async( uv_async_t * handle ) noexcept;
@@ -200,6 +230,7 @@ private:
     uv_thread_t                loop_thread_ {};
     uv_async_t                 async_       {};
     std::atomic<spread_node *> pending_     { nullptr }; // MPSC list of off-loop spread requests
+    std::atomic<raw_request *> pending_raw_ { nullptr }; // MPSC list of off-loop submit_raw() calls
 }; // class shop
 
 //------------------------------------------------------------------------------
