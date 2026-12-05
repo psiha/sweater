@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include "../detail/config.hpp"
 #include "../threading/hardware_concurrency.hpp"
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
@@ -110,7 +111,7 @@ public:
 
     // http://newosxbook.com/articles/GCD.html
     // http://www.idryman.org/blog/2012/08/05/grand-central-dispatch-vs-openmp
-    [[ gnu::pure ]]
+    PSI_SWEATER_PURE
     static thrd_lite::hardware_concurrency_t number_of_workers() noexcept
     {
         BOOST_ASSERT_MSG( thrd_lite::hardware_concurrency_max == std::thread::hardware_concurrency(), "Hardware concurrency changed at runtime!?" );

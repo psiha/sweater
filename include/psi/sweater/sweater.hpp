@@ -46,8 +46,11 @@
 // Skipped on clang-cl: macro-stringize does not expand to a string literal
 // inside #pragma detect_mismatch arguments there.
 #if defined( _MSC_VER ) && !defined( __clang__ )
-#   include <yvals.h>
-#   pragma detect_mismatch( "psi::sweater implementation", _STRINGIZE( PSI_SWEATER_IMPL ) )
+#   include <boost/preprocessor/stringize.hpp>
+    // __pragma, unlike #pragma, expands the macros in its operand.
+#   define PSI_SWEATER_DETECT_IMPL_MISMATCH( impl ) __pragma( detect_mismatch( "psi::sweater implementation", BOOST_PP_STRINGIZE( impl ) ) )
+    PSI_SWEATER_DETECT_IMPL_MISMATCH( PSI_SWEATER_IMPL )
+#   undef  PSI_SWEATER_DETECT_IMPL_MISMATCH
 #endif // MSVC (not clang-cl)
 
 //------------------------------------------------------------------------------

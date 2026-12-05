@@ -142,7 +142,7 @@ inline bool run_under_affinity( std::size_t const count, std::string const & fil
     ::GetModuleFileNameA( nullptr, path, MAX_PATH );
     ::SetEnvironmentVariableA( restricted_cpus_variable, std::to_string( count ).c_str() );
     auto command{ std::string( "\"" ) + path + "\" --gtest_filter=" + filter };
-    STARTUPINFOA startup{ .cb = sizeof( startup ) };
+    STARTUPINFOA startup{}; startup.cb = sizeof( startup );
     PROCESS_INFORMATION process{};
     auto const created{ ::CreateProcessA( path, command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &startup, &process ) };
     ::SetEnvironmentVariableA( restricted_cpus_variable, nullptr );

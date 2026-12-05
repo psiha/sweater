@@ -14,6 +14,15 @@ endif()
 CPMAddPackage( "gh:google/googletest@1.15.2" )
 include( GoogleTest )
 
+# From here on only sweater's own tests are created, so the strict set does not
+# apply to googletest itself.
+if ( PSI_SWEATER_STRICT_WARNINGS )
+    add_compile_options( ${PSI_SWEATER_STRICT_WARNING_FLAGS} )
+endif()
+if ( WIN32 )
+    add_compile_definitions( _CRT_SECURE_NO_WARNINGS ) # the tests read the environment with getenv()
+endif()
+
 function( sweater_add_test target_name source )
     add_executable( ${target_name} ${source} )
     target_link_libraries( ${target_name} PRIVATE GTest::gtest_main psi::sweater )

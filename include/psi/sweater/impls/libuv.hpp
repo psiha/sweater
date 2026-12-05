@@ -52,7 +52,7 @@ public:
 
     [[ nodiscard ]] uv_loop_t * loop() const noexcept { return loop_.load( std::memory_order_relaxed ); }
 
-    [[ gnu::pure ]]
+    PSI_SWEATER_PURE
     static hardware_concurrency_t number_of_workers() noexcept;
 
     /// GCD dispatch_apply / Windows TP equivalent — synchronous parallel loop.

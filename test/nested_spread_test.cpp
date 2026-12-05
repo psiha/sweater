@@ -1250,7 +1250,9 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
         if ( shared.load( std::memory_order_acquire ) )
             continue;
         if ( alone_spreads.load() )
+        {
             EXPECT_LE( alone_pieces.load(), alone_spreads.load() * ( 2 * everyone + 7 ) ) << "the callers claimed piece by piece although nobody could join them";
+        }
         break;
     }
     EXPECT_TRUE( settles( work_shop ) );
@@ -1721,7 +1723,9 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
     constexpr std::int64_t short_first_piece_ns{ 2000 };
     auto const             first_piece_was_short{ first_piece_ns.load() < short_first_piece_ns };
     if ( alone.load() && first_piece_was_short && ( 5 * participants > claims_allowed ) ) // a worker that became free in the meantime may have joined
+    {
         EXPECT_LE( pieces.load(), claims_allowed ) << "the caller claimed piece by piece although nobody could join it";
+    }
     EXPECT_TRUE( settles( work_shop ) );
 }
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION

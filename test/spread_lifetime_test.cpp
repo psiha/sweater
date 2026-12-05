@@ -41,7 +41,7 @@ namespace
     unsigned scaled( unsigned const repetitions )
     {
         auto const scale{ std::getenv( "SPREAD_LIFETIME_SCALE" ) };
-        return repetitions * ( scale ? std::max( 1, std::atoi( scale ) ) : 1 );
+        return repetitions * ( scale ? static_cast<unsigned>( std::max( 1, std::atoi( scale ) ) ) : 1U );
     }
 
     // What the spreads of one test saw go wrong.

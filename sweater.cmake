@@ -240,6 +240,28 @@ endif()
 add_library( psi_sweater STATIC ${sweater_sources} )
 add_library( psi::sweater ALIAS psi_sweater )
 
+# Strict warnings, warnings as errors. A warning in a sweater header shows up in
+# the build of every project that includes it, so the library's own build, tests
+# included, is the first place that must reject one. On by default only when
+# sweater is built on its own: a host project keeps its own warning set.
+option( PSI_SWEATER_STRICT_WARNINGS "Compile sweater and its tests with a strict warning set and warnings as errors" ${PROJECT_IS_TOP_LEVEL} )
+if ( PSI_SWEATER_STRICT_WARNINGS )
+    if ( CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" ) # cl.exe and clang-cl
+        set( PSI_SWEATER_STRICT_WARNING_FLAGS -W4 -WX )
+        if ( NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
+            list( APPEND PSI_SWEATER_STRICT_WARNING_FLAGS -wd4324 ) # "structure was padded due to alignment specifier": the tests align on purpose
+        else()
+            list( APPEND PSI_SWEATER_STRICT_WARNING_FLAGS -Wshadow -Wconversion -Wmissing-field-initializers -Wmissing-designated-field-initializers -Wunknown-attributes -Wvla-cxx-extension )
+        endif()
+    else()
+        set( PSI_SWEATER_STRICT_WARNING_FLAGS -Wall -Wextra -Wconversion -Wshadow -Wstrict-aliasing -Wmissing-field-initializers -Werror )
+        if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
+            list( APPEND PSI_SWEATER_STRICT_WARNING_FLAGS -Wdocumentation -Wheader-guard -Wmissing-designated-field-initializers -Wunknown-attributes -Wvla-cxx-extension )
+        endif()
+    endif()
+    target_compile_options( psi_sweater PRIVATE ${PSI_SWEATER_STRICT_WARNING_FLAGS} )
+endif()
+
 target_include_directories( psi_sweater PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include" )
 if ( build_SOURCE_DIR )
     target_include_directories( psi_sweater PUBLIC "${build_SOURCE_DIR}/include" ) # PSI_COLD

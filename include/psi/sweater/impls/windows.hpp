@@ -134,7 +134,7 @@ class shop
 public:
     using iterations_t = std::uint32_t;
 
-    [[ gnu::pure ]]
+    PSI_SWEATER_PURE
     static hardware_concurrency_t number_of_workers() noexcept
     {
         return thrd_lite::hardware_concurrency_max;

@@ -126,7 +126,9 @@ TEST( UsableCpus, TheRealMachineReportsAtLeastOneAndNoMoreThanItHas )
     auto const limits{ psi::thrd_lite::read_cpu_limits() };
     GTEST_LOG_( INFO ) << "machine " << limits.machine << ", usable " << limits.usable << ", affinity " << limits.affinity << ", pool " << +psi::thrd_lite::get_hardware_concurrency_max();
     if ( limits.usable != 0 )
+    {
         EXPECT_LE( limits.usable, limits.machine );
+    }
     EXPECT_LE( psi::thrd_lite::get_hardware_concurrency_max(), limits.machine );
     EXPECT_GE( psi::thrd_lite::get_hardware_concurrency_max(), 1 );
     EXPECT_GE( psi::thrd_lite::hardware_concurrency_current(), 1 );

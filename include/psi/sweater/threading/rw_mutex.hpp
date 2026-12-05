@@ -21,6 +21,7 @@
 #   include "posix/rw_mutex.hpp"
 #endif
 
+#include <psi/sweater/detail/config.hpp>
 #include <memory>
 #include <utility>
 //------------------------------------------------------------------------------
@@ -36,7 +37,7 @@ namespace psi::thrd_lite
 // the non-recursive rw_mutex, may-throw-on-bad-alloc for the reentrant rrw_mutex (whose
 // acquire_ro allocates to track the hold).
 template <class Mutex>
-class [[ clang::trivial_abi ]] basic_ro_lock
+class PSI_SWEATER_TRIVIAL_ABI basic_ro_lock
 {
 public:
     constexpr basic_ro_lock() noexcept = default;
@@ -70,7 +71,7 @@ using writer_preferring_rw_mutex = rw_mutex;
 // both derive from it and add no write-side overrides) -- a plain rw_mutex& parameter
 // accepts all of them by ordinary base-reference binding, same as it already did for
 // rrw_mutex before reader_preferring_rw_mutex existed.
-class [[ clang::trivial_abi ]] rw_lock
+class PSI_SWEATER_TRIVIAL_ABI rw_lock
 {
 public:
     constexpr rw_lock() noexcept = default;

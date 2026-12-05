@@ -117,12 +117,12 @@ public:
 
             create
             (
-                []( void * const context ) noexcept -> ret_t
+                []( void * const p_context ) noexcept -> ret_t
                 {
-                    auto & synchronized_context( *static_cast<synchronized_invocation *>( context ) );
-                    Functor functor( std::forward<F>( synchronized_context.functor<Functor>() ) );
+                    auto & synchronized_context( *static_cast<synchronized_invocation *>( p_context ) );
+                    Functor local_functor( std::forward<F>( synchronized_context.functor<Functor>() ) );
                     synchronized_context.notify();
-                    functor();
+                    local_functor();
                     return 0;
                 },
                 &context
@@ -133,10 +133,10 @@ public:
             auto p_functor( std::make_unique<Functor>( std::forward<F>( functor ) ) );
             create
             (
-                []( void * const context ) noexcept -> ret_t
+                []( void * const p_context ) noexcept -> ret_t
                 {
-                    std::unique_ptr<Functor> const p_functor( static_cast<Functor *>( context ) );
-                    (*p_functor)();
+                    std::unique_ptr<Functor> const p_owned( static_cast<Functor *>( p_context ) );
+                    (*p_owned)();
                     return 0;
                 },
                 p_functor.get()

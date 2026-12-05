@@ -74,7 +74,7 @@ struct shop::spread_node
             return nullptr;
         }
         // Refs: caller + queuer.
-        auto * const node{ new ( storage ) spread_node{ nullptr, count, 2 } };
+        auto * const node{ new ( storage ) spread_node{ .next = nullptr, .count = count, .refs = 2, .lock = {}, .bundles = {} } };
         for ( iterations_t i{ 1 }; i < count; ++i ) // [0] constructed by the placement new above
         {
             new ( &node->bundles[ i ] ) req_bundle{};

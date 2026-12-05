@@ -149,17 +149,11 @@ private:
         }; // struct spread_wrapper
         static_assert( std::is_standard_layout_v<spread_wrapper> ); // required for correctness of work_t::target_as() usage
         auto const p_work{ static_cast<void const *>( std::addressof( work ) ) };
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic push
-#       pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-#   endif // GCC
+        // The range is filled in when the piece is claimed (spread_work).
 #   ifndef BOOST_MSVC // 16.7 ICE
-        BOOST_ASSERT( spread_work_template_t{ spread_wrapper{{ .p_work = p_work }} }.target_as<spread_work_base>().p_work == p_work );
+        BOOST_ASSERT(( spread_work_template_t{ spread_wrapper{ { .p_work = p_work, .start_iteration = 0, .end_iteration = 0 } } }.target_as<spread_work_base>().p_work == p_work ));
 #   endif // BOOST_MSVC
-        return spread_wrapper{{ .p_work = p_work }};
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic pop
-#   endif // GCC
+        return spread_wrapper{ { .p_work = p_work, .start_iteration = 0, .end_iteration = 0 } };
     }
 
     auto number_of_worker_threads() const noexcept;

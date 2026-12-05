@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include <psi/sweater/detail/config.hpp>
 #include <boost/assert.hpp>
 #include <pthread.h>
 //------------------------------------------------------------------------------
@@ -24,7 +25,7 @@ namespace psi::thrd_lite
 
 class pthread_condition_variable;
 
-class [[ clang::trivial_abi ]] pthread_mutex
+class PSI_SWEATER_TRIVIAL_ABI pthread_mutex
 {
 private:
 #if !defined( NDEBUG ) && defined( PTHREAD_ERRORCHECK_MUTEX_INITIALIZER )
