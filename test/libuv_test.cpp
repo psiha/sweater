@@ -7,8 +7,10 @@
 #include <limits>
 #include <atomic>
 #include <chrono>
+#include <coroutine>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <thread>
 
 namespace
@@ -61,7 +63,160 @@ struct bound_shop
     psi::sweater::libuv::shop * operator->() noexcept { return &shop; }
 };
 
+// A coroutine that starts at once and that nobody awaits.
+struct detached
+{
+    struct promise_type
+    {
+        detached            get_return_object  () const noexcept { return {}; }
+        std::suspend_never  initial_suspend    () const noexcept { return {}; }
+        std::suspend_never  final_suspend      () const noexcept { return {}; }
+        void                return_void        () const noexcept {}
+        [[ noreturn ]] void unhandled_exception() const noexcept { std::terminate(); }
+    };
+};
+
+detached hop( psi::sweater::libuv::shop & shop, std::uint32_t const hops, std::thread::id & resumed_on, std::atomic<std::uint32_t> & finished )
+{
+    for ( std::uint32_t i{ 0 }; i < hops; ++i )
+        co_await shop.schedule();
+    resumed_on = std::this_thread::get_id();
+    finished.fetch_add( 1, std::memory_order_release );
+}
+
+void count_the_call( void * const context ) noexcept
+{
+    static_cast<std::atomic<std::uint32_t> *>( context )->fetch_add( 1, std::memory_order_release );
+}
+
 } // namespace
+
+static_assert( psi::sweater::raw_submitter<psi::sweater::libuv::shop> );
+
+TEST( SweaterLibuv, Schedule_WithoutALoopStaysOnTheCaller )
+{
+    psi::sweater::libuv::shop shop;
+
+    std::atomic<std::uint32_t> calls{ 0 };
+    EXPECT_FALSE( shop.submit_raw<&count_the_call>( &calls ) );
+    EXPECT_EQ( calls.load(), 0u );
+
+    std::thread::id resumed_on;
+    hop( shop, 3, resumed_on, calls );
+    EXPECT_EQ( calls.load(), 1u );
+    EXPECT_EQ( resumed_on, std::this_thread::get_id() );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, Schedule_MovesTheCoroutineFromTheLoopThreadToThePool )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    std::thread::id resumed_on;
+    std::atomic<std::uint32_t> finished{ 0 };
+    hop( bound.shop, 1, resumed_on, finished );
+    runner.drain();
+    ASSERT_EQ( finished.load( std::memory_order_acquire ), 1u );
+    EXPECT_NE( resumed_on, std::this_thread::get_id() );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+// Every hop after the first comes from a pool worker and so goes through the
+// loop thread. Nothing else keeps the loop alive: a hop that the shop lost
+// track of would leave its coroutine unfinished once the loop returns.
+TEST( SweaterLibuv, Schedule_HopsFromPoolWorkersAllFinish )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    constexpr std::uint32_t coroutines{ 64 };
+    std::thread::id resumed_on[ coroutines ];
+    std::atomic<std::uint32_t> finished{ 0 };
+    for ( auto & thread : resumed_on )
+        hop( bound.shop, 50, thread, finished );
+    runner.drain();
+    EXPECT_EQ( finished.load( std::memory_order_acquire ), coroutines );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, Schedule_FromWorkThatThePoolIsRunning )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+    auto & shop{ bound.shop };
+
+    std::thread::id resumed_on;
+    std::atomic<std::uint32_t> finished{ 0 };
+    ASSERT_TRUE( shop.fire_and_forget( [&]() noexcept { hop( shop, 1, resumed_on, finished ); } ) );
+    runner.drain();
+    EXPECT_EQ( finished.load( std::memory_order_acquire ), 1u );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+// The calls that pieces of a spread hand over from pool workers are on the pool
+// once the spread returns to the loop thread: they run although the loop does not
+// turn.
+TEST( SweaterLibuv, SubmitRaw_FromAPieceOfASpreadOfTheLoopThread )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+    auto & shop{ bound.shop };
+
+    auto const loop_thread{ std::this_thread::get_id() };
+    std::atomic<bool>          worker_has_a_piece{ false };
+    std::atomic<std::uint32_t> calls{ 0 };
+    bool queued{ false };
+    shop.spread_the_sweat( 2, [&]( auto, auto ) noexcept
+    {
+        if ( std::this_thread::get_id() == loop_thread )
+        {
+            worker_has_a_piece.wait( false );
+        }
+        else
+        {
+            queued = shop.submit_raw<&count_the_call>( &calls );
+            worker_has_a_piece.store( true );
+            worker_has_a_piece.notify_all();
+        }
+    } );
+
+    auto const deadline{ std::chrono::steady_clock::now() + std::chrono::seconds{ 10 } };
+    while ( calls.load( std::memory_order_acquire ) == 0 && std::chrono::steady_clock::now() < deadline )
+        std::this_thread::yield();
+    EXPECT_TRUE( queued );
+    EXPECT_EQ( calls.load(), 1u );
+    runner.drain();
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, SubmitRaw_FromAThreadOfItsOwn )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    // Keeps the loop alive, as the shop's own wake up handle does not.
+    uv_idle_t keep_alive;
+    ASSERT_EQ( uv_idle_init ( runner.get(), &keep_alive ), 0 );
+    ASSERT_EQ( uv_idle_start( &keep_alive, []( uv_idle_t * ) {} ), 0 );
+
+    std::atomic<std::uint32_t> calls{ 0 };
+    bool queued{ false };
+    std::thread{ [&] { queued = bound.shop.submit_raw<&count_the_call>( &calls ); } }.join();
+    EXPECT_TRUE( queued );
+    while ( queued && calls.load( std::memory_order_acquire ) == 0 )
+        (void)uv_run( runner.get(), UV_RUN_NOWAIT );
+
+    uv_close( reinterpret_cast<uv_handle_t *>( &keep_alive ), nullptr );
+    runner.drain();
+    EXPECT_EQ( calls.load(), 1u );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
 
 TEST( SweaterLibuv, SpreadTheSweat_ParallelChunks )
 {

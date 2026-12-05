@@ -15,6 +15,7 @@
 #include <latch>
 #include <limits>
 #include <mutex>
+#include <type_traits>
 //------------------------------------------------------------------------------
 namespace psi::sweater::libuv
 {
@@ -94,6 +95,82 @@ struct shop::spread_node
         ::operator delete( node );
     }
 }; // struct shop::spread_node
+
+struct shop::raw_request
+{
+    uv_work_t     req ; // first member: raw_after_cb() gets back to the request from it
+    raw_request * next;
+    uv_work_cb    run ;
+    shop        * pool;
+}; // struct shop::raw_request
+
+bool shop::submit_raw_request( uv_work_cb const run, void * const context ) noexcept
+{
+    if ( !loop_.load( std::memory_order_acquire ) ) [[ unlikely ]]
+    {
+        return false;
+    }
+    auto * const request{ new ( std::nothrow ) raw_request{ .req = {}, .next = nullptr, .run = run, .pool = this } };
+    if ( !request ) [[ unlikely ]]
+    {
+        return false;
+    }
+    request->req.data = context;
+    detail::in_flight_inc();
+
+    auto self_thread{ uv_thread_self() };
+    if ( uv_thread_equal( &self_thread, &loop_thread_ ) )
+    {
+        if ( queue_raw_request( *request ) ) [[ likely ]]
+        {
+            return true;
+        }
+        detail::in_flight_dec();
+        delete request;
+        return false;
+    }
+
+    auto * expected{ pending_raw_.load( std::memory_order_relaxed ) };
+    do
+    {
+        request->next = expected;
+    } while ( !pending_raw_.compare_exchange_weak( expected, request, std::memory_order_release, std::memory_order_relaxed ) );
+    // The request is the loop thread's from here on.
+    uv_async_send( &async_ );
+    return true;
+}
+
+bool shop::queue_raw_request( raw_request & request ) noexcept
+{
+    static_assert( std::is_standard_layout_v<raw_request> );
+    return uv_queue_work( loop_.load( std::memory_order_relaxed ), &request.req, request.run, &raw_after_cb ) == 0;
+}
+
+void shop::queue_raw_requests() noexcept
+{
+    auto * request{ pending_raw_.exchange( nullptr, std::memory_order_acquire ) };
+    while ( request )
+    {
+        auto * const next{ request->next };
+        if ( !queue_raw_request( *request ) ) [[ unlikely ]]
+        {   // submit_raw() has already promised the call: make it here.
+            request->run( &request->req );
+            detail::in_flight_dec();
+            delete request;
+        }
+        request = next;
+    }
+}
+
+void shop::raw_after_cb( uv_work_t * const req, int /*status: nothing cancels these*/ ) noexcept
+{
+    auto * const request{ reinterpret_cast<raw_request *>( req ) };
+    // What the call itself submitted is queued before this request stops
+    // counting, so the loop never runs out of work in between.
+    request->pool->queue_raw_requests();
+    detail::in_flight_dec();
+    delete request;
+}
 
 void shop::spread_work_cb( uv_work_t * const req ) noexcept
 {
@@ -267,6 +344,14 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
 
     sync.wait();
     spread_node::release( node );
+
+    // The pieces that ran on pool workers may have called submit_raw(): their
+    // calls reach the pool now, without waiting for the loop to turn. (A spread
+    // from a pool worker leaves them to the work that it is part of.)
+    if ( uv_thread_equal( &self_thread, &loop_thread_ ) )
+    {
+        queue_raw_requests();
+    }
 }
 
 void shop::queue_chunks( spread_node * const node ) noexcept
@@ -306,6 +391,7 @@ void shop::queue_chunks( spread_node * const node ) noexcept
 void shop::on_spread_async( uv_async_t * const handle ) noexcept
 {
     auto & self{ *static_cast<shop *>( handle->data ) };
+    self.queue_raw_requests();
     auto * node{ self.pending_.exchange( nullptr, std::memory_order_acquire ) };
     while ( node )
     {
