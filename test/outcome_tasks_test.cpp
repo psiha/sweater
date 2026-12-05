@@ -1,10 +1,12 @@
 //==============================================================================
-// Boost.Outcome's coroutine tasks on the generic pool (outcome_tasks.hpp):
-// lazy tasks that await the pool's awaitables, block_on(), and an eager task
-// on a pool without workers.
+// Boost.Outcome's coroutine tasks (outcome_tasks.hpp) on the shop that the
+// build selects: lazy tasks that await the shop's awaitables and block_on().
+// On the single-threaded shop, which has no workers: an eager task and
+// block_on().
 //==============================================================================
 
 #include <psi/sweater/outcome_tasks.hpp>
+#include <psi/sweater/impls/single_threaded.hpp>
 
 #include <gtest/gtest.h>
 
@@ -57,7 +59,7 @@ void operator delete( void * const p, std::nothrow_t const & ) noexcept { std::f
 #endif // SWEATER_TEST_COUNTS_ALLOCATIONS
 
 //------------------------------------------------------------------------------
-namespace psi::sweater::generic
+namespace psi::sweater
 {
 //------------------------------------------------------------------------------
 
@@ -120,12 +122,18 @@ namespace
         co_return 1;
     }
 
-    outcome_awaitables::eager<result<int>> eager_on( shop & pool )
+    outcome_awaitables::eager<result<int>> eager_on( single_threaded::shop & pool )
     {
         co_await pool.schedule();
-        co_await pool.spread_async( 4, []( shop::iterations_t, shop::iterations_t ) noexcept {} );
+        co_await pool.spread_async( 4, []( single_threaded::shop::iterations_t, single_threaded::shop::iterations_t ) noexcept {} );
         auto const [ value ]{ co_await pool.when_all( []() noexcept { return 7; } ) };
         co_return value;
+    }
+    outcome_awaitables::lazy<result<int>> run_without_workers( single_threaded::shop & pool, std::thread::id & ran_on )
+    {
+        co_await pool.schedule();
+        ran_on = std::this_thread::get_id();
+        co_return 5;
     }
 } // anonymous namespace
 
@@ -222,16 +230,22 @@ TEST( OutcomeTasks, BlockOnAllocatesOnlyTheTasksFrame )
 
 // Without workers the awaitables do not move an eager task, so it ends
 // before its creator gets it.
-TEST( OutcomeTasks, AnEagerTaskEndsAtOnceOnAPoolWithoutWorkers )
+TEST( OutcomeTasks, AnEagerTaskEndsAtOnceOnAShopWithoutWorkers )
 {
-    shop pool;
-    pool.set_max_allowed_threads( 1 );
+    single_threaded::shop pool;
     auto task{ eager_on( pool ) };
     ASSERT_TRUE( task.await_ready() );
     EXPECT_EQ( task.await_resume().value(), 7 );
-    EXPECT_EQ( block_on( pool, hop_and_return( pool, 3 ) ).value(), 3 );
+}
+
+TEST( OutcomeTasks, BlockOnRunsATaskOnTheCallingThreadWithoutWorkers )
+{
+    single_threaded::shop pool;
+    std::thread::id ran_on;
+    ASSERT_EQ( block_on( pool, run_without_workers( pool, ran_on ) ).value(), 5 );
+    EXPECT_EQ( ran_on, std::this_thread::get_id() );
 }
 
 //------------------------------------------------------------------------------
-} // namespace psi::sweater::generic
+} // namespace psi::sweater
 //------------------------------------------------------------------------------
