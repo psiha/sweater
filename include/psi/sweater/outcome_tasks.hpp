@@ -34,7 +34,8 @@
 /// coroutine.
 ///
 /// Only available when PSI_SWEATER_WITH_OUTCOME=ON at CMake configure time
-/// (see sweater.cmake). Not for the libuv shop, which has no spread_async().
+/// (see sweater.cmake). block_on() is not for the libuv shop: its hops need a
+/// running loop, which a blocked loop thread cannot provide.
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 //------------------------------------------------------------------------------
