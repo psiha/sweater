@@ -12,7 +12,9 @@ asynchronous layer would look like, and why some related designs are not planned
   `coroutine_awaiters.hpp` are built on. The function is a template argument, so a
   pointer-sized context is all that travels: Grand Central Dispatch and the Windows
   thread pool are handed it as it is, and nothing is allocated. The single-threaded
-  shop has no workers and always returns false.
+  shop has no workers and always returns false. The libuv shop allocates a work
+  request for every call, and a call from a thread other than the loop's reaches the
+  pool through the loop thread, so the loop has to be running.
 - **`shop::schedule()`** (every shop) is an awaitable that queues a `submit_raw` call which
   resumes the awaiting coroutine on a worker. A `coroutine_handle` is one pointer,
   so the item fits the small buffer of the work item and allocates nothing. A hop
