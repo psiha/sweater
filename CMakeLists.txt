@@ -45,10 +45,8 @@ CPMAddPackage( "gh:boostorg/winapi#${boost_ver}"          ) # psi::err's last_wi
 # of functionoid's own dependency graph - CPM dedupes by package name on
 # first-request-wins, so whichever request comes first controls the source.
 CPMAddPackage( "gh:psiha/build#master" ) # PSI_COLD
-# config_ex and err are pinned to commits with the ARM64EC calling-convention fix (config_ex), and the
-# opt-in Debug check that kept dylibs from unloading, std::system_error exceptions and warning-free headers (err). Move both back to #master once merged.
-CPMAddPackage( "gh:psiha/config_ex#bf2cc54d50838ff98a64f05104a6505f6a0ecd3b"   ) # BOOST_ASSUME / BOOST_NOINLINE / ...
-CPMAddPackage( "gh:psiha/err#785f3610f800de6d8ee953dc5ea4c5a840d821fc"       ) # fallible_result (start_long_task)
+CPMAddPackage( "gh:psiha/config_ex#master"   ) # BOOST_ASSUME / BOOST_NOINLINE / ...
+CPMAddPackage( "gh:psiha/err#master"       ) # fallible_result (start_long_task)
 CPMAddPackage( "gh:psiha/functionoid#29ce9b4a4140acd0507c77e8c9c8f9bb8220e5e8" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
 
 # An aggregate Boost::boost INTERFACE target so sweater.cmake's `if ( TARGET
