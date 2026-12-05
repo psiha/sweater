@@ -20,9 +20,13 @@
 #if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
 #include "../detail/long_task_thread.hpp"
 #endif
+#include "../threading/future.hpp"
 #include "../threading/hardware_concurrency.hpp"
 
+#include <boost/core/no_exceptions_support.hpp>
+
 #include <cstdint>
+#include <exception>
 #include <future>
 #include <thread>
 #include <type_traits>
@@ -64,6 +68,32 @@ public:
         std::thread( std::forward<F>( work ) ).detach();
 #   endif
         return {};
+    }
+
+    /// Runs <VAR>work</VAR> as fire_and_forget() does and puts what it returns
+    /// into a slot that the caller keeps (thrd_lite::result_slot,
+    /// threading/future.hpp): see generic.hpp's dispatch_lite( slot, work ). A
+    /// failure to start the work arrives in the slot as an exception.
+    template <typename T, typename F>
+    static void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
+    {
+        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
+        slot.expect_result();
+        BOOST_TRY
+        {
+            fire_and_forget
+            (
+                [ p_slot = &slot, f = std::forward<F>( work ) ]() mutable noexcept
+                {
+                    p_slot->run( f );
+                }
+            );
+        }
+        BOOST_CATCH( ... ) // the work did not move or its thread did not start: the work does not run
+        {
+            slot.set_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
     }
 
     template <typename F>

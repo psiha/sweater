@@ -93,7 +93,7 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
 endif()
 
 # Outcome's coroutine tasks and block_on() on the shop that the build selects
-# (not the libuv one, which has no spread_async()).
+# (not the libuv one, see outcome_tasks.hpp).
 if ( PSI_SWEATER_WITH_OUTCOME AND NOT PSI_SWEATER_IMPL STREQUAL "libuv" )
     sweater_add_test( sweater_outcome_tasks_test outcome_tasks_test.cpp )
     set_tests_properties( sweater_outcome_tasks_test PROPERTIES TIMEOUT 600 ) # a task that is never resumed hangs the test

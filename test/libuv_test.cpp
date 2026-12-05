@@ -10,8 +10,14 @@
 #include <coroutine>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <exception>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <tuple>
+#include <variant>
+#include <vector>
 
 namespace
 {
@@ -87,6 +93,56 @@ detached hop( psi::sweater::libuv::shop & shop, std::uint32_t const hops, std::t
 void count_the_call( void * const context ) noexcept
 {
     static_cast<std::atomic<std::uint32_t> *>( context )->fetch_add( 1, std::memory_order_release );
+}
+
+struct spread_run
+{
+    explicit spread_run( std::uint32_t const iterations ) : hits( iterations ) {}
+
+    std::vector<std::atomic<std::uint32_t>> hits;
+    std::uint32_t                           seen_at_resume{ 0 };
+    std::atomic<std::uint32_t>              resumed{ 0 };
+};
+
+detached await_spread( psi::sweater::libuv::shop & shop, spread_run & run )
+{
+    co_await shop.spread_async( static_cast<std::uint32_t>( run.hits.size() ), [ &run ]( std::uint32_t const begin, std::uint32_t const end ) noexcept
+    {
+        for ( auto i{ begin }; i < end; ++i )
+            run.hits[ i ].fetch_add( 1, std::memory_order_relaxed );
+    } );
+    for ( auto const & hit : run.hits )
+        run.seen_at_resume += hit.load( std::memory_order_relaxed );
+    run.resumed.fetch_add( 1, std::memory_order_release );
+}
+
+void expect_one_run( spread_run const & run )
+{
+    ASSERT_EQ( run.resumed.load( std::memory_order_acquire ), 1u );
+    EXPECT_EQ( run.seen_at_resume, run.hits.size() );
+    for ( auto const & hit : run.hits )
+        ASSERT_EQ( hit.load(), 1u );
+}
+
+using mixed_results = std::tuple<int, std::monostate, std::string>;
+
+detached await_when_all( psi::sweater::libuv::shop & shop, mixed_results & values, std::string & caught, std::atomic<std::uint32_t> & finished )
+{
+    values = co_await shop.when_all
+    (
+        []() noexcept { return 42; },
+        []() noexcept {},
+        []() { return std::string{ "forty-two" }; }
+    );
+    try
+    {
+        co_await shop.when_all( []() noexcept {}, []() { throw std::runtime_error{ "boom" }; } );
+    }
+    catch ( std::runtime_error const & error )
+    {
+        caught = error.what();
+    }
+    finished.fetch_add( 1, std::memory_order_release );
 }
 
 } // namespace
@@ -215,6 +271,96 @@ TEST( SweaterLibuv, SubmitRaw_FromAThreadOfItsOwn )
     uv_close( reinterpret_cast<uv_handle_t *>( &keep_alive ), nullptr );
     runner.drain();
     EXPECT_EQ( calls.load(), 1u );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, SpreadAsync_WithoutALoopRunsOnTheCaller )
+{
+    psi::sweater::libuv::shop shop;
+    spread_run run{ 1000 };
+    await_spread( shop, run );
+    expect_one_run( run );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, SpreadAsync_FromTheLoopThread )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    for ( std::uint32_t const iterations : { 0u, 1u, 2u, 7u, 1000u, 100'003u } )
+    {
+        spread_run run{ iterations };
+        await_spread( bound.shop, run );
+        runner.drain();
+        expect_one_run( run );
+    }
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+// Spreads awaited from pool workers (the work of a fired call and the pieces of
+// a blocking spread) reach the pool through the loop thread.
+TEST( SweaterLibuv, SpreadAsync_FromPoolWorkers )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+    auto & shop{ bound.shop };
+
+    spread_run fired{ 1000 };
+    ASSERT_TRUE( shop.fire_and_forget( [&]() noexcept { await_spread( shop, fired ); } ) );
+    runner.drain();
+    expect_one_run( fired );
+
+    std::deque<spread_run> runs;
+    constexpr std::uint32_t coroutines{ 32 };
+    for ( std::uint32_t i{ 0 }; i < coroutines; ++i )
+        runs.emplace_back( 129u );
+    shop.spread_the_sweat( coroutines, [&]( std::uint32_t const begin, std::uint32_t const end ) noexcept
+    {
+        for ( auto i{ begin }; i < end; ++i )
+            await_spread( shop, runs[ i ] );
+    } );
+    runner.drain();
+    for ( auto const & run : runs )
+        expect_one_run( run );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, WhenAll_ReturnsResultsAndRethrows )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    mixed_results values;
+    std::string caught;
+    std::atomic<std::uint32_t> finished{ 0 };
+    await_when_all( bound.shop, values, caught, finished );
+    runner.drain();
+    ASSERT_EQ( finished.load( std::memory_order_acquire ), 1u );
+    EXPECT_EQ( std::get<0>( values ), 42 );
+    EXPECT_EQ( std::get<2>( values ), "forty-two" );
+    EXPECT_EQ( caught, "boom" );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, DispatchLiteIntoASlot )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    psi::thrd_lite::result_slot<int> number;
+    for ( int value{ 0 }; value < 100; ++value )
+    {
+        bound.shop.dispatch_lite( number, [ value ]() noexcept { return value; } );
+        ASSERT_EQ( number.get(), value ); // the loop thread may wait: a worker runs the work
+    }
+    bound.shop.dispatch_lite( number, []() -> int { throw std::runtime_error{ "boom" }; } );
+    EXPECT_THROW( number.get(), std::runtime_error );
+    runner.drain();
     EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
 }
 

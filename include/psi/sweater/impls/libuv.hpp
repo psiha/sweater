@@ -12,13 +12,16 @@
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
 #include "../detail/long_task_thread.hpp"
+#include "../threading/future.hpp"
 #include "../threading/hardware_concurrency.hpp"
 #include "../threading/thread.hpp"
 
 #include <boost/assert.hpp>
+#include <boost/core/no_exceptions_support.hpp>
 
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -31,7 +34,7 @@ namespace psi::sweater::libuv
 
 using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 
-class shop : public with_schedule<shop>
+class shop : public with_counted_awaitables<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -160,6 +163,42 @@ public:
         return true;
     }
 
+    /// Runs `work` on the libuv pool and puts what it returns into a slot that
+    /// the caller keeps (thrd_lite::result_slot, threading/future.hpp): see
+    /// generic.hpp's dispatch_lite( slot, work ). Nothing is allocated for the
+    /// result; the work request is allocated. A failure to queue the work
+    /// arrives in the slot as an exception. Like fire_with_after(), which it
+    /// uses, it must be called on the bound loop thread. The loop thread may
+    /// wait for the slot: the work runs on a pool worker.
+    template <typename T, typename F>
+    void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
+    {
+        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
+        slot.expect_result();
+        BOOST_TRY
+        {
+            auto const queued
+            {
+                fire_and_forget
+                (
+                    [ p_slot = &slot, f = std::forward<F>( work ) ]() mutable noexcept
+                    {
+                        p_slot->run( f );
+                    }
+                )
+            };
+            if ( !queued ) [[ unlikely ]]
+            {
+                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
+            }
+        }
+        BOOST_CATCH( ... ) // the work did not move: it was not queued
+        {
+            slot.set_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
+    }
+
     /// Queues one call of `fn( context )` on the libuv pool (see
     /// coroutine_awaiters.hpp). May be called on any thread. Returns false when
     /// no loop is bound or the request cannot be allocated: a libuv work
@@ -173,6 +212,11 @@ public:
     /// made by a piece of a spread_the_sweat() of the loop thread is picked up
     /// when the spread returns. A call from any other thread needs a loop that
     /// something else keeps alive, because the handle that wakes it does not.
+    ///
+    /// spread_async() and when_all() are built on this. Their coroutine goes on
+    /// on the participant that finishes last, not on the loop thread, and the
+    /// awaiting thread, the loop thread included, runs chunks too. Without a
+    /// bound loop everything runs on the awaiting thread.
     template <void ( * fn )( void * ) noexcept>
     bool submit_raw( void * const context ) noexcept
     {
