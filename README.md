@@ -23,6 +23,8 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
   causes and what they cost.
 - [The generic pool on macOS and Windows](docs/platforms.md): its settings there
   and how it compares with the platform's own pool.
+- [The benchmark suite](docs/benchmarks.md): the cases that pools are usually compared on,
+  built with `-DSWEATER_BENCHMARKS=ON`.
 - [Measuring the pool](docs/measuring.md): the method behind the performance
   decisions, its traps, and link-time optimisation of the fire path.
 - [AArch64 revisions and the pool's atomics](docs/aarch64.md): what the Armv8.x

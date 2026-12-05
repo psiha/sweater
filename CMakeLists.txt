@@ -84,3 +84,13 @@ if ( PROJECT_IS_TOP_LEVEL )
     enable_testing()
     add_subdirectory( test )
 endif()
+
+###################
+## Benchmarks (opt-in)
+###################
+
+option( SWEATER_BENCHMARKS "Build the benchmark suite (benchmark/, docs/benchmarks.md)" OFF )
+if ( SWEATER_BENCHMARKS )
+    enable_testing() # for the smoke test (a repeated call is harmless)
+    add_subdirectory( benchmark )
+endif()
