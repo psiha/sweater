@@ -22,6 +22,7 @@ function( sweater_add_test target_name source )
 endfunction()
 
 sweater_add_test( sweater_smoke_test        smoke_test.cpp             )
+sweater_add_test( sweater_interleave_test   interleave_test.cpp        ) # interleave.hpp: one thread, no pool
 sweater_add_test( sweater_shop_stress_test  sweat_shop_stress_test.cpp )
 sweater_add_test( sweater_spread_each_test  spread_each_test.cpp       )
 
@@ -235,6 +236,13 @@ set_target_properties( sweater_platform_bench PROPERTIES RUNTIME_OUTPUT_DIRECTOR
 if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     target_sources( sweater_platform_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
+
+# Interleaved binary searches against the plain loops, from the L1 cache to
+# past the last level cache (not a ctest - run manually, see the header of
+# interleave_bench.cpp).
+add_executable( sweater_interleave_bench EXCLUDE_FROM_ALL interleave_bench.cpp )
+target_link_libraries( sweater_interleave_bench PRIVATE psi::sweater )
+set_target_properties( sweater_interleave_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
 
 # Module correctness smoke test (module.cmake, PSI_SWEATER_MODULE) — only built when the option
 # is on, so it adds nothing to the default (off) CI matrix.

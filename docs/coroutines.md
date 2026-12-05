@@ -39,6 +39,14 @@ asynchronous layer would look like, and why some related designs are not planned
 - A promise `operator new` that carves frames from a buffer of the caller works with
   every compiler.
 
+- **`psi::sweater::interleave<G>()`** (`interleave.hpp`, header only, no pool) runs
+  many independent lookups on one thread with up to G of them in flight. Each
+  lookup is a coroutine that prefetches the line it needs next and switches to the
+  lookup that has waited longest (a tail call). The frames come from G slots in
+  the stack frame of `interleave()`, so a lookup allocates nothing. It composes
+  with a spread whose pieces each interleave their own share of the keys. Its
+  benchmark is `sweater_interleave_bench`.
+
 ## Not planned
 
 - **A helping join that runs any queued work** while a caller waits. Work in a
@@ -48,10 +56,6 @@ asynchronous layer would look like, and why some related designs are not planned
 - **Fibers.** A switch costs about 9 ns, but thread-local state moves with a
   fiber: sweater's registry of recursive reads, per-thread allocator heaps and
   `errno` are keyed by thread, and sanitizers and debuggers cope poorly.
-- **An interleaving scheduler in sweater.** Hiding cache misses by interleaving
-  lookups on one thread needs no pool. It belongs to the data structure or the
-  consumer that owns the lookups, and it composes with a spread whose pieces each
-  interleave their own batch.
 - **Adopting a coroutine fork-join runtime** such as libfork or TooManyCooks, which
   lead public fork-join benchmarks, would replace the core of sweater.
 
