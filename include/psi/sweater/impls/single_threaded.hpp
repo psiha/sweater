@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <future>
 #include <thread>
+#include <type_traits>
 #include <utility>
 //------------------------------------------------------------------------------
 namespace psi::sweater::single_threaded
@@ -40,20 +41,23 @@ public:
     static constexpr thrd_lite::hardware_concurrency_t number_of_workers() noexcept { return 1; }
 
     template <typename F>
-    void spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t /*const parallelizable_iterations_count: unused, there is one thread*/ = 1 ) noexcept( noexcept( std::declval< F >()( 0, 42 ) ) )
+    std::true_type spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t /*const parallelizable_iterations_count: unused, there is one thread*/ = 1 ) noexcept( noexcept( std::declval< F >()( 0, 42 ) ) )
     {
         if ( PSI_LIKELY( iterations ) )
             work( static_cast< iterations_t >( 0 ), iterations );
+        return {};
     }
 
+    /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
     template <typename F>
-    static void fire_and_forget( F && work )
+    static std::true_type fire_and_forget( F && work )
     {
 #   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
         work();
 #   else
         std::thread( std::forward<F>( work ) ).detach();
 #   endif
+        return {};
     }
 
     template <typename F>

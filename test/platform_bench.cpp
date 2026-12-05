@@ -246,18 +246,11 @@ std::uint32_t reps( std::uint32_t const n ) noexcept { return std::max<std::uint
 
 //------------------------------------------------------------------------------
 
-// Fires an item: false if the shop refused it. GCD's fire_and_forget() returns
-// nothing (it never refuses).
+// Fires an item: false if the shop refused it.
 template <typename Shop, typename Work>
 bool fired( Shop & shop, Work const & work ) noexcept
 {
-    if constexpr ( std::is_void_v< decltype( shop.fire_and_forget( work ) ) > )
-    {
-        shop.fire_and_forget( work );
-        return true;
-    }
-    else
-        return shop.fire_and_forget( work );
+    return shop.fire_and_forget( work );
 }
 
 template <typename Shop>

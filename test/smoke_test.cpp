@@ -85,6 +85,23 @@ TEST( SweaterSmoke, SpreadTheSweat )
     EXPECT_EQ( sum.load(), 1000 );
 }
 
+// Every shop returns something that converts to bool from both: true when the
+// work was accepted (shops that never refuse return std::true_type).
+TEST( SweaterSmoke, SubmissionsReportAcceptance )
+{
+    psi::sweater::shop work_shop;
+    auto const spread_result{ work_shop.spread_the_sweat( 1, []( auto, auto ) noexcept {} ) };
+    static_assert( std::is_convertible_v<decltype( spread_result ), bool> );
+    EXPECT_TRUE( spread_result );
+
+    std::atomic<bool> fired{ false };
+    auto const fire_result{ work_shop.fire_and_forget( [ &fired ]() noexcept { fired.store( true, std::memory_order_release ); } ) };
+    static_assert( std::is_convertible_v<decltype( fire_result ), bool> );
+    EXPECT_TRUE( fire_result );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    EXPECT_TRUE( fired.load( std::memory_order_acquire ) );
+}
+
 TEST( SweaterSmoke, DispatchReturnsValue )
 {
     psi::sweater::shop work_shop;
@@ -234,10 +251,7 @@ namespace
     template <typename Shop, typename Work>
     void fire( Shop & shop, Work && work ) noexcept
     {
-        if constexpr ( std::is_void_v<decltype( shop.fire_and_forget( std::forward<Work>( work ) ) )> )
-            shop.fire_and_forget( std::forward<Work>( work ) );
-        else
-            (void)shop.fire_and_forget( std::forward<Work>( work ) );
+        (void)shop.fire_and_forget( std::forward<Work>( work ) );
     }
 
     // Releases the work waiting for `flag` and waits for all fired work to

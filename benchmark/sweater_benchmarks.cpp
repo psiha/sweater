@@ -416,8 +416,7 @@ namespace
     template <typename F>
     void fire( F && f ) noexcept
     {
-        if constexpr ( std::is_void_v<decltype( g_shop->fire_and_forget( f ) )> ) { g_shop->fire_and_forget( f ); }
-        else { while ( !g_shop->fire_and_forget( f ) ) { std::this_thread::yield(); } }
+        while ( !g_shop->fire_and_forget( f ) ) { std::this_thread::yield(); }
     }
 
     enum class until { starts, done };
