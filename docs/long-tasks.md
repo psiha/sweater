@@ -33,14 +33,25 @@ same lifetime rules, and leaves the choice of the thread to the shop.
 
 ```cpp
 template <typename F>
-static long_task shop::start_long_task( F && work );
+static long_task_result shop::start_long_task( F && work );
 ```
 
 `work` is a `noexcept` function object, invoked once on a thread that may block,
 with a `std::stop_token` if it takes one (like the function of a
 `std::jthread`). The function object is moved into the task's own allocation.
-When the task cannot be started the work is destroyed without running and the
-returned handle is empty (`!task`).
+`long_task_result` is `psi::err::fallible_result<long_task, long_task_error>`:
+the handle, or the reason the task could not be started
+(`long_task_error::out_of_memory` or `long_task_error::cannot_start`). When the
+task cannot be started the work is destroyed without running. A result that
+nobody checked throws its error (a `std::system_error`) when it is used or
+destroyed, so a caller that cannot go on without the task needs no `if`:
+
+```cpp
+psi::sweater::long_task task{ *shop.start_long_task( work ) }; // throws if it cannot start
+```
+
+A caller that can go on without the task asks first, with an rvalue result as
+`psi::err` requires: `if ( auto started{ shop.start_long_task( work ) }; std::move( started ) )`.
 
 `start_long_task()` is a static member on every implementation: a task uses
 nothing of a shop object, and `psi::sweater::shop::start_long_task( ... )`
@@ -50,7 +61,7 @@ compiles wherever the code is built.
 
 | Member | What it does |
 |---|---|
-| `explicit operator bool` | Whether the handle holds a task: false when the start failed or after `wait()`. |
+| `explicit operator bool` | Whether the handle holds a task: false for a default constructed or moved from handle, and after `wait()`. |
 | `request_stop()` | Sets the work's stop token and runs the `std::stop_callback`s registered on it, on the calling thread. Returns whether this call made the request. |
 | `get_stop_token()` | The token the work gets. |
 | `finished()` | Whether the work has returned and its function object is destroyed. Does not block. |
@@ -90,11 +101,8 @@ class heartbeat
 {
 public:
     explicit heartbeat( psi::sweater::shop & shop )
-        : task_{ shop.start_long_task( [ this ]( std::stop_token const stop ) noexcept { run( stop ); } ) }
-    {
-        if ( !task_ )
-            throw std::runtime_error{ "the heartbeat cannot start" };
-    }
+        : task_{ *shop.start_long_task( [ this ]( std::stop_token const stop ) noexcept { run( stop ); } ) } // throws if it cannot start
+    {}
     // ~heartbeat: the task_ member asks run() to stop, and waits for its end,
     // before the other members are destroyed.
 
@@ -171,7 +179,7 @@ heartbeats, watchdogs, job runners) the limits are far away, so the long tasks
 use the platform's pool instead of threads of their own, and the pool reuses
 its threads from one task to the next. A process that needs hundreds of long tasks
 should use the generic implementation, which starts a thread per task and
-reports a failed start (an empty handle) when the system has no more threads.
+reports a failed start (`long_task_error::cannot_start`) when the system has no more threads.
 
 This is to be revisited if a real use comes close to the limits. On Windows
 the long tasks can then get a pool of their own (`CreateThreadpool`, with a

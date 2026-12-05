@@ -378,10 +378,11 @@ public:
     /// that the pool does not wait for it to return before it adds threads for
     /// the short work and the spreads. The tasks share the pool's limit on
     /// threads with all other work of the process. The work is invoked with a
-    /// std::stop_token if it takes one. Returns an empty handle when the work
-    /// object cannot be created.
+    /// std::stop_token if it takes one. Returns the handle, or the error
+    /// (long_task_error) when the work object cannot be created (see
+    /// long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::windows_long_task_work>( std::forward<F>( work ) );
     }

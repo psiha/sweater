@@ -12,6 +12,7 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
 
 [Functionoid](https://github.com/psiha/functionoid)
 [ConfigEx](https://github.com/psiha/config_ex)
+[Err](https://github.com/psiha/err) (`fallible_result`, the result of `start_long_task()`)
 [moodycamel::ConcurrentQueue](https://github.com/cameron314/concurrentqueue)
 
 
