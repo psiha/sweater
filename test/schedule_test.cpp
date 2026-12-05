@@ -114,7 +114,9 @@ TYPED_TEST( ShopCoroutines, SubmitRawRunsTheCallOnceWhenItIsQueued )
         EXPECT_EQ( call.total.load(), 0u ) << "a call that was not queued must not run";
     }
     if constexpr ( std::is_same_v<TypeParam, psi::sweater::single_threaded::shop> )
+    {
         EXPECT_FALSE( queued ) << "a shop without workers queues nothing";
+    }
 }
 
 TYPED_TEST( ShopCoroutines, ScheduleResumesTheCoroutineOnce )
@@ -126,7 +128,9 @@ TYPED_TEST( ShopCoroutines, ScheduleResumesTheCoroutineOnce )
     wait_for_zero( remaining );
     EXPECT_NE( result.after, std::thread::id{} );
     if constexpr ( std::is_same_v<TypeParam, psi::sweater::single_threaded::shop> )
+    {
         EXPECT_EQ( result.after, result.before ) << "without workers the coroutine goes on where it is";
+    }
 }
 
 TYPED_TEST( ShopCoroutines, ScheduleLeavesTheThreadOfTheCallerWhenThereAreWorkers )
