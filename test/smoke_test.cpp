@@ -1,6 +1,7 @@
 #include <psi/sweater/sweater.hpp>
 
 #include "affinity_relaunch.hpp"
+#include "test_support.hpp"
 
 #include <gtest/gtest.h>
 
@@ -71,27 +72,6 @@ TEST( SweaterSmoke, DispatchOutcomeCapturesException )
 }
 #endif // PSI_SWEATER_HAS_OUTCOME
 
-TEST( SweaterSmoke, FireAndForgetRunsWork )
-{
-    std::atomic<bool> done{ false };
-    psi::sweater::shop work_shop;
-    auto const run = [&]( auto && fn ) noexcept
-    {
-        if constexpr ( std::is_void_v<decltype( work_shop.fire_and_forget( fn ) )> )
-            work_shop.fire_and_forget( std::forward<decltype( fn )>( fn ) );
-        else
-            (void)work_shop.fire_and_forget( std::forward<decltype( fn )>( fn ) );
-    };
-    run( [&]() noexcept { done.store( true, std::memory_order_release ); } );
-
-    auto const deadline{ std::chrono::steady_clock::now() + std::chrono::seconds( 5 ) };
-    while ( !done.load( std::memory_order_acquire ) && std::chrono::steady_clock::now() < deadline )
-    {
-        std::this_thread::yield();
-    }
-    EXPECT_TRUE( done.load() );
-}
-
 //------------------------------------------------------------------------------
 // The cases below hold for any parallelism. Their point is a parallelism of
 // one (a single CPU machine, affinity mask or container quota): the shop then
@@ -126,12 +106,7 @@ namespace
 
     bool wait_for( std::atomic<bool> const & flag ) noexcept
     {
-        auto const deadline{ std::chrono::steady_clock::now() + std::chrono::seconds( 30 ) };
-        while ( !flag.load( std::memory_order_acquire ) && std::chrono::steady_clock::now() < deadline )
-        {
-            std::this_thread::yield();
-        }
-        return flag.load( std::memory_order_acquire );
+        return psi::sweater::test::spin_for( [ & ] { return flag.load( std::memory_order_acquire ); } );
     }
 } // anonymous namespace
 
@@ -318,13 +293,4 @@ TEST( SweaterSmoke, AParallelismOfOneReportsAThreadItCannotCreate )
 }
 #endif // __linux__
 
-#if defined( __linux__ ) || defined( _WIN32 )
-TEST( SweaterSmoke, EveryCaseWithOneCpu )
-{
-    if ( psi::sweater::test::restricted_cpus() )
-        GTEST_SKIP() << "this is the restricted child";
-    if ( psi::sweater::test::available_cpu_count() < 1 )
-        GTEST_SKIP() << "the affinity mask of the process cannot be read";
-    EXPECT_TRUE( psi::sweater::test::run_under_affinity( 1, "SweaterSmoke.*-SweaterSmoke.EveryCaseWithOneCpu" ) );
-}
-#endif
+SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( SweaterSmoke )

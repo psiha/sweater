@@ -180,11 +180,6 @@ Current test targets (`test/`, GoogleTest):
     reader-preferring lock under this stress shape's sustained read load can
     legitimately starve a writer, which would hang the test rather than fail it
     cleanly — a deliberate scope decision, not a consolidation byproduct.
-- `sweater_rw_preference_test` — type-identity checks for the
-  `writer_preferring_rw_mutex`/`reader_preferring_rw_mutex` split specific to glibc's NP
-  rwlock-kind extensions (self-skips — compiles to zero tests — elsewhere; the
-  behavioral coverage for `reader_preferring_rw_mutex` on those platforms now lives in
-  `sweater_rw_mutex_contract_test` above).
 - `sweater_monitor_test` — `psi::thrd_lite::monitor` (`monitor.hpp`): predicate wait, timed wait expiry,
   `notify_one`/`notify_all`/`change`, spurious-wakeup safety and many waiters.
 - `sweater_futex_test` — low-level `psi::thrd_lite::futex` wait/wake, including the

@@ -52,12 +52,6 @@ TEST( HardwareConcurrency, FollowsAffinityMask )
 }
 #endif
 
-TEST( HardwareConcurrency, NeverBelowOne )
-{
-    EXPECT_GE( psi::thrd_lite::get_hardware_concurrency_max(), 1 );
-    EXPECT_GE( psi::thrd_lite::hardware_concurrency_current(), 1 );
-}
-
 //------------------------------------------------------------------------------
 // Which CPUs count as usable, from a described (fake) topology.
 //------------------------------------------------------------------------------
@@ -127,11 +121,13 @@ TEST( UsableCpus, UnusableCpusLimitTheEffectiveCount )
     EXPECT_EQ( make_cpu_limits( 16, 4, no_cpu_quota, 14 ).limited_by, cpu_limit::affinity );
 }
 
-TEST( UsableCpus, TheRealMachineNeverReportsMoreThanItHas )
+TEST( UsableCpus, TheRealMachineReportsAtLeastOneAndNoMoreThanItHas )
 {
     auto const limits{ psi::thrd_lite::read_cpu_limits() };
     GTEST_LOG_( INFO ) << "machine " << limits.machine << ", usable " << limits.usable << ", affinity " << limits.affinity << ", pool " << +psi::thrd_lite::get_hardware_concurrency_max();
     if ( limits.usable != 0 )
         EXPECT_LE( limits.usable, limits.machine );
     EXPECT_LE( psi::thrd_lite::get_hardware_concurrency_max(), limits.machine );
+    EXPECT_GE( psi::thrd_lite::get_hardware_concurrency_max(), 1 );
+    EXPECT_GE( psi::thrd_lite::hardware_concurrency_current(), 1 );
 }

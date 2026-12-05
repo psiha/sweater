@@ -1,15 +1,15 @@
 //==============================================================================
-// Adversarial/stress coverage for psi::sweater::shop's own dispatch/thread-pool
-// machinery -- sweater_smoke_test only exercises three single-shot basic-usage
-// cases (sum/future/fire-and-forget) and says nothing about shutdown races,
-// concurrent-producer contention, or the actual (process-wide, not per-shop)
-// semantics of in_flight_count()/wait_until_idle(). See README.md's Testing
-// section ("Known gap") for the origin of this file.
+// Adversarial and stress coverage of psi::sweater::shop's dispatch and thread
+// pool: bursts of fired work, concurrent producers, work fired while workers
+// are held by blocked tasks, and the process-wide (not per-shop) meaning of
+// in_flight_count() and wait_until_idle(). sweater_smoke_test has the basic
+// single-shot cases.
 //==============================================================================
 
 #include <psi/sweater/sweater.hpp>
 
 #include "affinity_relaunch.hpp"
+#include "test_support.hpp"
 
 #include <gtest/gtest.h>
 
@@ -181,18 +181,9 @@ TEST( SweatShopStress, InFlightTrackingIsProcessWideNotPerShop )
 
 namespace
 {
-    template <typename Predicate>
-    bool wait_for( Predicate const & predicate, std::chrono::steady_clock::duration const timeout )
-    {
-        auto const deadline{ std::chrono::steady_clock::now() + timeout };
-        while ( !predicate() )
-        {
-            if ( std::chrono::steady_clock::now() >= deadline )
-                return false;
-            std::this_thread::sleep_for( std::chrono::milliseconds{ 1 } );
-        }
-        return true;
-    }
+    using test::wait_for;
+    using test::spin_for;
+    using test::worker_threads;
 
     // Occupies `blockers` workers with tasks that block until released, each
     // fired only after the previous one has started (so every blocker holds a
@@ -211,11 +202,7 @@ namespace
         std::atomic<unsigned> started{ 0     };
         std::atomic<unsigned> probed { 0     };
         shop                  work_shop;
-        struct release_guard
-        {
-            std::atomic<bool> & flag;
-            ~release_guard() { flag.store( true, std::memory_order_release ); flag.notify_all(); }
-        } const guard{ release };
+        test::releases_on_exit const guard{ release };
 
         // Workers still starting up would pick the blockers up regardless of
         // where they were queued.
@@ -243,18 +230,6 @@ namespace
         EXPECT_TRUE( wait_for( [&] { return probed.load( std::memory_order_acquire ) == probes; }, std::chrono::seconds{ 2 } ) )
             << probes - probed.load() << " of " << probes << " short tasks stayed queued behind " << blockers << " blocked task(s) despite idle workers";
     }
-
-    // The worker threads that execute fire_and_forget work (the generic pool
-    // counts the calling thread, which only takes part in spread_the_sweat).
-    unsigned fire_workers( shop const & work_shop ) noexcept
-    {
-#   ifdef PSI_SWEATER_USE_CALLER_THREAD
-        unsigned const caller_thread{ PSI_SWEATER_USE_CALLER_THREAD };
-#   else
-        unsigned const caller_thread{ 0 };
-#   endif
-        return static_cast<unsigned>( work_shop.number_of_workers() ) - caller_thread;
-    }
 } // anonymous namespace
 
 // A long-running task must not hold back work fired after it while other
@@ -262,7 +237,7 @@ namespace
 TEST( SweatShopStress, IdleWorkerRunsWorkFiredBehindABlockedTask )
 {
     shop const probe_shop;
-    if ( fire_workers( probe_shop ) < 2 )
+    if ( worker_threads( probe_shop ) < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
     probes_complete_while_workers_are_blocked( 1, 3 );
 }
@@ -271,7 +246,7 @@ TEST( SweatShopStress, IdleWorkerRunsWorkFiredBehindABlockedTask )
 TEST( SweatShopStress, LastIdleWorkerRunsWorkFiredBehindBlockedTasks )
 {
     shop const probe_shop;
-    auto const workers{ fire_workers( probe_shop ) };
+    auto const workers{ worker_threads( probe_shop ) };
     if ( workers < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
     probes_complete_while_workers_are_blocked( workers - 1, 3 );
@@ -355,19 +330,6 @@ namespace
         std::atomic<unsigned> finished_{ 0     };
         std::atomic<bool    > released_{ false };
     }; // class held_workers
-
-    template <typename Predicate>
-    bool spin_for( Predicate const & predicate, std::chrono::steady_clock::duration const timeout )
-    {
-        auto const deadline{ std::chrono::steady_clock::now() + timeout };
-        while ( !predicate() )
-        {
-            if ( std::chrono::steady_clock::now() >= deadline )
-                return false;
-            std::this_thread::yield();
-        }
-        return true;
-    }
 } // anonymous namespace
 
 // With half of the workers held (one at a time) and the pool asleep, a blocker
@@ -378,7 +340,7 @@ TEST( SweatShopStress, ProbeFiredAfterABlockerRunsWhileHalfThePoolIsHeld )
 {
     std::atomic<unsigned> probed{ 0 }; // outlives the shop: a stranded probe still runs at its shutdown
     shop work_shop;
-    auto const workers{ fire_workers( work_shop ) };
+    auto const workers{ worker_threads( work_shop ) };
     auto const held   { ( workers + 1 ) / 2 };
     if ( held + 1 >= workers )
         GTEST_SKIP() << "needs at least four worker threads";
@@ -402,7 +364,7 @@ TEST( SweatShopStress, ProbeFiredWhileTheLastFreeWorkerFinishesAnItemIsNotStrand
 {
     std::atomic<unsigned> done{ 0 }; // outlives the shop (see above)
     shop work_shop;
-    auto const workers{ fire_workers( work_shop ) };
+    auto const workers{ worker_threads( work_shop ) };
     if ( workers < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
     held_workers held{ work_shop };
@@ -423,7 +385,7 @@ TEST( SweatShopStress, WorkFiredWhileEveryWorkerIsHeldIsAccepted )
 {
     std::atomic<unsigned> done{ 0 }; // outlives the shop (see above)
     shop work_shop;
-    auto const workers{ fire_workers( work_shop ) };
+    auto const workers{ worker_threads( work_shop ) };
     if ( workers < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
     auto constexpr items{ 100'000u };
@@ -462,7 +424,7 @@ TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
         std::atomic<bool> & flag;
         ~give_up_guard() { flag.store( true, std::memory_order_release ); }
     } const guard{ give_up };
-    if ( fire_workers( work_shop ) < burst )
+    if ( worker_threads( work_shop ) < burst )
         GTEST_SKIP() << "needs at least " << burst << " worker threads";
     unsigned    missed{ 0 };
     std::string misses;
@@ -496,16 +458,7 @@ TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
 
 // The same cases with the whole process on one CPU, where the pool is sized
 // for a parallelism of one.
-#if defined( __linux__ ) || defined( _WIN32 )
-TEST( SweatShopStress, EveryCaseWithOneCpu )
-{
-    if ( test::restricted_cpus() )
-        GTEST_SKIP() << "this is the restricted child";
-    if ( test::available_cpu_count() < 1 )
-        GTEST_SKIP() << "the affinity mask of the process cannot be read";
-    EXPECT_TRUE( test::run_under_affinity( 1, "SweatShopStress.*-SweatShopStress.EveryCaseWithOneCpu" ) );
-}
-#endif
+SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( SweatShopStress )
 
 //------------------------------------------------------------------------------
 } // namespace psi::sweater

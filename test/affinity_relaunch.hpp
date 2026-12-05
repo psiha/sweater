@@ -11,6 +11,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 
+#include <gtest/gtest.h>
+
 #include <cstddef>
 #include <cstdlib>
 #include <string>
@@ -164,3 +166,12 @@ inline bool run_under_affinity( std::size_t const count, std::string const & fil
 //------------------------------------------------------------------------------
 } // namespace psi::sweater::test
 //------------------------------------------------------------------------------
+
+// Runs every case of the test suite `suite` again in a child restricted to one
+// CPU, where the pool is sized for a parallelism of one. The child runs the
+// suite without this case.
+#if defined( __linux__ ) || defined( _WIN32 )
+#   define SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( suite )                                                              TEST( suite, EveryCaseWithOneCpu )                                                                                {                                                                                                                     if ( ::psi::sweater::test::restricted_cpus() )                                                                        GTEST_SKIP() << "this is the restricted child";                                                               if ( ::psi::sweater::test::available_cpu_count() < 1 )                                                                GTEST_SKIP() << "the affinity mask of the process cannot be read";                                            EXPECT_TRUE( ::psi::sweater::test::run_under_affinity( 1, #suite ".*-" #suite ".EveryCaseWithOneCpu" ) );     }
+#else
+#   define SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( suite )
+#endif

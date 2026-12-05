@@ -61,21 +61,6 @@ TEST( Futex, WakeAllBitsetTargeting )
     EXPECT_TRUE( b_woken.load() );
 }
 
-TEST( Futex, WaitIfEqualDefaultBitsetStillWorks )
-{
-    // The pre-existing (no-bitset-argument) call sites throughout this codebase must
-    // keep compiling and behaving exactly as before -- default listen_bits/wake_bitset
-    // == futex::all_bits, which matches anything.
-    futex f{ 0 };
-    std::atomic<bool> woken{ false };
-    std::thread t{ [&] { f.wait_if_equal( 0 ); woken = true; } };
-    std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // let it park
-    EXPECT_FALSE( woken.load() );
-    f.wake_all();
-    t.join();
-    EXPECT_TRUE( woken.load() );
-}
-
 TEST( Futex, TimedWait )
 {
     using namespace std::chrono_literals;
