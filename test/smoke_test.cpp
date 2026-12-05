@@ -153,11 +153,11 @@ namespace
     }; // struct throwing_move
 
     // The generic pool's work items cannot hold work that throws when moved
-    // (only the generic pool has schedule()), so that pool is not asked.
+    // (only the generic pool has spread_async()), so that pool is not asked.
     template <typename Shop>
     bool check_failure_to_queue( Shop & work_shop )
     {
-        if constexpr ( requires { work_shop.schedule(); } )
+        if constexpr ( requires { work_shop.spread_async( 1, []( auto, auto ) noexcept {} ); } )
         {
             return false;
         }

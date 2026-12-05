@@ -7,7 +7,13 @@ asynchronous layer would look like, and why some related designs are not planned
 
 - **The blocking spread and fire and forget stay the core.** C++20 coroutines are
   an integration layer on top of the pool, not a replacement for it.
-- **`shop::schedule()`** (generic pool) is an awaitable that fires an item which
+- **`shop::submit_raw<fn>( context )`** (every shop) queues one call of `fn( context )`
+  and says whether it did; it is the one primitive that the shared awaiters in
+  `coroutine_awaiters.hpp` are built on. The function is a template argument, so a
+  pointer-sized context is all that travels: Grand Central Dispatch and the Windows
+  thread pool are handed it as it is, and nothing is allocated. The single-threaded
+  shop has no workers and always returns false.
+- **`shop::schedule()`** (every shop) is an awaitable that queues a `submit_raw` call which
   resumes the awaiting coroutine on a worker. A `coroutine_handle` is one pointer,
   so the item fits the small buffer of the work item and allocates nothing. A hop
   from one of the pool's workers goes to that worker's own queue, without a signal
