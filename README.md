@@ -34,6 +34,31 @@ Any name involving 'parallel' is a tongue breaker and 'worker' sounds too 'red' 
   runs it.
 
 
+#### One item at a time: `spread_each`
+
+`spread_each( shop, count, work, part_scope )` (`spread_each.hpp`) calls
+`work( i )` once for every index in `[0, count)` and hands the indices out one at a
+time, in increasing order, from a counter that every thread shares (OpenMP's
+`schedule(dynamic,1)`, oneTBB with a grain of 1). It suits a few items whose costs
+differ a lot; `spread_the_sweat`, which hands out ranges, costs less per item for
+many cheap items. It is built on `spread_the_sweat`, so it works on every backend.
+On top of a spread it adds:
+- Work that throws. A throw does not stop the loop: every index still runs, and
+  when all the calls have returned the caller gets the first exception that was
+  caught (which one that is depends on timing when several calls throw). For work
+  that cannot throw, `spread_each` is `noexcept`, has no code for exceptions, and
+  costs one atomic add and one call per index. (GCD's `dispatch_apply` does not
+  allow a throw at all.)
+- The caller's context. `part_scope( run )` wraps every part of the loop, on
+  whichever thread runs it: it can put the caller's thread-local context in
+  place, call `run()`, and restore what was there. A hook per thread would not
+  do, because the calling thread runs parts too, and a thread waiting for a
+  nested spread may run a part of another call.
+
+Loops may nest: each call has its own counter and exception, so a throw inside a
+nested loop comes out of its outer item like any other throw.
+
+
 #### Shared memory between processes
 
 The futex and every primitive built on it take a sharing policy,
@@ -114,6 +139,9 @@ every backend they do; timed waits use the steady clock. It is independent of th
 
 Current test targets (`test/`, GoogleTest):
 - `sweater_smoke_test` — `sweat_shop` basics (`spread_the_sweat`/`dispatch`/`fire_and_forget`).
+- `sweater_spread_each_test` — `spread_each` on the shop the build selects and on the
+  single-threaded one: every index once, a throw reaches the caller after
+  every index has run, nested loops, and the part scope.
 - `sweater_long_task_test` — long tasks (`start_long_task`, `long_task`): stop
   requests (also from another thread while the owner waits), waiting for the end of
   the work and of its thread, blocking tasks beside the compute work (hundreds of
