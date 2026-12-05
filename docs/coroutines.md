@@ -23,7 +23,14 @@ asynchronous layer would look like, and why some related designs are not planned
   the one worker that the fire path picks. If the
   pool has no workers or the item cannot be queued, the coroutine continues on the
   calling thread.
-- **`shop::spread_async()`** (generic pool) is the awaitable spread. Its state lives
+- **`shop::spread_async()`** (every shop but libuv) is the awaitable spread. Grand
+  Central Dispatch, the Windows thread pool and the single-threaded shop share one
+  awaiter (`counted_spread_awaiter`): one `submit_raw` call per worker besides the
+  awaiting thread, chunks claimed from a counter, and the participant that finishes
+  last resumes the coroutine. The state is in the coroutine's frame (the Windows
+  pool still allocates its own work item per call). The coroutine resumes only
+  after every queued call has started, also when the others have already run all
+  chunks. On the generic pool the state lives
   in the awaiter, in the frame of the awaiting coroutine, as the blocking spread
   keeps it on the caller's stack, so nothing is allocated. The awaiting thread runs
   pieces like any caller. When it has none left and helpers are still running
