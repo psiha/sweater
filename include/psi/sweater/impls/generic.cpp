@@ -607,9 +607,21 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         bool          is_ticket;
     }; // struct entry
 
+    // What a worker runs when it joins, while it spins for work, a spread
+    // that asked for idle workers (see shop::spin_for_work()). Nothing was
+    // queued for it, so it takes a seat and gives up nothing, and it invites
+    // nobody: the other spinning workers see the spread as it did, and the
+    // invites of the caller and its helpers reach the sleeping ones.
+    struct spinner_entry
+    {
+        void operator()() noexcept;
+        spread_slot * p_slot;
+    }; // struct spinner_entry
+
     std::atomic<gate_t>  gate    { 0       };
     stack_spread const * p_spread{ nullptr }; // written by the owner before publish(), read by a helper after enter()
     bool                 ran_alone{ false   }; // no helper joined the spread before; only owners touch it (the owned bit orders them in a shared slot)
+    std::uint32_t        announced{ 0       }; // spreads of this slot named in shop::open_spread_; only owners touch it
     shop               * p_parent{ nullptr }; // set once in create_pool()
     thrd_lite::semaphore done               ; // the owner sleeps here for its helpers to leave
     std::coroutine_handle<> continuation   ; // the coroutine of an awaited spread (see hand_over())
@@ -827,6 +839,18 @@ void shop::spread_slot::entry::operator()() noexcept
     slot.leave();
 }
 
+void shop::spread_slot::spinner_entry::operator()() noexcept
+{
+    auto & slot{ *p_slot };
+    auto const [ joined, seats_left ]{ slot.enter( spread_slot::came_by::ticket_put_back ) };
+    if ( !joined )
+        return; // full, or over before this worker got to it
+    auto & spread{ *slot.p_spread };
+    spread.helpers.fetch_add( 1, std::memory_order_relaxed );
+    spread.run_pieces( slot, static_cast<hardware_concurrency_t>( this_threads_worker + 1 ) );
+    slot.leave();
+}
+
 // A worker's spreads take the worker's slots, one per level of nesting
 // (frames nest, so the one at the thread's depth is free); every other caller
 // takes one of the shared slots, looking at a few only, starting at one picked
@@ -915,6 +939,9 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
             auto consumer_token{ queue.consumer_token() };
 
             work_t work;
+#       if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+            std::uint64_t seen_spread{ 0 }; // the last value of open_spread_ that this worker looked at
+#       endif
 
             auto const run
             {
@@ -1004,7 +1031,41 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const worker_i
                     continue;
                 }
                 events::worker_sleep_begin( worker_index );
-#           if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+#           if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+                // A spinning worker joins a spread that asks for idle workers
+                // as soon as it sees it, instead of waiting for an invite to
+                // be passed down to it.
+                // The worker leaves the idle set first. If an inviter claimed it
+                // in the meantime, an invite is on its way to its queue, and it
+                // runs that instead: an invited helper passes the wake on, and
+                // a worker that joined here would leave that invite, and the
+                // sleepers below it in the tree, waiting for its pieces. The
+                // join is not counted as an item of the shop, as the spreads
+                // that workers run on their own are not: every spinning worker
+                // joins at about the same moment. It sets executing_, with the
+                // busy pairing of run(), for an item queued on it while it
+                // runs the pieces.
+                if ( auto const p_open{ parent.spin_for_work( work_event, seen_spread ) } )
+                {
+                    events::worker_sleep_end( worker_index );
+                    if ( !parent.leave_idle( worker_index ) )
+                    {
+                        // Claimed: the inviter signals right after it queued
+                        // the invite. Waiting for that signal here, outside
+                        // the idle set, keeps the invites at one per worker.
+                        work_event.wait( worker_spin_count );
+                        continue;
+                    }
+                    auto & self{ parent.pool_[ worker_index ] };
+                    self.executing_.exchange( true, std::memory_order_seq_cst );
+                    fence_after_rmw();
+                    if ( work_event.try_wait() && !queue.empty() ) [[ unlikely ]]
+                        parent.wake_idle( 1, worker_index );
+                    spread_slot::spinner_entry{ p_open }();
+                    self.executing_.store( false, std::memory_order_relaxed );
+                    continue;
+                }
+#           elif PSI_SWEATER_SPIN_BEFORE_SUSPENSION
                 work_event.wait( worker_spin_count );
 #           else
                 work_event.wait();
@@ -1214,6 +1275,9 @@ void shop::create_pool( hardware_concurrency_t const size )
         return;
     stop_and_destroy_pool();
     brexit_.store( false, std::memory_order_relaxed );
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    open_spread_.store( 0, std::memory_order_relaxed ); // names a slot of the pool that is gone
+#endif
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
     pool_.resize( size );
 #else
@@ -1398,13 +1462,20 @@ bool shop::spread_with_helpers
 
     stack_spread const spread{ work_part_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) };
     auto const published{ slot.publish( spread, wanted ) };
+    auto const p_enclosing{ spread_slot::running_in };
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    // The spinning workers learn of a spread that is not nested before
+    // anything else is done for it (a nested one is announced only when it
+    // invites, see invite_helpers()).
+    if ( published.invite && !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
+        announce_spread( slot );
+#endif
     if ( published.queue_ticket )
         queue_ticket( slot );
     // None while an invite sent for a spread that ran alone is still queued
     // (see spread_slot): the worker that runs it joins this spread and
     // invites the rest, and it empties the queue, the ticket too, before it
     // sleeps again.
-    auto const p_enclosing{ spread_slot::running_in };
     auto const invitation { published.invite ? invite_helpers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
@@ -1646,6 +1717,12 @@ void shop::set_idle( hardware_concurrency_t const worker_index ) noexcept
     fence_after_rmw();
 }
 
+bool shop::leave_idle( hardware_concurrency_t const worker_index ) noexcept
+{
+    auto const bit{ std::uint64_t{ 1 } << ( worker_index % idle_group ) };
+    return ( idle_[ worker_index / idle_group ].bits.fetch_and( ~bit, std::memory_order_seq_cst ) & bit ) != 0;
+}
+
 void shop::withdraw_idle( hardware_concurrency_t const worker_index ) noexcept
 {
     auto const bit { std::uint64_t{ 1 } << ( worker_index % idle_group ) };
@@ -1786,12 +1863,56 @@ shop::invite_result shop::invite_helpers( spread_slot & slot, [[ maybe_unused ]]
         if ( outer_seats && ( idle_workers() <= outer_seats ) )
             return invite_result::quiet;
     }
+#   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    if ( p_enclosing && ( p_enclosing->p_parent == this ) ) // the others were announced when they opened
+        announce_spread( slot );
+#   endif
     auto const count{ ( invite_every_seat_of_a_sleeping_pool && pool_sleeps() ) ? slot.seats() : hardware_concurrency_t{ 1 } };
 #else
     hardware_concurrency_t const count{ 1 };
 #endif // EWS
     return wake_for_spread( slot, count, ticket_queued ) ? invite_result::sent : invite_result::nobody_idle;
 }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+// Invites reach the idle workers one level of a tree at a time: on a pool that
+// spins between spreads each level is a queued entry, a signal and a dequeue,
+// and the last of 15 helpers joined about 2 us after the caller began. The
+// workers that spin watch this word instead and join at once. The value is
+// the slot and a count of its announced spreads, so that a new spread in the
+// same slot is a new value. Release: a worker that reads it sees the opened
+// slot, and joins only through the gate as any helper does.
+void shop::announce_spread( spread_slot & slot ) noexcept
+{
+    auto const index{ static_cast<std::uint64_t>( &slot - slots_.get() ) };
+    open_spread_.store( ( std::uint64_t{ ++slot.announced } << 32 ) | index, std::memory_order_release );
+}
+
+// The spin of an idle worker before it sleeps (see worker_spin_count): it
+// takes a signal as the semaphore's own spin does, and also returns the slot
+// of a spread announced since it last looked, if that spread still has seats.
+shop::spread_slot * shop::spin_for_work( thrd_lite::semaphore & event, std::uint64_t & seen ) noexcept
+{
+    for ( std::uint32_t round{ 0 }; round < worker_spin_count; ++round )
+    {
+        if ( event.try_wait() )
+            return nullptr;
+        auto const open{ open_spread_.load( std::memory_order_acquire ) };
+        if ( open != seen )
+        {
+            seen = open;
+            auto & slot{ slots_[ static_cast<std::uint32_t>( open ) ] };
+            if ( slot.seats() )
+                return &slot;
+        }
+        thrd_lite::nops( 8 );
+        if ( thrd_lite::spin_rounds_per_yield && !( ( round + 1 ) % thrd_lite::spin_rounds_per_yield ) )
+            std::this_thread::yield();
+    }
+    event.wait();
+    return nullptr;
+}
+#endif // EWS && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 // Whether every worker waits for work and the one used most recently sleeps.

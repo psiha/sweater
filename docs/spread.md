@@ -100,6 +100,19 @@ per worker can be queued, whatever the number of spreads, so nothing limits how
 many helpers a spread may ask for. The comments of `spread_slot` describe the
 protocol and why neither kind of entry does the job of the other.
 
+Workers that spin for work before they sleep do not wait for an invite. A spread
+that asks for idle workers writes its slot into one word of the shop, and the
+spinning workers watch that word and join the spread as soon as it changes: one
+cache line reaches all of them at once, where the tree of invites takes a queued
+entry, a signal and a dequeue per level. A worker leaves the idle set before it
+joins; if an inviter claimed it in the meantime, it runs the invite instead, so
+that the invites keep reaching the sleeping workers. On a 16 core AMD Zen 5
+machine, with every worker spinning, the first helper of a spread of 16 iterations
+of 1.3 us each began 0.7 instead of 3.1 us after the spread did, and the spread
+took 5.6 instead of 9.8 us. The idle set has four workers to a cache line, because
+the spinning workers leave it at the same moment: with sixteen to a line that
+spread took 7.7 us.
+
 A spread invites nobody while an invite to its slot is still queued and the spread
 before it in the slot ran alone. That spread was over before its helper could come,
 and the worker that runs the invite joins whichever spread is open in the slot by
