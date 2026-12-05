@@ -162,10 +162,10 @@ public:
     /// hold (see long_task.hpp). The thread is joined by the task's handle.
     /// Static, like on the other implementations: a task needs no bound loop.
     /// May be called on any thread. The work is invoked with a std::stop_token
-    /// if it takes one. Returns an empty handle when the thread cannot be
-    /// started.
+    /// if it takes one. Returns the handle, or the error (os_error, what the system
+    /// reported) when the thread cannot be started (see long_task_result).
     template <typename F>
-    static long_task start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
+    static long_task_result start_long_task( F && work ) noexcept( detail::nothrow_long_task_construction<F> )
     {
         return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
     }
