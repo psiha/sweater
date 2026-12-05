@@ -25,6 +25,7 @@
 #include "../dispatch_tracking.hpp"
 #include "../detail/process_exit.hpp"
 #include "../long_task.hpp"
+#include "../coroutine_awaiters.hpp"
 #include "../spread_chunked.hpp"
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
@@ -131,7 +132,7 @@ using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 // whose worker-thread pool happens to drain to empty before honoring
 // shutdown). Use wait_until_idle() to know fire_and_forget work has actually
 // completed -- do not rely on end-of-scope/destruction for this.
-class shop
+class shop : public with_schedule<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -204,6 +205,20 @@ public:
 
         sync.wait();
         return true;
+    }
+
+    /// Queues one call of fn( context ) on the thread pool (see
+    /// coroutine_awaiters.hpp); false when the pool cannot take it. Not
+    /// counted by wait_until_idle().
+    template <void ( * fn )( void * ) noexcept>
+    static bool submit_raw( void * const context ) noexcept
+    {
+        return TrySubmitThreadpoolCallback
+        (
+            []( PTP_CALLBACK_INSTANCE, PVOID const context ) noexcept { fn( context ); },
+            context,
+            nullptr
+        ) != FALSE;
     }
 
     template <typename F>

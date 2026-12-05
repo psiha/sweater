@@ -2092,31 +2092,31 @@ bool shop::leapfrog( spread_slot const & waiting ) noexcept
 }
 #endif // EWS
 
-// A worker that hops queues the resumption on its own queue, as it queues a
+// A worker that submits a raw call queues it on its own queue, as it queues a
 // ticket: under its token's lock, which only it and the stealing dequeue
 // touch, and without a signal, because the worker itself takes it next. As a
 // fired item, every hop would go to the worker that the fire path picks, and
 // coroutines that hop from many workers at once would all queue behind one
 // lock.
-bool shop::queue_resumption( std::coroutine_handle<> const awaiting ) noexcept
+bool shop::queue_raw( raw_item const item ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     if ( this_threads_shop == this )
     {
         // Counted like a fired item, and before it is queued: an idle worker
         // may steal and run it at once.
-        struct counted_resume_item
+        struct counted_raw_item
         {
-            void operator()() const noexcept { handle.resume(); detail::in_flight_dec(); }
-            std::coroutine_handle<> handle;
+            void operator()() const noexcept { item(); detail::in_flight_dec(); }
+            raw_item item;
         };
-        static_assert( !work_t::requires_allocation<counted_resume_item> );
+        static_assert( !work_t::requires_allocation<counted_raw_item> );
         work_added();
         auto & self{ pool_[ this_threads_worker ] };
         bool queued;
         {
             std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.token_mutex_ };
-            queued = queue_.enqueue( counted_resume_item{ awaiting }, *self.token_ );
+            queued = queue_.enqueue( counted_raw_item{ item }, *self.token_ );
         }
         if ( !queued ) [[ unlikely ]]
         {
@@ -2126,7 +2126,7 @@ bool shop::queue_resumption( std::coroutine_handle<> const awaiting ) noexcept
         return queued;
     }
 #endif // EWS
-    return fire_and_forget( resume_item{ awaiting } );
+    return fire_and_forget( item );
 }
 
 void shop::queue_ticket( spread_slot & slot ) noexcept
