@@ -7,11 +7,14 @@ asynchronous layer would look like, and why some related designs are not planned
 
 - **The blocking spread and fire and forget stay the core.** C++20 coroutines are
   an integration layer on top of the pool, not a replacement for it.
-- **`shop::schedule()`** would be an awaitable that fires an item which resumes the
-  awaiting coroutine. A `coroutine_handle` is one pointer, so the item fits the
-  small buffer of the work item and allocates nothing. If the item cannot be
-  queued, the coroutine continues on the calling thread. It is to be added when a
-  user needs it.
+- **`shop::schedule()`** (generic pool) is an awaitable that fires an item which
+  resumes the awaiting coroutine on a worker. A `coroutine_handle` is one pointer,
+  so the item fits the small buffer of the work item and allocates nothing. A hop
+  from one of the pool's workers goes to that worker's own queue, without a signal
+  (a yield): fired like other items, the hops of many workers would all queue on
+  the one worker that the fire path picks. If the
+  pool has no workers or the item cannot be queued, the coroutine continues on the
+  calling thread.
 - **An asynchronous spread** would keep its state in the frame of the awaiting
   coroutine, as the blocking spread keeps it on the caller's stack, and the last
   participant to finish would resume the coroutine. It needs a spread whose

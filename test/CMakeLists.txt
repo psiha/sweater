@@ -70,11 +70,13 @@ sweater_add_long_task_test( sweater_long_task_single_threaded_test )
 target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEATER_LONG_TASK_TEST_SINGLE_THREADED SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
 
 # Spreads started while the generic pool already has work (from one of its workers, or
-# with every worker taken), and the lifetime of a spread's state on its caller's stack.
+# with every worker taken), the lifetime of a spread's state on its caller's stack, and
+# the coroutines that the pool resumes.
 # Built where the generic pool is the library's implementation.
 if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
+    sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
 endif()
 
 # Consolidated TYPED_TEST_SUITE coverage for rw_mutex/futex_rw_mutex and their
