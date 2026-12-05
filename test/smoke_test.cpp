@@ -1,4 +1,5 @@
 #include <psi/sweater/sweater.hpp>
+#include <psi/sweater/impls/single_threaded.hpp>
 
 #include "affinity_relaunch.hpp"
 #include "test_support.hpp"
@@ -152,12 +153,12 @@ namespace
         int operator()() const noexcept { return 1; }
     }; // struct throwing_move
 
-    // The generic pool's work items cannot hold work that throws when moved
-    // (only the generic pool has spread_async()), so that pool is not asked.
+    // The generic pool's work items cannot hold work that throws when moved,
+    // so that pool is not asked.
     template <typename Shop>
     bool check_failure_to_queue( Shop & work_shop )
     {
-        if constexpr ( requires { work_shop.spread_async( 1, []( auto, auto ) noexcept {} ); } )
+        if constexpr ( std::is_same_v<Shop, psi::sweater::generic::shop> )
         {
             return false;
         }
@@ -180,6 +181,20 @@ TEST( SweaterSmoke, DispatchLiteIntoASlotDeliversAFailureToQueueTheWork )
     psi::sweater::shop work_shop;
     if ( !check_failure_to_queue( work_shop ) )
         GTEST_SKIP() << "the generic pool's work items cannot hold work that throws when moved";
+}
+
+TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )
+{
+    psi::sweater::single_threaded::shop work_shop;
+    psi::thrd_lite::result_slot<int> number;
+    for ( int value{ 0 }; value < 100; ++value )
+    {
+        work_shop.dispatch_lite( number, [ value ]() noexcept { return value; } );
+        ASSERT_EQ( number.get(), value );
+    }
+    work_shop.dispatch_lite( number, []() -> int { throw std::runtime_error{ "boom" }; } );
+    EXPECT_THROW( number.get(), std::runtime_error );
+    EXPECT_TRUE( check_failure_to_queue( work_shop ) );
 }
 
 // On the generic pool the item of a work that fits the small buffer of a work

@@ -23,8 +23,8 @@ asynchronous layer would look like, and why some related designs are not planned
   the one worker that the fire path picks. If the
   pool has no workers or the item cannot be queued, the coroutine continues on the
   calling thread.
-- **`shop::spread_async()`** (every shop but libuv) is the awaitable spread. Grand
-  Central Dispatch, the Windows thread pool and the single-threaded shop share one
+- **`shop::spread_async()`** (every shop) is the awaitable spread. Grand
+  Central Dispatch, the Windows thread pool, libuv and the single-threaded shop share one
   awaiter (`counted_spread_awaiter`): one `submit_raw` call per worker besides the
   awaiting thread, chunks claimed from a counter, and the participant that finishes
   last resumes the coroutine. The state is in the coroutine's frame (the Windows
@@ -39,10 +39,13 @@ asynchronous layer would look like, and why some related designs are not planned
   way holds no thread, so spreads awaited inside the pieces of other spreads never
   block a worker. It always takes a shared slot: the coroutine may move to another
   thread, and a worker's own slots belong to the spreads it waits for itself.
-- **`shop::when_all()`** (every shop but libuv) runs several callables and resumes the
+  On libuv the coroutine goes on on a pool worker, not on the loop thread, and a
+  spread awaited off the loop thread needs the loop to be running.
+- **`shop::when_all()`** (every shop) runs several callables and resumes the
   coroutine when all of them have returned, with a tuple of their results. It is
   `spread_async()` over the children, one iteration each, so its state and the
-  results live in the awaiter and sweater allocates nothing. A throw does not stop the
+  results live in the awaiter and sweater allocates nothing (libuv's work requests
+  aside). A throw does not stop the
   other children: once all of them have returned, the first exception that was
   caught is rethrown.
 - **Boost.Outcome's coroutine tasks** (`outcome_tasks.hpp`, with
