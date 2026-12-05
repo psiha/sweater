@@ -30,6 +30,13 @@ asynchronous layer would look like, and why some related designs are not planned
   results live in the awaiter and nothing is allocated. A throw does not stop the
   other children: once all of them have returned, the first exception that was
   caught is rethrown.
+- **Boost.Outcome's coroutine tasks** (`outcome_tasks.hpp`, with
+  `PSI_SWEATER_WITH_OUTCOME`): a `lazy<T>` or `atomic_lazy<T>` task awaits
+  `schedule()`, `spread_async()` and `when_all()` like any coroutine, and
+  `block_on()` runs one on the pool for a thread that is not a coroutine. The
+  coroutine that drives the task has its frame on the blocked thread's stack, so
+  only the task's own frame is allocated. An eager task must end on the thread
+  that awaits it: Outcome hands it its awaiter without synchronising with its end.
 - **A `std::execution` `parallel_scheduler` backend** (P2079R10, backend interface in
   P3804R2) maps onto fire and spread: its three functions receive storage that the
   caller allocated in advance. It would be a later adapter.
