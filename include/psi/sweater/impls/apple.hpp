@@ -26,6 +26,7 @@
 #include "../long_task.hpp"
 
 #include <boost/assert.hpp>
+#include <boost/core/no_exceptions_support.hpp>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -292,6 +293,33 @@ public:
             }
         );
         return std::move( pair.second );
+    }
+
+    /// dispatch_lite() into a result slot that the caller keeps: see
+    /// generic.hpp's dispatch_lite( slot, work ). Nothing is allocated for the
+    /// result. The closure, a pointer and the work, is allocated unless it
+    /// fits a pointer.
+    template <typename T, typename F>
+    static void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
+    {
+        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
+        slot.expect_result();
+        BOOST_TRY
+        {
+            fire_and_forget
+            (
+                [ p_slot = &slot, work = std::forward<F>( work ) ]
+                () mutable noexcept
+                {
+                    p_slot->run( work );
+                }
+            );
+        }
+        BOOST_CATCH( ... ) // the work did not move or the closure did not get its memory: the work was not queued
+        {
+            slot.set_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
     }
 
 #if PSI_SWEATER_HAS_OUTCOME

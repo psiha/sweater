@@ -26,10 +26,18 @@
 /// Not thread-safe against concurrent use of the *same* promise or future
 /// object from multiple threads -- exactly one thread drives each side, same
 /// restriction as std::promise/std::future.
+///
+/// result_slot (below) is the variant without the heap slot: the caller keeps
+/// the result in its own frame or object and outlives the work.
+///
+/// The design was inspired by Niall Douglas's lightweight future/promise work
+/// of 2014 and 2015 (the expected_future prototype in Boost.Spinlock, which
+/// became Boost.Monad).
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 //------------------------------------------------------------------------------
 #include "../detail/config.hpp"
+#include "barrier.hpp"
 #include "semaphore.hpp"
 
 #include <boost/assert.hpp>
@@ -59,22 +67,111 @@ public:
 
 namespace detail
 {
+    // The value or the exception that one piece of work produced.
     template <typename T>
-    class future_state
+    class result_storage
+    {
+    public:
+        result_storage() noexcept = default;
+
+        result_storage( result_storage const & ) = delete;
+        result_storage & operator=( result_storage const & ) = delete;
+
+        ~result_storage() noexcept { clear(); }
+
+#   ifdef _MSC_VER
+#       pragma warning( push )
+#       pragma warning( disable : 4702 ) // a value type whose construction always throws leaves the store of the flag unreachable
+#   endif
+        template <typename ... Args>
+        void store_value( Args && ... args ) noexcept( std::is_nothrow_constructible_v<T, Args && ...> )
+        {
+            BOOST_ASSERT( !has_value_ && !exception_ );
+            if constexpr ( !std::is_void_v<T> )
+            {
+                ::new ( static_cast<void *>( &storage_ ) ) T( std::forward<Args>( args ) ... );
+            }
+            has_value_ = true;
+        }
+#   ifdef _MSC_VER
+#       pragma warning( pop )
+#   endif
+
+        void store_exception( std::exception_ptr p ) noexcept
+        {
+            BOOST_ASSERT( !has_value_ && !exception_ );
+            exception_ = std::move( p );
+        }
+
+        // Invokes work and stores what it returned or threw.
+        template <typename F>
+        void store_result_of( F && work ) noexcept
+        {
+            BOOST_TRY
+            {
+                if constexpr ( std::is_void_v<T> )
+                {
+                    std::forward<F>( work )();
+                    store_value();
+                }
+                else
+                {
+                    store_value( std::forward<F>( work )() );
+                }
+            }
+            BOOST_CATCH( ... )
+            {
+                store_exception( std::current_exception() );
+            }
+            BOOST_CATCH_END
+        }
+
+        // Moves the value out, or rethrows the exception.
+        T take()
+        {
+            if ( exception_ ) [[ unlikely ]]
+            {
+                std::rethrow_exception( exception_ );
+            }
+            BOOST_ASSERT( has_value_ );
+            if constexpr ( !std::is_void_v<T> )
+            {
+                return std::move( *std::launder( reinterpret_cast<T *>( &storage_ ) ) );
+            }
+        }
+
+        void clear() noexcept
+        {
+            if constexpr ( !std::is_void_v<T> )
+            {
+                if ( has_value_ )
+                {
+                    std::launder( reinterpret_cast<T *>( &storage_ ) )->~T();
+                }
+            }
+            has_value_ = false;
+            exception_ = nullptr;
+        }
+
+    private:
+        using stored_t = std::conditional_t<std::is_void_v<T>, std::byte, T>;
+
+        std::exception_ptr              exception_;
+        alignas( stored_t ) std::byte   storage_[ sizeof( stored_t ) ];
+        bool                            has_value_{ false };
+    }; // class result_storage
+
+    template <typename T>
+    class future_state : result_storage<T> // a base, so that the flags below can take its tail padding
     {
     public:
         future_state() noexcept = default;
-
-        future_state( future_state const & ) = delete;
-        future_state & operator=( future_state const & ) = delete;
 
         template <typename ... Args>
         void set_value( Args && ... args ) noexcept( std::is_nothrow_constructible_v<T, Args && ...> )
         {
             BOOST_ASSERT( !completed_ );
-            if constexpr ( !std::is_void_v<T> )
-                ::new ( static_cast<void *>( &storage_ ) ) T( std::forward<Args>( args ) ... );
-            has_value_ = true;
+            this->store_value( std::forward<Args>( args ) ... );
             completed_ = true;
             completion_.signal();
         }
@@ -82,7 +179,16 @@ namespace detail
         void set_exception( std::exception_ptr p ) noexcept
         {
             BOOST_ASSERT( !completed_ );
-            exception_ = std::move( p );
+            this->store_exception( std::move( p ) );
+            completed_ = true;
+            completion_.signal();
+        }
+
+        template <typename F>
+        void run( F && work ) noexcept
+        {
+            BOOST_ASSERT( !completed_ );
+            this->store_result_of( std::forward<F>( work ) );
             completed_ = true;
             completion_.signal();
         }
@@ -101,11 +207,7 @@ namespace detail
         T get()
         {
             wait();
-            if ( PSI_UNLIKELY( exception_ ) )
-                std::rethrow_exception( exception_ );
-            BOOST_ASSERT( has_value_ );
-            if constexpr ( !std::is_void_v<T> )
-                return std::move( *reinterpret_cast<T *>( &storage_ ) );
+            return this->take();
         }
 
         // Exactly two owners (promise + future), each releasing exactly once
@@ -118,24 +220,12 @@ namespace detail
         }
 
     private:
-        using stored_t = std::conditional_t<std::is_void_v<T>, std::byte, T>;
+        ~future_state() noexcept = default;
 
-        ~future_state() noexcept
-        {
-            if constexpr ( !std::is_void_v<T> )
-            {
-                if ( has_value_ )
-                    reinterpret_cast<T *>( &storage_ )->~T();
-            }
-        }
-
-        semaphore                       completion_;
-        std::exception_ptr              exception_;
-        alignas( stored_t ) std::byte   storage_[ sizeof( stored_t ) ];
         std::atomic<std::uint8_t>       owners_   { 2 }; // fixed at exactly 2 (promise + future) -- packs with the bools below
-        bool                            has_value_{ false };
         bool                            completed_{ false };
         bool                            waited_   { false };
+        semaphore                       completion_;
     }; // class future_state
 } // namespace detail
 
@@ -183,23 +273,7 @@ public:
     void run( F && work ) noexcept
     {
         BOOST_ASSERT( p_state_ );
-        BOOST_TRY
-        {
-            if constexpr ( std::is_void_v<T> )
-            {
-                std::forward<F>( work )();
-                p_state_->set_value();
-            }
-            else
-            {
-                p_state_->set_value( std::forward<F>( work )() );
-            }
-        }
-        BOOST_CATCH( ... )
-        {
-            p_state_->set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
+        p_state_->run( std::forward<F>( work ) );
     }
 
 private:
@@ -283,6 +357,88 @@ private:
 /// slot (refcounted -- see the file-level note).
 template <typename T>
 [[ nodiscard ]] std::pair<promise<T>, future<T>> make_promise_future() { return future<T>::make(); }
+
+/// The result of one piece of work, kept by the caller in its own frame or
+/// object: handing work to a pool with a slot (shop::dispatch_lite( slot,
+/// work )) allocates nothing for the result. The producer of the result holds
+/// a pointer to the slot, so the slot does not move, and the caller must keep
+/// it until the result has arrived: the destructor waits for that. A slot
+/// takes one result at a time and can be reused once its result was taken.
+///
+/// The completion is a barrier of one arrival. Its arrive() touches only the
+/// barrier's address after the count reaches zero (a futex wake by address,
+/// or an unlock that the waiter waits for), so the waiter may destroy the slot
+/// as soon as its wait returns, and no shared ownership is needed.
+template <typename T>
+class result_slot : detail::result_storage<T>
+{
+public:
+    result_slot() noexcept = default;
+
+    result_slot( result_slot const & ) = delete;
+    result_slot & operator=( result_slot const & ) = delete;
+
+    ~result_slot() noexcept { wait(); }
+
+    /// Whether the expected result has arrived. Also true when no result is
+    /// expected.
+    [[ nodiscard ]] bool ready() const noexcept { return completion_.everyone_arrived(); }
+
+    /// Waits until the expected result has arrived. Returns at once when none
+    /// is expected.
+    void wait() noexcept { completion_.wait(); }
+
+    /// Waits for the result, and returns the value or rethrows the exception.
+    T get()
+    {
+        wait();
+        return this->take();
+    }
+
+    /// The producer's side. expect_result() comes first, on the consumer's
+    /// side, before the slot is handed to the producer: it drops the previous
+    /// result and makes wait() wait for a new one, which exactly one call of
+    /// set_value(), set_exception() or run() then delivers.
+    void expect_result() noexcept
+    {
+        BOOST_ASSERT_MSG( ready(), "The previous result has not arrived yet" );
+        this->clear();
+        completion_.initialize( 1 );
+    }
+
+    /// A throw from T's constructor arrives as the result.
+    template <typename ... Args>
+    void set_value( Args && ... args ) noexcept
+    {
+        BOOST_TRY
+        {
+            this->store_value( std::forward<Args>( args ) ... );
+        }
+        BOOST_CATCH( ... )
+        {
+            this->store_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
+        completion_.arrive();
+    }
+
+    void set_exception( std::exception_ptr p ) noexcept
+    {
+        this->store_exception( std::move( p ) );
+        completion_.arrive();
+    }
+
+    /// Invokes work and delivers what it returned or threw.
+    template <typename F>
+    void run( F && work ) noexcept
+    {
+        this->store_result_of( std::forward<F>( work ) );
+        completion_.arrive();
+    }
+
+private:
+    barrier completion_;
+}; // class result_slot
 
 //------------------------------------------------------------------------------
 } // namespace psi::thrd_lite

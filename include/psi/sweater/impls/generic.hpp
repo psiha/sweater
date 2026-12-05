@@ -387,6 +387,51 @@ public:
         return future;
     }
 
+    /// dispatch_lite() into a result slot that the caller keeps in its own
+    /// frame or object (thrd_lite::result_slot, threading/future.hpp): nothing
+    /// is allocated for the result, and the item that holds the work and a
+    /// pointer to the slot needs no allocation either when it fits the small
+    /// buffer of a work item. The caller takes the result from the slot, and
+    /// must keep the slot until the result has arrived (its destructor waits).
+    /// A failure to queue the work arrives in the slot as an exception. The
+    /// worker destroys the work after the result has arrived, so what the work
+    /// captures by value must not refer to the caller's frame.
+    /// \pre The slot's previous result, if any, has arrived.
+    template <typename T, typename F>
+    void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
+    {
+        using Functor = std::remove_reference_t<F>;
+        static_assert( std::is_same_v<T, std::invoke_result_t<Functor &>>, "The slot holds what the work returns" );
+
+        struct slot_wrapper
+        {
+            slot_wrapper( F && work_source, thrd_lite::result_slot<T> & target ) noexcept( std::is_nothrow_constructible_v<Functor, F &&> )
+                :
+                work  ( std::forward<F>( work_source ) ),
+                p_slot( &target )
+            {}
+
+            void operator()() noexcept { p_slot->run( work ); }
+
+            Functor                     work  ;
+            thrd_lite::result_slot<T> * p_slot;
+        }; // struct slot_wrapper
+
+        slot.expect_result();
+        BOOST_TRY
+        {
+            if ( !this->create_fire_and_destroy<slot_wrapper>( std::forward<F>( work ), slot ) ) [[ unlikely ]]
+            {
+                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
+            }
+        }
+        BOOST_CATCH( ... ) // the work did not move or the item did not get its memory: the work was not queued
+        {
+            slot.set_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
+    }
+
 #if PSI_SWEATER_HAS_OUTCOME
     /// Third alternative to dispatch()/dispatch_lite(): completion is a
     /// thrd_lite::outcome_future (threading/outcome_future.hpp) -- get() is
