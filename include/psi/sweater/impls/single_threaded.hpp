@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 
+#include "../coroutine_awaiters.hpp"
 #include "../long_task.hpp"
 #if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
 #include "../detail/long_task_thread.hpp"
@@ -31,7 +32,7 @@ namespace psi::sweater::single_threaded
 {
 //------------------------------------------------------------------------------
 
-class shop
+class shop : public with_schedule<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -47,6 +48,11 @@ public:
             work( static_cast< iterations_t >( 0 ), iterations );
         return {};
     }
+
+    /// There are no workers to queue on: always false (see coroutine_awaiters.hpp),
+    /// so the awaitables run on the calling thread and never suspend.
+    template <void ( * fn )( void * ) noexcept>
+    static constexpr bool submit_raw( void * ) noexcept { return false; }
 
     /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
     template <typename F>

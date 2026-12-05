@@ -21,6 +21,7 @@
 #if PSI_SWEATER_HAS_OUTCOME
 #include "../threading/outcome_future.hpp"
 #endif
+#include "../coroutine_awaiters.hpp"
 #include "../spread_chunked.hpp"
 #include "../dispatch_tracking.hpp"
 #include "../long_task.hpp"
@@ -107,7 +108,7 @@ namespace psi::sweater::apple
 // backend, whose worker-thread pool happens to drain to empty before honoring
 // shutdown). Use wait_until_idle() to know fire_and_forget work has actually
 // completed -- do not rely on end-of-scope/destruction for this.
-class shop
+class shop : public with_schedule<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -165,6 +166,15 @@ public:
             }
         );
         return {};
+    }
+
+    /// Queues one call of fn( context ) on GCD's global queue (see
+    /// coroutine_awaiters.hpp). Never refuses; not counted by wait_until_idle().
+    template <void ( * fn )( void * ) noexcept>
+    static bool submit_raw( void * const context ) noexcept
+    {
+        dispatch_async_f( default_queue, context, fn );
+        return true;
     }
 
     /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
