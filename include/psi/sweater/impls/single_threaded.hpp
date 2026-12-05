@@ -32,7 +32,7 @@ namespace psi::sweater::single_threaded
 {
 //------------------------------------------------------------------------------
 
-class shop : public with_schedule<shop>
+class shop : public with_counted_awaitables<shop>
 {
 public:
     using iterations_t = std::uint32_t;
