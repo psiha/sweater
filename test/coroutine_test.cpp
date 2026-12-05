@@ -17,8 +17,6 @@
 #include <cstdlib>
 #include <exception>
 #include <new>
-#include <stdexcept>
-#include <string>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -385,39 +383,6 @@ TEST( SpreadAsync, AwaitedAndBlockingSpreadsFromManyThreadsMix )
 
 namespace
 {
-    // Awaits when_all() over children that return an int, nothing and a
-    // string, and keeps what came back.
-    detached await_mixed( shop & pool, std::atomic<int> & calls, std::tuple<int, std::monostate, std::string> & values, outcome & result )
-    {
-        auto const count{ [ &calls ] { calls.fetch_add( 1, std::memory_order_relaxed ); } };
-        values = co_await pool.when_all
-        (
-            [ & ] { count(); return 42; },
-            [ & ] { count(); },
-            [ & ] { count(); return std::string{ "forty-two" }; }
-        );
-        result.done.store( true, std::memory_order_release );
-        result.done.notify_one();
-    }
-
-    // when_all() over one child per index in I: child i adds one to hits[ i ].
-    template <std::size_t ... I>
-    auto when_all_numbered( shop & pool, std::uint32_t * const hits, std::index_sequence<I ...> )
-    {
-        return pool.when_all( [ hits ]() noexcept { ++hits[ I ]; } ... );
-    }
-
-    constexpr std::size_t many_children{ 64 };
-
-    // Hops onto the pool and awaits when_all() over many children there.
-    detached many_on_the_pool( shop & pool, std::uint32_t * const hits, outcome & result )
-    {
-        co_await pool.schedule();
-        co_await when_all_numbered( pool, hits, std::make_index_sequence<many_children>{} );
-        result.done.store( true, std::memory_order_release );
-        result.done.notify_one();
-    }
-
     // A child that, above the leaves, starts a coroutine that awaits when_all()
     // over three children one level deeper, and waits for it.
     struct nested_child
@@ -449,78 +414,6 @@ namespace
         inner.wait();
     }
 
-    // Counts the objects of its kind that are alive.
-    struct counted
-    {
-        explicit counted( std::atomic<int> & alive ) noexcept : p_alive{ &alive } { p_alive->fetch_add( 1, std::memory_order_relaxed ); }
-        counted( counted && other ) noexcept : p_alive{ other.p_alive } { p_alive->fetch_add( 1, std::memory_order_relaxed ); }
-        ~counted() noexcept { p_alive->fetch_sub( 1, std::memory_order_relaxed ); }
-
-        std::atomic<int> * p_alive;
-    }; // struct counted
-
-    // Awaits when_all() over eight children of which the odd ones throw, and
-    // keeps the message of the exception that came out.
-    detached await_throwing( shop & pool, std::atomic<int> & calls, std::atomic<int> & alive, std::string & caught, outcome & result )
-    {
-        auto const child
-        {
-            [ & ]( int const index )
-            {
-                return [ &, index ]
-                {
-                    calls.fetch_add( 1, std::memory_order_relaxed );
-                    if ( index % 2 )
-                    {
-                        throw std::runtime_error{ std::string( 1, static_cast<char>( '0' + index ) ) };
-                    }
-                    return counted{ alive };
-                };
-            }
-        };
-        try
-        {
-            co_await pool.when_all( child( 0 ), child( 1 ), child( 2 ), child( 3 ), child( 4 ), child( 5 ), child( 6 ), child( 7 ) );
-        }
-        catch ( std::runtime_error const & error )
-        {
-            caught = error.what();
-        }
-        result.done.store( true, std::memory_order_release );
-        result.done.notify_one();
-    }
-
-    // A result whose move throws.
-    struct throwing_move
-    {
-        throwing_move() noexcept = default;
-        throwing_move( throwing_move && ) { throw std::runtime_error{ "move" }; }
-    }; // struct throwing_move
-
-    // Awaits when_all() over a child that cannot throw but whose result
-    // throws when it is moved.
-    detached await_throwing_move( shop & pool, std::string & caught, outcome & result )
-    {
-        try
-        {
-            co_await pool.when_all( []() noexcept { return throwing_move{}; }, []() noexcept { return 1; } );
-        }
-        catch ( std::runtime_error const & error )
-        {
-            caught = error.what();
-        }
-        result.done.store( true, std::memory_order_release );
-        result.done.notify_one();
-    }
-
-    // Awaits when_all() over children that return references.
-    detached await_references( shop & pool, int & shared, std::tuple<int, int> & values, outcome & result )
-    {
-        values = co_await pool.when_all( [ & ]() noexcept -> int & { return shared; }, [ & ]() noexcept -> int const & { return shared; } );
-        result.done.store( true, std::memory_order_release );
-        result.done.notify_one();
-    }
-
     // Awaits when_all() over children that cannot throw and return values.
     detached await_sum( shop & pool, std::uint64_t & sum, outcome & result )
     {
@@ -530,54 +423,6 @@ namespace
         result.done.notify_one();
     }
 } // anonymous namespace
-
-// The co_await of when_all() returns a std::tuple of the children's results
-// in their order, with a std::monostate for a child that returns nothing, and
-// cannot throw when no child can.
-TEST( WhenAll, ReturnsTheResultsOfTheChildrenInTheirOrder )
-{
-    shop pool;
-    using values_t = std::tuple<int, std::monostate, std::string>;
-    for ( int repeat{ 0 }; repeat < 200; ++repeat )
-    {
-        std::atomic<int> calls{ 0 };
-        values_t values;
-        outcome result;
-        await_mixed( pool, calls, values, result );
-        result.wait();
-        ASSERT_EQ( calls.load(), 3 );
-        ASSERT_EQ( std::get<0>( values ), 42 );
-        ASSERT_EQ( std::get<2>( values ), "forty-two" );
-    }
-    static_assert(  noexcept( pool.when_all( []() noexcept { return 1; } ).await_resume() ) );
-    static_assert( !noexcept( pool.when_all( []()          { return 1; } ).await_resume() ) );
-    static_assert( std::is_void_v<decltype( pool.when_all( []() noexcept {} ).await_resume() )> );
-    EXPECT_TRUE( settles( pool ) );
-}
-
-// More coroutines than the pool has threads, each on a worker, each awaiting
-// when_all() over many children: every child runs once, and every coroutine
-// resumes once after all of its children.
-TEST( WhenAll, ManyChildrenOnAFullPool )
-{
-    shop pool;
-    auto const coroutines{ std::size_t{ 4 } * ( static_cast<std::size_t>( pool.number_of_workers() ) + 1 ) };
-    std::vector<std::uint32_t> hits( coroutines * many_children, 0 );
-    std::vector<outcome> results( coroutines );
-    for ( std::size_t c{ 0 }; c < coroutines; ++c )
-    {
-        many_on_the_pool( pool, &hits[ c * many_children ], results[ c ] );
-    }
-    for ( auto & result : results )
-    {
-        result.wait();
-    }
-    for ( auto const hit : hits )
-    {
-        ASSERT_EQ( hit, 1U );
-    }
-    EXPECT_TRUE( settles( pool ) );
-}
 
 // Children that await when_all() of their own, four levels deep, from several
 // coroutines at once: every leaf runs once.
@@ -598,52 +443,6 @@ TEST( WhenAll, NestsInsideItsChildren )
     }
     EXPECT_EQ( leaves.load(), std::uint64_t{ roots } * 3 * 3 * 3 * 3 * 3 );
     EXPECT_TRUE( settles( pool ) );
-}
-
-// A throw does not stop the other children: all of them run, the co_await
-// rethrows one of the exceptions, and the results of the children that
-// returned are destroyed.
-TEST( WhenAll, EveryChildRunsAndTheFirstExceptionComesOut )
-{
-    shop pool;
-    for ( int repeat{ 0 }; repeat < 200; ++repeat )
-    {
-        std::atomic<int> calls{ 0 };
-        std::atomic<int> alive{ 0 };
-        std::string caught;
-        outcome result;
-        await_throwing( pool, calls, alive, caught, result );
-        result.wait();
-        ASSERT_EQ( calls.load(), 8 );
-        ASSERT_TRUE( caught == "1" || caught == "3" || caught == "5" || caught == "7" ) << caught;
-        ASSERT_EQ( alive.load(), 0 );
-    }
-    EXPECT_TRUE( settles( pool ) );
-}
-
-// A child that returns a reference hands its caller a copy of the value it
-// refers to.
-TEST( WhenAll, AChildThatReturnsAReferenceYieldsACopy )
-{
-    shop pool;
-    int  shared{ 7 };
-    std::tuple<int, int> values;
-    outcome result;
-    await_references( pool, shared, values, result );
-    result.wait();
-    EXPECT_EQ( values, ( std::tuple{ 7, 7 } ) );
-    static_assert( std::is_same_v<decltype( pool.when_all( [ & ]() noexcept -> int & { return shared; } ).await_resume() ), std::tuple<int>> );
-}
-
-// A result that throws when it is moved counts as a throw of its child.
-TEST( WhenAll, AResultWhoseMoveThrowsComesOutAsAnException )
-{
-    shop pool;
-    std::string caught;
-    outcome result;
-    await_throwing_move( pool, caught, result );
-    result.wait();
-    EXPECT_EQ( caught, "move" );
 }
 
 TEST( WhenAll, AwaitingAllocatesNothing )

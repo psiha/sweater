@@ -39,10 +39,10 @@ asynchronous layer would look like, and why some related designs are not planned
   way holds no thread, so spreads awaited inside the pieces of other spreads never
   block a worker. It always takes a shared slot: the coroutine may move to another
   thread, and a worker's own slots belong to the spreads it waits for itself.
-- **`shop::when_all()`** (generic pool) runs several callables and resumes the
+- **`shop::when_all()`** (every shop but libuv) runs several callables and resumes the
   coroutine when all of them have returned, with a tuple of their results. It is
   `spread_async()` over the children, one iteration each, so its state and the
-  results live in the awaiter and nothing is allocated. A throw does not stop the
+  results live in the awaiter and sweater allocates nothing. A throw does not stop the
   other children: once all of them have returned, the first exception that was
   caught is rethrown.
 - **Boost.Outcome's coroutine tasks** (`outcome_tasks.hpp`, with
