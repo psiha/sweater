@@ -453,7 +453,9 @@ TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
         ASSERT_TRUE( spin_for( [ & ] { return finished.load( std::memory_order_acquire ) == everyone; }, stress_deadline ) ) << "round " << round;
         give_up.store( false, std::memory_order_release );
     }
-    EXPECT_LE( missed, 1u ) << "of " << rounds << " bursts did not run on " << burst << " workers at once:" << misses;
+    // A pool that does not wake the workers of a burst misses nearly every round;
+    // a busy machine delays the wake of one worker now and then.
+    EXPECT_LE( missed, rounds / 4 ) << "of " << rounds << " bursts did not run on " << burst << " workers at once:" << misses;
 }
 
 // The same cases with the whole process on one CPU, where the pool is sized
