@@ -141,7 +141,7 @@ condition checked under the lock, and change the state with `change( fn )` (or u
 every backend they do; timed waits use the steady clock. It is independent of the thread pool.
 
 Current test targets (`test/`, GoogleTest):
-- `sweater_smoke_test` — `sweat_shop` basics (`spread_the_sweat`/`dispatch`/`fire_and_forget`).
+- `sweater_smoke_test` — `sweat_shop` basics (`spread_the_sweat`/`dispatch`/`fire_and_forget`, `bulk_scheduler`).
 - `sweater_spread_each_test` — `spread_each` on the shop the build selects and on the
   single-threaded one: every index once, a throw reaches the caller after
   every index has run, nested loops, and the part scope.

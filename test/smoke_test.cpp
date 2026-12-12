@@ -1,3 +1,4 @@
+#include <psi/sweater/bulk_scheduler.hpp>
 #include <psi/sweater/sweater.hpp>
 #include <psi/sweater/impls/single_threaded.hpp>
 
@@ -8,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdint>
 #include <cstdlib>
 #include <new>
@@ -101,6 +103,17 @@ TEST( SweaterSmoke, SubmissionsReportAcceptance )
     EXPECT_TRUE( fire_result );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
     EXPECT_TRUE( fired.load( std::memory_order_acquire ) );
+}
+
+TEST( SweaterSmoke, BulkSchedulerCallsEveryIndexOnce )
+{
+    psi::sweater::shop work_shop;
+    psi::sweater::bulk_scheduler const scheduler{ work_shop };
+    std::atomic<int> runs[ 1000 ]{};
+    scheduler.bulk( 1000, [ & ]( std::uint32_t const i ) noexcept { runs[ i ].fetch_add( 1, std::memory_order_relaxed ); } );
+    for ( auto const & r : runs )
+        EXPECT_EQ( r.load(), 1 );
+    scheduler.bulk( 0, []( std::uint32_t ) noexcept { ADD_FAILURE(); } ); // nothing to run
 }
 
 TEST( SweaterSmoke, DispatchReturnsValue )
