@@ -976,7 +976,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
 
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
 #           ifdef __linux__
-            parent.pool_[ worker_index ].thread_id_ = ::gettid();
+            parent.pool_[ worker_index ].thread_id_.store( ::gettid(), std::memory_order_release );
+            parent.pool_[ worker_index ].thread_id_.notify_all();
 #           endif // linux
             auto       & __restrict producer_token{ parent.pool_[ worker_index ].token_ };
             auto       & __restrict work_event    { parent.pool_[ worker_index ].event_ };
@@ -1207,23 +1208,39 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
     return new_priority == thrd_lite::priority::normal;
 #else // !Emscripten
     [[ maybe_unused ]] auto const nice_value( static_cast<int>( new_priority ) );
+#if defined( __linux__ ) && PSI_SWEATER_EXACT_WORKER_SELECTION // also on Android
+    // The default scheduling policy has a single static priority, what counts is
+    // the nice value. Linux keeps one per thread, and setpriority() accepts the
+    // id of a thread.
+    bool success( true );
+    for ( auto const & worker : pool_ )
+    {
+        auto const result( ::setpriority( PRIO_PROCESS, static_cast<id_t>( worker.thread_id() ), nice_value ) );
+        BOOST_ASSERT( ( result == 0 ) || ( errno == EACCES ) );
+        success &= ( result == 0 );
+    }
+    return success;
+#else
     bool success( true );
     for ( auto & thread : pool_ )
     {
         success &= thread.set_priority( new_priority );
     }
 
-#if defined( __linux ) // also on Android
+#if defined( __linux__ ) // also on Android
     if ( !success )
     {
+        // The workers have no index by which they could store their thread ids,
+        // so each piece of a spread sets the nice value of the thread that runs
+        // it. A worker that gets no piece keeps the one it has.
 #   if PSI_SWEATER_USE_CALLER_THREAD
         auto const caller_id{ ::gettid() };
 #   endif // PSI_SWEATER_USE_CALLER_THREAD
-        success = true;
+        std::atomic<bool> all_set{ true };
         spread_the_sweat
         (
             thrd_lite::hardware_concurrency_max,
-            [ =, &success ]( iterations_t, iterations_t /*worker index?*/ ) noexcept
+            [ =, &all_set ]( iterations_t, iterations_t /*worker index?*/ ) noexcept
             {
 #           if PSI_SWEATER_USE_CALLER_THREAD
                 /// \note Do not change the caller thread's priority.
@@ -1233,13 +1250,16 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
                 {
                     auto const result( ::setpriority( PRIO_PROCESS, 0, nice_value ) );
                     BOOST_ASSERT( ( result == 0 ) || ( errno == EACCES ) );
-                    success &= ( result == 0 );
+                    if ( result != 0 )
+                        all_set.store( false, std::memory_order_relaxed );
                 }
             }
         );
+        success = all_set.load( std::memory_order_relaxed );
     }
-#endif // __linux
+#endif // Linux
     return success;
+#endif // Linux with exact worker selection
 #endif // !Emscripten
 }
 
@@ -1258,7 +1278,7 @@ bool shop::bind_worker
     {
 #   if defined( __linux__ )
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-        succeeded |= thrd_lite::thread::bind_to_cpu( thread.thread_id_, mask );
+        succeeded |= thrd_lite::thread::bind_to_cpu( thread.thread_id(), mask );
 #       else
         int result{ 2 };
         spread_the_sweat
@@ -1800,6 +1820,15 @@ PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without i
 PSI_SWEATER_LTO_INLINE
 void shop::worker_thread::notify() noexcept { event_.signal(); }
 PSI_WARNING_DISABLE_POP()
+
+#ifdef __linux__
+PSI_COLD
+pid_t shop::worker_thread::thread_id() const noexcept
+{
+    thread_id_.wait( 0, std::memory_order_acquire );
+    return thread_id_.load( std::memory_order_relaxed );
+}
+#endif // Linux
 
 bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restrict queue ) noexcept
 {

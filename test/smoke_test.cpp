@@ -12,8 +12,11 @@
 #include <cstdint>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <new>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -482,5 +485,80 @@ TEST( SweaterSmoke, AParallelismOfOneReportsAThreadItCannotCreate )
     EXPECT_EQ( after.get(), 43 );
 }
 #endif // __linux__
+
+#if defined( __linux__ ) && PSI_SWEATER_EXACT_WORKER_SELECTION
+namespace
+{
+    // The ids of the threads of this process.
+    std::set<pid_t> process_threads()
+    {
+        std::set<pid_t> ids;
+        for ( auto const & entry : std::filesystem::directory_iterator{ "/proc/self/task" } )
+            ids.insert( static_cast<pid_t>( std::stol( entry.path().filename().string() ) ) );
+        return ids;
+    }
+
+    // Calls set_up( shop ) on a shop that was constructed just now, whose workers
+    // may not have started yet, and then check( id ) for the thread of each worker.
+    template <typename SetUp, typename Check>
+    void for_every_worker_of_new_shops( SetUp const & set_up, Check const & check )
+    {
+        for ( auto round{ 0 }; round < 10; ++round )
+        {
+            auto const others{ process_threads() };
+            psi::sweater::shop work_shop;
+            set_up( work_shop );
+            auto workers{ 0U };
+            for ( auto const id : process_threads() )
+            {
+                if ( others.contains( id ) )
+                    continue;
+                ++workers;
+                check( id );
+            }
+            EXPECT_EQ( workers, psi::sweater::test::worker_threads( work_shop ) );
+        }
+    }
+} // anonymous namespace
+
+// Every worker gets the priority, and the calling thread keeps its own.
+TEST( SweaterSmoke, SetPriorityReachesEveryWorker )
+{
+    using psi::thrd_lite::priority;
+
+    auto const callers_nice{ ::getpriority( PRIO_PROCESS, 0 ) };
+    for_every_worker_of_new_shops
+    (
+        // the lowest priority: no thread needs a privilege to get it
+        []( psi::sweater::shop & work_shop ) { EXPECT_TRUE( work_shop.set_priority( priority::idle ) ); },
+        []( pid_t const worker ) { EXPECT_EQ( ::getpriority( PRIO_PROCESS, static_cast<id_t>( worker ) ), static_cast<int>( priority::idle ) ); }
+    );
+    EXPECT_EQ( ::getpriority( PRIO_PROCESS, 0 ), callers_nice );
+}
+
+// Every worker is bound to the CPU, and the calling thread is not.
+TEST( SweaterSmoke, BindWorkerBindsTheWorkerAndNotTheCaller )
+{
+    auto const cpus{ psi::sweater::test::allowed_cpus() };
+    ASSERT_FALSE( cpus.empty() );
+    for_every_worker_of_new_shops
+    (
+        [ & ]( psi::sweater::shop & work_shop )
+        {
+            for ( auto worker{ 0U }; worker < psi::sweater::test::worker_threads( work_shop ); ++worker )
+                EXPECT_TRUE( work_shop.bind_worker_to_cpu( static_cast<psi::thrd_lite::hardware_concurrency_t>( worker ), static_cast<unsigned>( cpus.front() ) ) );
+        },
+        [ & ]( pid_t const worker )
+        {
+            cpu_set_t mask;
+            CPU_ZERO( &mask );
+            EXPECT_EQ( ::sched_getaffinity( worker, sizeof( mask ), &mask ), 0 );
+            EXPECT_EQ( CPU_COUNT( &mask ), 1 );
+            EXPECT_TRUE( CPU_ISSET( cpus.front(), &mask ) );
+        }
+    );
+    EXPECT_EQ( psi::sweater::test::allowed_cpus(), cpus );
+}
+#endif // Linux with exact worker selection
 
 SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( SweaterSmoke )

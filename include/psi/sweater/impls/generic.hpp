@@ -756,7 +756,10 @@ private:
         alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
         std::optional<my_queue::producer_token_t>                                token_;
 #   ifdef __linux__
-        pid_t thread_id_ = 0;
+        // The id of the worker's thread. The thread stores it when it starts,
+        // so this waits for a worker that has not started yet.
+        pid_t thread_id() const noexcept;
+        std::atomic<pid_t> thread_id_{ 0 };
 #   endif // Linux
     }; // struct worker_thread
 
