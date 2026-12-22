@@ -572,7 +572,6 @@ private:
     {
         static_assert( noexcept( std::declval<Functor &>()() ), "Fire and forget work has to be noexcept" );
 
-        bool enqueue_succeeded;
         if constexpr( work_t::requires_allocation<Functor> )
         {
             struct self_destructed_work
@@ -605,12 +604,7 @@ private:
             if ( PSI_UNLIKELY( this->pool_.empty() ) )
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
-#       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-#       else
-            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-            this->work_semaphore_.signal( 1 );
-#       endif // EWS
+            return this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
         }
         else
         {
@@ -655,16 +649,8 @@ private:
             if ( PSI_UNLIKELY( this->pool_.empty() ) )
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
-#       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            enqueue_succeeded = this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
-#       else
-            enqueue_succeeded = this->queue_.enqueue( self_destructed_work{ std::forward<Args>( args )... } );
-            this->work_semaphore_.signal( 1 );
-#       endif // EWS
+            return this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
         }
-
-        this->work_added( enqueue_succeeded );
-        return PSI_LIKELY( enqueue_succeeded );
     }
 
     // A parallelism of one leaves the pool empty (the caller of a spread is the
@@ -693,6 +679,12 @@ private:
         thread.detach();
         return true;
     }
+
+    // Queues a fired item and signals a worker for it. The item is counted
+    // before it is queued: a worker may run it, and count it as done, before
+    // this returns. Returns false, with the item not counted, when the queue
+    // has no memory for it.
+    bool enqueue_fire( work_t && ) noexcept;
 
     void wake_all_workers() noexcept;
 
@@ -725,7 +717,7 @@ private:
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
     // self_destructed_work wrapper pairs every increment here with an
     // in_flight_dec() once the (asynchronous, fire-and-move-on) work runs.
-    void work_added          ( hardware_concurrency_t items = 1 ) noexcept;
+    void work_added          () noexcept;
     // Untracked: used by spread_the_sweat, which has no matching
     // in_flight_dec() anywhere (spread_the_sweat is synchronous --
     // the caller is blocked until every iteration has run, so there is no
@@ -737,8 +729,8 @@ private:
     // spread's ticket and invites through the tracked work_added() above would
     // increment that counter with nothing to ever decrement it back: a
     // permanent leak.
-    void work_added_untracked( hardware_concurrency_t items = 1 ) noexcept;
-    void work_completed(                                        ) noexcept;
+    void work_added_untracked() noexcept;
+    void work_completed      () noexcept;
 
 private:
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -780,7 +772,6 @@ private:
     // the idle set below). spread_the_sweat is unaffected: it hands its
     // invites to idle workers explicitly (see wake_idle()).
     worker_thread & next_dispatch_target() noexcept;
-    bool            enqueue_fire        ( work_t && ) noexcept;
     bool            enqueue_on          ( worker_thread &, work_t && ) noexcept;
 
     // The idle set (see idle_group below for its layout): one bit per worker

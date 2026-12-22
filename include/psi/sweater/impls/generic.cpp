@@ -1681,26 +1681,34 @@ void shop::wake_all_workers() noexcept
 #endif // EWS
 }
 
-// The fire path accounts for every item: inlined into the callers (with LTO
-// also into fire_and_forget() in the consumer's translation units), see
+// The fire path accounts for every item: inlined into the callers, see
 // PSI_SWEATER_LTO_INLINE.
 PSI_WARNING_DISABLE_PUSH()
 PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
-//...mrmlj...allowing underflow/overflow because of late fetch_add in fire_and_forget and concurrent invocation 'races'
 PSI_SWEATER_LTO_INLINE
-void shop::work_added    ( hardware_concurrency_t const items ) noexcept
-{
-    work_items_.fetch_add( items, std::memory_order_acquire );
-    if ( items ) { detail::in_flight_inc(); }
-}
+void shop::work_added_untracked() noexcept { work_items_.fetch_add( 1, std::memory_order_acquire ); }
 PSI_SWEATER_LTO_INLINE
-void shop::work_added_untracked( hardware_concurrency_t const items ) noexcept
-{
-    work_items_.fetch_add( items, std::memory_order_acquire );
-}
+void shop::work_added          () noexcept { work_added_untracked(); detail::in_flight_inc(); }
 PSI_SWEATER_LTO_INLINE
-void shop::work_completed(                                    ) noexcept { work_items_.fetch_sub( 1    , std::memory_order_release ); }
+void shop::work_completed      () noexcept { work_items_.fetch_sub( 1, std::memory_order_release ); }
 PSI_WARNING_DISABLE_POP()
+
+bool shop::enqueue_fire( work_t && work ) noexcept
+{
+    work_added();
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    auto const queued{ enqueue_on( next_dispatch_target(), std::move( work ) ) };
+#else
+    auto const queued{ queue_.enqueue( std::move( work ) ) };
+    work_semaphore_.signal( 1 );
+#endif // EWS
+    if ( !queued ) [[ unlikely ]]
+    {
+        work_completed();
+        detail::in_flight_dec();
+    }
+    return queued;
+}
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 shop::worker_thread & shop::next_dispatch_target() noexcept
@@ -1751,11 +1759,6 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
     // ...or spread the backlog round-robin when nobody waits.
     auto const next{ dispatch_rotor_.fetch_add( 1, std::memory_order_relaxed ) + 1 };
     return pool_[ static_cast<hardware_concurrency_t>( next % workers ) ];
-}
-
-bool shop::enqueue_fire( work_t && work ) noexcept
-{
-    return enqueue_on( next_dispatch_target(), std::move( work ) );
 }
 
 // The target may be running an item (it started since it was picked, or every

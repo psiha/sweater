@@ -2,10 +2,11 @@
 /// Process-wide in-flight work counter for psi::sweater shops.
 ///
 /// Every `fire_and_forget` / `fire_with_after` increments before the work is
-/// queued and decrements after the work functor returns (worker thread for
-/// compute; loop thread for libuv after-callback). Enables drain barriers for
-/// DbOpQueue deferred erase, standalone replay daemons, and sanitizer runs
-/// without ad-hoc per-consumer counters.
+/// queued and decrements after the work functor returned (on the worker thread,
+/// or on the loop thread after the libuv after-callback). The count is therefore
+/// never zero while fired work is queued or runs, including work that is fired
+/// by work that is still running: a program can wait for all of it, e.g. before
+/// it destroys what the work uses, without counting its items itself.
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
 //------------------------------------------------------------------------------

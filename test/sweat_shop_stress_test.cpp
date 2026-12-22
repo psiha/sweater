@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -177,6 +178,46 @@ TEST( SweatShopStress, InFlightTrackingIsProcessWideNotPerShop )
 
     EXPECT_TRUE( wait_until_idle( stress_deadline ) );
     (void)idle_shop;
+}
+
+// An item that runs is in flight for as long as it runs, whatever the items that
+// it fires do: they may run, and be counted as done, before the call that fired
+// them returns.
+TEST( SweatShopStress, InFlightCountIsNotZeroWhileAnItemFiresOthers )
+{
+    constexpr unsigned rounds{ 20 };
+    constexpr unsigned items { 2000 };
+
+    shop work_shop;
+    if ( test::worker_threads( work_shop ) < 2 )
+        GTEST_SKIP() << "needs at least two worker threads";
+
+    std::uint64_t polls{ 0 };
+    std::uint64_t zeros{ 0 };
+    for ( auto round{ 0u }; round < rounds; ++round )
+    {
+        std::atomic<bool> firing{ false };
+        std::atomic<bool> fired { false };
+        work_shop.fire_and_forget( [ & ]() noexcept
+        {
+            firing.store( true, std::memory_order_release );
+            for ( auto item{ 0u }; item < items; ++item )
+                work_shop.fire_and_forget( []() noexcept {} );
+            fired.store( true, std::memory_order_release );
+        } );
+        while ( !firing.load( std::memory_order_acquire ) )
+            std::this_thread::yield();
+        for ( ; ; )
+        {
+            auto const count{ in_flight_count() };
+            if ( fired.load( std::memory_order_acquire ) ) // read after the count: the item was still running when it was taken
+                break;
+            ++polls;
+            zeros += ( count == 0 );
+        }
+        ASSERT_TRUE( wait_until_idle( stress_deadline ) );
+    }
+    EXPECT_EQ( zeros, 0u ) << "of " << polls << " polls";
 }
 
 namespace
