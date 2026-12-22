@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -148,6 +149,35 @@ detached await_when_all( psi::sweater::libuv::shop & shop, mixed_results & value
 } // namespace
 
 static_assert( psi::sweater::raw_submitter<psi::sweater::libuv::shop> );
+
+namespace
+{
+    template <bool nothrow_move>
+    struct movable_work
+    {
+        movable_work() = default;
+        movable_work( movable_work && ) noexcept( nothrow_move ) { if constexpr ( !nothrow_move ) throw std::runtime_error{ "move" }; }
+        void operator()() const noexcept {}
+    }; // struct movable_work
+
+    template <bool nothrow_move>
+    constexpr bool fires_noexcept{ noexcept( std::declval<psi::sweater::libuv::shop &>().fire_and_forget( movable_work<nothrow_move>{} ) ) };
+    static_assert(  fires_noexcept<true > );
+    static_assert( !fires_noexcept<false> );
+} // anonymous namespace
+
+// An exception from the move of the work reaches the caller, and the work is not
+// counted.
+TEST( SweaterLibuv, FiringWorkThatThrowsWhenMovedThrows )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+
+    EXPECT_THROW( (void)bound.shop.fire_and_forget( movable_work<false>{}                        ), std::runtime_error );
+    EXPECT_THROW( (void)bound.shop.fire_with_after( movable_work<false>{}, movable_work<true>{} ), std::runtime_error );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
 
 TEST( SweaterLibuv, Schedule_WithoutALoopStaysOnTheCaller )
 {

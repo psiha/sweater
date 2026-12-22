@@ -199,6 +199,60 @@ TEST( SweaterSmoke, DispatchLiteIntoASlotDeliversAFailureToQueueTheWork )
         GTEST_SKIP() << "the generic pool's work items cannot hold work that throws when moved";
 }
 
+namespace
+{
+    // Work that is too large for the small buffer of a work item.
+    template <bool nothrow_move>
+    struct large_work
+    {
+        large_work() = default;
+        large_work( large_work && ) noexcept( nothrow_move ) { if constexpr ( !nothrow_move ) throw std::runtime_error{ "move" }; }
+        void operator()() const noexcept {}
+        char data[ 200 ]{};
+    }; // struct large_work
+    struct small_work { void operator()() const noexcept {} };
+
+    template <typename Shop, typename Work>
+    constexpr bool fires_noexcept{ noexcept( std::declval<Shop &>().fire_and_forget( std::declval<Work>() ) ) };
+    template <typename Shop, typename Work, typename After>
+    constexpr bool fires_with_after_noexcept{ noexcept( std::declval<Shop &>().fire_with_after( std::declval<Work>(), std::declval<After>() ) ) };
+
+    template <typename Shop>
+    bool check_failure_to_fire( Shop & work_shop )
+    {
+        if constexpr ( std::is_same_v<Shop, psi::sweater::generic::shop> )
+        {
+            static_assert(  fires_noexcept<Shop, small_work       > );
+            static_assert( !fires_noexcept<Shop, large_work<true >> ); // allocates
+            static_assert( !fires_noexcept<Shop, large_work<false>> );
+            static_assert(  fires_with_after_noexcept<Shop, small_work       , small_work       > );
+            static_assert( !fires_with_after_noexcept<Shop, large_work<true >, small_work       > );
+            static_assert( !fires_with_after_noexcept<Shop, small_work       , large_work<false>> );
+
+            EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{}               ), std::runtime_error );
+            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
+            return true;
+        }
+        else
+        {
+            return false;
+        }
+    }
+} // anonymous namespace
+
+// An exception from the construction of the item reaches the caller, and the item
+// is not counted.
+TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
+{
+    psi::sweater::shop work_shop;
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending on detached threads
+    if ( !check_failure_to_fire( work_shop ) )
+        GTEST_SKIP() << "only the generic pool passes the exception on";
+    EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
+    EXPECT_TRUE( work_shop.fire_and_forget( large_work<true>{} ) );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+}
+
 TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )
 {
     psi::sweater::single_threaded::shop work_shop;

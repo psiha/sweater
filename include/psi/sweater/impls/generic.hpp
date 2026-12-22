@@ -117,6 +117,19 @@ private:
     }; // struct raw_item
     static_assert( !work_t::requires_allocation<raw_item>, "a raw call is queued without an allocation" );
 
+    // The item that fire_with_after() fires.
+    template <typename Work, typename After>
+    struct work_then_after
+    {
+        void operator()() noexcept
+        {
+            work ();
+            after();
+        }
+        Work  work ;
+        After after;
+    }; // struct work_then_after
+
     // Queues the call (see submit_raw()); returns whether it did.
     bool queue_raw( raw_item ) noexcept;
 
@@ -232,8 +245,11 @@ public:
         return { *this, std::forward<F>( children ) ... };
     }
 
+    /// Throws what the construction of the item from <VAR>work</VAR> throws,
+    /// which includes a failed allocation when the item does not fit the small
+    /// buffer of a work item. The work is not queued then.
     template <typename F>
-    bool fire_and_forget( F && work ) noexcept( noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> ) )
+    bool fire_and_forget( F && work ) noexcept( noexcept( create_fire_and_destroy<std::remove_reference_t<F>>( std::forward<F>( work ) ) ) )
     {
         using Functor = std::remove_reference_t<F>;
         return create_fire_and_destroy<Functor>( std::forward<F>( work ) );
@@ -259,23 +275,15 @@ public:
     /// schedule_awaiter in coroutine_awaiters.hpp).
     [[ nodiscard ]] schedule_awaiter<shop> schedule() noexcept { return { *this }; }
 
-    /// Run `work` then `after` sequentially on a worker thread.
+    /// Run `work` then `after` sequentially on a worker thread. Throws like
+    /// fire_and_forget().
     template <typename Work, typename After>
     bool fire_with_after( Work && work, After && after ) noexcept
     (
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<Work>, Work &&> ) &&
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<After>, After &&> ) &&
-        noexcept( std::declval<Work &>()() ) &&
-        noexcept( std::declval<After &>()() )
+        noexcept( create_fire_and_destroy<work_then_after<std::decay_t<Work>, std::decay_t<After>>>( std::forward<Work>( work ), std::forward<After>( after ) ) )
     )
     {
-        return fire_and_forget(
-            [w = std::forward<Work>( work ), a = std::forward<After>( after )]() mutable noexcept
-            {
-                w();
-                a();
-            }
-        );
+        return create_fire_and_destroy<work_then_after<std::decay_t<Work>, std::decay_t<After>>>( std::forward<Work>( work ), std::forward<After>( after ) );
     }
 
     template <typename F>
