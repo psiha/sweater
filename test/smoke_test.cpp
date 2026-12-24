@@ -12,8 +12,11 @@
 #include <cstdint>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <new>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -194,6 +197,60 @@ TEST( SweaterSmoke, DispatchLiteIntoASlotDeliversAFailureToQueueTheWork )
     psi::sweater::shop work_shop;
     if ( !check_failure_to_queue( work_shop ) )
         GTEST_SKIP() << "the generic pool's work items cannot hold work that throws when moved";
+}
+
+namespace
+{
+    // Work that is too large for the small buffer of a work item.
+    template <bool nothrow_move>
+    struct large_work
+    {
+        large_work() = default;
+        large_work( large_work && ) noexcept( nothrow_move ) { if constexpr ( !nothrow_move ) throw std::runtime_error{ "move" }; }
+        void operator()() const noexcept {}
+        char data[ 200 ]{};
+    }; // struct large_work
+    struct small_work { void operator()() const noexcept {} };
+
+    template <typename Shop, typename Work>
+    constexpr bool fires_noexcept{ noexcept( std::declval<Shop &>().fire_and_forget( std::declval<Work>() ) ) };
+    template <typename Shop, typename Work, typename After>
+    constexpr bool fires_with_after_noexcept{ noexcept( std::declval<Shop &>().fire_with_after( std::declval<Work>(), std::declval<After>() ) ) };
+
+    template <typename Shop>
+    bool check_failure_to_fire( Shop & work_shop )
+    {
+        if constexpr ( std::is_same_v<Shop, psi::sweater::generic::shop> )
+        {
+            static_assert(  fires_noexcept<Shop, small_work       > );
+            static_assert( !fires_noexcept<Shop, large_work<true >> ); // allocates
+            static_assert( !fires_noexcept<Shop, large_work<false>> );
+            static_assert(  fires_with_after_noexcept<Shop, small_work       , small_work       > );
+            static_assert( !fires_with_after_noexcept<Shop, large_work<true >, small_work       > );
+            static_assert( !fires_with_after_noexcept<Shop, small_work       , large_work<false>> );
+
+            EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{}               ), std::runtime_error );
+            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
+            return true;
+        }
+        else
+        {
+            return false;
+        }
+    }
+} // anonymous namespace
+
+// An exception from the construction of the item reaches the caller, and the item
+// is not counted.
+TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
+{
+    psi::sweater::shop work_shop;
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending on detached threads
+    if ( !check_failure_to_fire( work_shop ) )
+        GTEST_SKIP() << "only the generic pool passes the exception on";
+    EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
+    EXPECT_TRUE( work_shop.fire_and_forget( large_work<true>{} ) );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
 }
 
 TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )
@@ -482,5 +539,80 @@ TEST( SweaterSmoke, AParallelismOfOneReportsAThreadItCannotCreate )
     EXPECT_EQ( after.get(), 43 );
 }
 #endif // __linux__
+
+#if defined( __linux__ ) && PSI_SWEATER_EXACT_WORKER_SELECTION
+namespace
+{
+    // The ids of the threads of this process.
+    std::set<pid_t> process_threads()
+    {
+        std::set<pid_t> ids;
+        for ( auto const & entry : std::filesystem::directory_iterator{ "/proc/self/task" } )
+            ids.insert( static_cast<pid_t>( std::stol( entry.path().filename().string() ) ) );
+        return ids;
+    }
+
+    // Calls set_up( shop ) on a shop that was constructed just now, whose workers
+    // may not have started yet, and then check( id ) for the thread of each worker.
+    template <typename SetUp, typename Check>
+    void for_every_worker_of_new_shops( SetUp const & set_up, Check const & check )
+    {
+        for ( auto round{ 0 }; round < 10; ++round )
+        {
+            auto const others{ process_threads() };
+            psi::sweater::shop work_shop;
+            set_up( work_shop );
+            auto workers{ 0U };
+            for ( auto const id : process_threads() )
+            {
+                if ( others.contains( id ) )
+                    continue;
+                ++workers;
+                check( id );
+            }
+            EXPECT_EQ( workers, psi::sweater::test::worker_threads( work_shop ) );
+        }
+    }
+} // anonymous namespace
+
+// Every worker gets the priority, and the calling thread keeps its own.
+TEST( SweaterSmoke, SetPriorityReachesEveryWorker )
+{
+    using psi::thrd_lite::priority;
+
+    auto const callers_nice{ ::getpriority( PRIO_PROCESS, 0 ) };
+    for_every_worker_of_new_shops
+    (
+        // the lowest priority: no thread needs a privilege to get it
+        []( psi::sweater::shop & work_shop ) { EXPECT_TRUE( work_shop.set_priority( priority::idle ) ); },
+        []( pid_t const worker ) { EXPECT_EQ( ::getpriority( PRIO_PROCESS, static_cast<id_t>( worker ) ), static_cast<int>( priority::idle ) ); }
+    );
+    EXPECT_EQ( ::getpriority( PRIO_PROCESS, 0 ), callers_nice );
+}
+
+// Every worker is bound to the CPU, and the calling thread is not.
+TEST( SweaterSmoke, BindWorkerBindsTheWorkerAndNotTheCaller )
+{
+    auto const cpus{ psi::sweater::test::allowed_cpus() };
+    ASSERT_FALSE( cpus.empty() );
+    for_every_worker_of_new_shops
+    (
+        [ & ]( psi::sweater::shop & work_shop )
+        {
+            for ( auto worker{ 0U }; worker < psi::sweater::test::worker_threads( work_shop ); ++worker )
+                EXPECT_TRUE( work_shop.bind_worker_to_cpu( static_cast<psi::thrd_lite::hardware_concurrency_t>( worker ), static_cast<unsigned>( cpus.front() ) ) );
+        },
+        [ & ]( pid_t const worker )
+        {
+            cpu_set_t mask;
+            CPU_ZERO( &mask );
+            EXPECT_EQ( ::sched_getaffinity( worker, sizeof( mask ), &mask ), 0 );
+            EXPECT_EQ( CPU_COUNT( &mask ), 1 );
+            EXPECT_TRUE( CPU_ISSET( cpus.front(), &mask ) );
+        }
+    );
+    EXPECT_EQ( psi::sweater::test::allowed_cpus(), cpus );
+}
+#endif // Linux with exact worker selection
 
 SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( SweaterSmoke )

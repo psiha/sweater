@@ -533,10 +533,10 @@ machine and Apple Silicon, on short and long spreads.
    waits). Worth an A/B.
 6. **Per-participant ranges with stealing**, if claim contention on many cores
    limits the piece count.
-7. A "run once on every worker" path for `set_priority()` and the non-default
-   `bind_worker()` fallback, which still assume that a spread reaches every
-   worker. With claiming it may not (a related defect that is not specific to
-   HMP).
+7. A "run once on every worker" path for `set_priority()` and `bind_worker()` on
+   Linux in a build without `PSI_SWEATER_EXACT_WORKER_SELECTION` (not the
+   default). They assume that a spread reaches every worker, and with claiming it
+   may not (a related defect that is not specific to HMP).
 
 Not recommended: caller-configured cluster weights tied to worker indices.
 

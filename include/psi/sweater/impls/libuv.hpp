@@ -96,7 +96,7 @@ public:
 
     /// Fire `work` on the libuv thread pool (no loop-thread after callback).
     template <typename F>
-    bool fire_and_forget( F && work ) noexcept( noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> ) )
+    bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {
         return fire_with_after( std::forward<F>( work ), []() noexcept {} );
     }
@@ -107,10 +107,8 @@ public:
     template <typename Work, typename After>
     bool fire_with_after( Work && work, After && after ) noexcept
     (
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<Work>, Work &&> ) &&
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<After>, After &&> ) &&
-        noexcept( std::declval<Work &>()() ) &&
-        noexcept( std::declval<After &>()() )
+        std::is_nothrow_constructible_v<std::remove_reference_t<Work >, Work  &&> &&
+        std::is_nothrow_constructible_v<std::remove_reference_t<After>, After &&>
     )
     {
         static_assert( noexcept( std::declval<Work &>()() ), "Work must be noexcept" );
