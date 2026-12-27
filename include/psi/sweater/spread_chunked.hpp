@@ -60,7 +60,7 @@ void spread_chunked( Shop & shop, F && work, iterations_t const iterations ) noe
             auto const chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( start_iteration ) };
             auto       range      { setup.chunk_range( chunk_index ) };
             //...mrmlj...hack to handle the generic impl falling back to performing everything on the caller thread
-            if ( PSI_UNLIKELY( end_iteration != start_iteration + 1 ) ) [[ unlikely ]]
+            if ( end_iteration != start_iteration + 1 ) [[ unlikely ]]
             {
                 auto const last_chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( end_iteration - 1 ) };
                 auto const last_chunk_range{ setup.chunk_range( last_chunk_index ) };

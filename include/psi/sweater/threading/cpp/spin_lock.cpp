@@ -87,7 +87,7 @@ void nops( std::uint8_t const count ) noexcept { for ( auto i{ 0 }; i < count; +
 // units), see PSI_SWEATER_LTO_INLINE.
 PSI_WARNING_DISABLE_PUSH()
 PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
-PSI_SWEATER_LTO_INLINE void spin_lock::lock    () noexcept { while ( PSI_UNLIKELY( !try_lock() ) ) [[ unlikely ]] { nop(); } }
+PSI_SWEATER_LTO_INLINE void spin_lock::lock    () noexcept { while ( !try_lock() ) [[ unlikely ]] { nop(); } }
 PSI_SWEATER_LTO_INLINE bool spin_lock::try_lock() noexcept { return !flag_.test_and_set( std::memory_order_acquire ); }
 PSI_SWEATER_LTO_INLINE void spin_lock::unlock  () noexcept { flag_.clear( std::memory_order_release ); }
 PSI_WARNING_DISABLE_POP()

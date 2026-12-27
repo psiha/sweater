@@ -49,12 +49,8 @@ namespace
         ::syscall( SYS_futex, addr1, op | sharing_flag<Sharing>, arg, nullptr, nullptr, 0 );
     }
 
-    // val3 (bitset) variants: FUTEX_WAIT_BITSET/FUTEX_WAKE_BITSET behave exactly like
-    // FUTEX_WAIT/FUTEX_WAKE when the bitset is FUTEX_BITSET_MATCH_ANY (== futex::all_bits),
-    // so these subsume the plain ops above -- kept separate (rather than always going
-    // through this path) only so a build with an older/stripped-down <linux/futex.h> that
-    // happens to lack the _BITSET op codes can still fall back to the plain ops for
-    // callers that never pass a real bitset (see futex_wait/futex_wake below, unchanged).
+    // val3 (bitset) variants. With FUTEX_BITSET_MATCH_ANY (== futex::all_bits) they
+    // behave exactly like FUTEX_WAIT/FUTEX_WAKE, which callers without a bitset use.
     template <sharing Sharing>
     void futex_bitset( void const * const addr1, int const op, std::uint32_t const arg, std::uint32_t const bitset ) noexcept
     {

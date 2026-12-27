@@ -22,22 +22,7 @@
 #if defined( __linux )
 #include <sys/time.h>
 #include <sys/resource.h>
-#   ifdef __GLIBC__
-    // Glibc pre 2.3 does not provide the wrapper for the gettid system call
-    // https://stackoverflow.com/a/36025103
-    // https://linux.die.net/man/2/gettid
-#   include <unistd.h>
-#   include <sys/syscall.h>
-#if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic push
-#    pragma GCC diagnostic ignored "-Wattributes"
-#endif // GCC
-    __attribute__(( const, weak )) inline
-    pid_t gettid() { return static_cast< pid_t >( syscall( SYS_gettid ) ); }
-#if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic pop
-#endif // GCC
-#   endif // glibc
+#include <unistd.h> // gettid()
 #endif // __linux
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite

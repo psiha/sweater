@@ -38,6 +38,9 @@ CPMAddPackage( "gh:boostorg/core#${boost_ver}"            )
 CPMAddPackage( "gh:boostorg/preprocessor#${boost_ver}"    )
 CPMAddPackage( "gh:boostorg/predef#${boost_ver}"          ) # Boost::winapi dependency
 CPMAddPackage( "gh:boostorg/winapi#${boost_ver}"          ) # psi::err's last_win32_error (the error of a failed long task start)
+if ( CMAKE_SIZEOF_VOID_P EQUAL 4 )
+    CPMAddPackage( "gh:boostorg/align#${boost_ver}"       ) # the queue's allocations on 32 bit targets (mpmc_moodycamel.hpp)
+endif()
 
 # Unofficial psiha Boost bits.
 # Fetched explicitly (not just left to functionoid's transitive pull) and
@@ -47,7 +50,7 @@ CPMAddPackage( "gh:boostorg/winapi#${boost_ver}"          ) # psi::err's last_wi
 CPMAddPackage( "gh:psiha/build#master" ) # PSI_COLD
 CPMAddPackage( "gh:psiha/config_ex#master"   ) # BOOST_ASSUME / BOOST_NOINLINE / ...
 CPMAddPackage( "gh:psiha/err#master"       ) # fallible_result (start_long_task)
-CPMAddPackage( "gh:psiha/functionoid#29ce9b4a4140acd0507c77e8c9c8f9bb8220e5e8" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
+CPMAddPackage( "gh:psiha/functionoid#9dca576b11adfad1eb582033be2cd0f8e4f724f6" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
 
 # An aggregate Boost::boost INTERFACE target so sweater.cmake's `if ( TARGET
 # Boost::boost )` linkage resolves the same way it does inside the rama host.
@@ -55,6 +58,7 @@ if ( NOT TARGET Boost::boost )
     add_library( Boost::boost INTERFACE IMPORTED )
     target_link_libraries( Boost::boost INTERFACE
         Boost::config Boost::assert Boost::container Boost::core Boost::preprocessor Boost::winapi
+        $<TARGET_NAME_IF_EXISTS:Boost::align>
     )
     target_include_directories( Boost::boost INTERFACE "${config_ex_SOURCE_DIR}/include" )
 endif()
