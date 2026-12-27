@@ -293,15 +293,7 @@ public:
         using Functor = std::remove_reference_t<F>;
         struct future_wrapper
         {
-            // Note: Clang v8 and v9 think that result_t is unused
-        #ifdef __clang__
-        #   pragma clang diagnostic push
-        #   pragma clang diagnostic ignored "-Wunused-local-typedef"
-        #endif
             using result_t  = decltype( std::declval<Functor &>()() );
-        #ifdef __clang__
-        #   pragma clang diagnostic pop
-        #endif
             using promise_t = std::promise<result_t>;
             using future_t  = std::future <result_t>;
 
