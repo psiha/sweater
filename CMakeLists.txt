@@ -50,7 +50,7 @@ endif()
 CPMAddPackage( "gh:psiha/build#master" ) # PSI_COLD
 CPMAddPackage( "gh:psiha/config_ex#master"   ) # BOOST_ASSUME / BOOST_NOINLINE / ...
 CPMAddPackage( "gh:psiha/err#master"       ) # fallible_result (start_long_task)
-CPMAddPackage( "gh:psiha/functionoid#29ce9b4a4140acd0507c77e8c9c8f9bb8220e5e8" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
+CPMAddPackage( "gh:psiha/functionoid#9dca576b11adfad1eb582033be2cd0f8e4f724f6" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
 
 # An aggregate Boost::boost INTERFACE target so sweater.cmake's `if ( TARGET
 # Boost::boost )` linkage resolves the same way it does inside the rama host.
