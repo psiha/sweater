@@ -12,6 +12,8 @@ set( src_root "${CMAKE_CURRENT_LIST_DIR}/include/psi/sweater" )
 
 set( sweater_sources
     ${src_root}/bulk_scheduler.hpp
+    ${src_root}/cpu_sharing.cpp
+    ${src_root}/cpu_sharing.hpp
     ${src_root}/detail/config.hpp
     ${src_root}/detail/long_task_thread.hpp
     ${src_root}/detail/process_exit.hpp

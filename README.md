@@ -127,6 +127,54 @@ creating process. The kernel objects get the default security of the process
 that creates them, so the processes that share an object run as one user.
 
 
+#### Processes that share the CPUs
+
+Several processes on one machine that each have a pool start more threads than there
+are CPUs as soon as two of them spread at once. `cpu_sharing` (`cpu_sharing.hpp`)
+limits that: every process publishes how many spreads it has open and how many helpers
+they may have, and a new spread asks only for the helpers that the other processes
+leave, or for an equal share of the CPUs if that is more. A process whose neighbours
+have no spread open is not limited.
+
+The program supplies three things: a `cpu_sharing::shared_counts` in memory that all
+the processes map (memory filled with zeros is ready for use), an entry in it that this
+process alone owns, and a function that clears the entry of a process that has ended.
+The library opens no file and starts no timer. A spread that would get fewer helpers than
+it wants calls the function, for one process after the other until it comes to one that is
+still there, and the next such spread goes on from there: a process that was killed soon
+limits nobody. A file lock per entry, held by its owner, is enough for that function:
+
+```cpp
+struct sharing final : cpu_sharing
+{
+    // the program already holds the lock of its own entry
+    explicit sharing( program_state & p ) : cpu_sharing{ p.counts, p.own_entry, p.cpus }, program{ p } {}
+
+    void clear_if_ended( std::uint32_t const entry ) noexcept override
+    {
+        if ( ::flock( program.lock_files[ entry ], LOCK_EX | LOCK_NB ) != 0 )
+            return; // its owner lives
+        program.counts.entries[ entry ].open_spreads = 0; // before a new owner can get the lock
+        ::flock( program.lock_files[ entry ], LOCK_UN );
+    }
+
+    program_state & program;
+};
+
+sharing shared{ program };
+shop.share_cpus( &shared );
+// ...
+shop.share_cpus( nullptr ); // the object and the counts can go once the spreads started before this have ended
+```
+
+A lock belongs to the open file. Every process therefore has to open the lock files
+itself (a forked child shares those of its parent), and the program must not use the open
+files of `clear_if_ended()` for anything else: the library calls it on one thread at a
+time because two threads with one open file would both get the lock. Only the generic pool
+can be limited this way, not the pools of Windows and Apple's systems. A pool that shares
+nothing pays one load and a few predictable branches per spread.
+
+
 #### Testing
 
 CI (`.github/workflows`) builds and runs the full test suite on every push/PR across
@@ -218,6 +266,10 @@ Current test targets (`test/`, GoogleTest):
   single free worker joins a spread started from a held one; spreads from outside the
   pool and spreads from its workers running at the same time each run every iteration
   exactly once.
+- `sweater_cpu_sharing_test` — `cpu_sharing` (built where the generic pool is the library's
+  implementation): the rule as a table, that every kind of spread is counted while it runs
+  and not after it, and, on Linux, a second process that is killed inside a spread, stopped,
+  or replaced by a new owner of its entry.
 - `sweater_libuv_test` — optional, only built when libuv headers/library are found.
 
 **The iterations of `spread_the_sweat` do not all run on the calling thread — also

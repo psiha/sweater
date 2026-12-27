@@ -90,6 +90,9 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
+    # Processes that share the CPUs: the test starts, stops and kills children.
+    sweater_add_test( sweater_cpu_sharing_test     cpu_sharing_test.cpp     )
+    set_tests_properties( sweater_cpu_sharing_test PROPERTIES TIMEOUT 300 )
 endif()
 
 # Outcome's coroutine tasks and block_on() on the shop that the build selects

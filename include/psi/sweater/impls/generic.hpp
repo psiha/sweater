@@ -19,6 +19,7 @@
 
 #include "../queues/mpmc_moodycamel.hpp"
 #include "../coroutine_awaiters.hpp"
+#include "../cpu_sharing.hpp"
 #include "../dispatch_tracking.hpp"
 #include "../detail/long_task_thread.hpp"
 #include "../threading/future.hpp"
@@ -498,6 +499,12 @@ public:
 
     std::uint32_t number_of_items() const noexcept;
 
+    /// The spreads that start from now on leave CPUs to the other processes
+    /// that share them (see cpu_sharing.hpp) or, given a nullptr, no longer do.
+    /// \pre The object and its counts outlive every spread that started while
+    /// the shop had them, awaited ones that have not been resumed included.
+    void share_cpus( cpu_sharing * const p_sharing ) noexcept { p_cpu_sharing_.store( p_sharing, std::memory_order_release ); }
+
 private:
     void create_pool( hardware_concurrency_t size );
 
@@ -532,6 +539,16 @@ private:
     ) noexcept;
 
     spread_slot * take_slot( bool caller_is_worker ) noexcept;
+
+    // How many helpers a spread asks for and the slot through which they join
+    // it: neither if it runs on its caller alone.
+    struct spread_setup
+    {
+        spread_slot               * p_slot ;
+        hardware_concurrency_t      helpers;
+        cpu_sharing::counted_spread counted;
+    }; // struct spread_setup
+    spread_setup set_up_spread( iterations_t iterations, iterations_t parallelizable_iterations_count, bool awaited ) noexcept;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // A waiting caller runs pieces of spreads nested in its own (generic.cpp).
     bool leapfrog( spread_slot const & waiting ) noexcept;
@@ -548,6 +565,7 @@ private:
 
         shop        * pool;
         spread_slot * p_slot{ nullptr }; // none: the spread ran on the awaiting thread alone, without a suspension
+        cpu_sharing::counted_spread counted{};
         iterations_t  iterations;
         iterations_t  parallelizable_iterations_count;
         alignas( spread_work_template_t ) std::byte piece [ sizeof( spread_work_template_t ) ];
@@ -878,7 +896,8 @@ private:
     // in generic.cpp): allocated with the pool, so they outlive every queue
     // entry that names one (the pool drains its queue before it frees them).
     std::unique_ptr<spread_slot[]> slots_;
-    std::uint32_t                  slot_count_{ 0 };
+    std::uint32_t                  slot_count_   { 0       };
+    std::atomic<cpu_sharing *>     p_cpu_sharing_{ nullptr };
     // For the last-resort drain of the queue (see stop_and_destroy_pool()).
     my_queue::consumer_token_t consumer_token_;
 

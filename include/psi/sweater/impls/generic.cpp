@@ -1495,35 +1495,54 @@ shop::spread_slot * shop::take_slot( [[ maybe_unused ]] bool const caller_is_wor
     return nullptr;
 }
 
-BOOST_NOINLINE
-bool shop::spread_with_helpers
-(
-    spread_work_template_t const &       work_part_template,
-    iterations_t                   const iterations,
-    iterations_t                         parallelizable_iterations_count,
-    bool                           const caller_is_worker
-) noexcept
+shop::spread_setup shop::set_up_spread( iterations_t const iterations, iterations_t parallelizable_iterations_count, bool const awaited ) noexcept
 {
 #if !PSI_SWEATER_USE_PARALLELIZATION_COST
     parallelizable_iterations_count = 1;
 #endif // PSI_SWEATER_USE_PARALLELIZATION_COST
 
-    auto const worker_threads{ static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
-    auto const other_workers { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
-    auto const parts         { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
+    auto const caller_is_worker{ this_threads_shop == this };
+    auto const worker_threads  { static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
+    auto const other_workers   { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
+    auto const parts           { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
     // No limit on what a spread may leave queued is needed: one ticket per
     // slot, one invite per idle worker. The seats stay as many as the helpers
     // asked for until the last piece is claimed: lowering them as pieces are
     // claimed makes small spreads slower (see docs/spread.md).
-    auto const wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+    auto       helpers         { static_cast<hardware_concurrency_t>( parts - 1 ) };
+    auto const p_sharing       { helpers ? p_cpu_sharing_.load( std::memory_order_acquire ) : nullptr };
+    if ( p_sharing ) [[ unlikely ]]
+        helpers = p_sharing->allowed_helpers( helpers );
 
     static_assert( !work_t::requires_allocation<spread_slot::entry>, "an entry is queued without an allocation" );
-    auto const p_slot{ wanted ? take_slot( caller_is_worker ) : nullptr };
+    auto const p_slot{ helpers ? take_slot( caller_is_worker && !awaited ) : nullptr };
+    if ( helpers && !p_slot )
+    {
+        events::spread_without_slot( iterations );
+        helpers = 0;
+    }
+    if ( !p_sharing ) [[ likely ]]
+        return { p_slot, helpers, {} };
+    // Counted also when the limit leaves it no helpers: the other processes
+    // would otherwise take this one for a process without spreads.
+    auto const p_enclosing{ spread_slot::running_in };
+    return { p_slot, helpers, p_sharing->open( helpers, p_enclosing && ( p_enclosing->p_parent == this ) ) };
+}
+
+BOOST_NOINLINE
+bool shop::spread_with_helpers
+(
+    spread_work_template_t const &       work_part_template,
+    iterations_t                   const iterations,
+    iterations_t                   const parallelizable_iterations_count,
+    bool                           const caller_is_worker
+) noexcept
+{
+    auto const [ p_slot, wanted, counted ]{ set_up_spread( iterations, parallelizable_iterations_count, false ) };
     if ( !p_slot )
     {
-        if ( wanted )
-            events::spread_without_slot( iterations );
         perform_caller_work( iterations, work_part_template );
+        counted.close();
         return true;
     }
     auto &     slot     { *p_slot };
@@ -1563,6 +1582,7 @@ bool shop::spread_with_helpers
     events::caller_join_begin( !caller_is_worker );
     slot.wait_for_helpers( caller_is_worker );
     events::caller_join_end();
+    counted.close();
     if ( nested_bit )
         p_enclosing->p_spread->nested.fetch_and( ~nested_bit, std::memory_order_relaxed );
     auto const helpers{ spread.helpers.load( std::memory_order_relaxed ) };
@@ -1598,22 +1618,11 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     auto const   iterations        { state.iterations };
     events::spread_begin( iterations );
 
-    [[ maybe_unused ]] auto parallelizable_iterations_count{ state.parallelizable_iterations_count };
-#if !PSI_SWEATER_USE_PARALLELIZATION_COST
-    parallelizable_iterations_count = 1;
-#endif // PSI_SWEATER_USE_PARALLELIZATION_COST
-    auto const caller_is_worker{ this_threads_shop == this };
-    auto const worker_threads  { static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
-    auto const other_workers   { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
-    auto const parts           { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
-    auto const wanted          { static_cast<hardware_concurrency_t>( parts - 1 ) };
-
-    auto const p_slot{ wanted ? take_slot( false ) : nullptr };
-    state.p_slot = p_slot;
+    auto const [ p_slot, wanted, counted ]{ set_up_spread( iterations, state.parallelizable_iterations_count, true ) };
+    state.p_slot  = p_slot ;
+    state.counted = counted;
     if ( !p_slot )
     {
-        if ( wanted )
-            events::spread_without_slot( iterations );
         perform_caller_work( iterations, work_part_template );
         return false;
     }
@@ -1641,6 +1650,7 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 {
     if ( !state.iterations )
         return;
+    state.counted.close();
     if ( !state.p_slot )
     {
         events::spread_end( 0, true );
