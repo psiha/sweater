@@ -29,9 +29,13 @@
 #    pragma warning( disable : 4127 ) // Conditional expression is constant @ concurrentqueue.h 775
 #endif // _MSC_VER
 #include <concurrentqueue/concurrentqueue.h>
-#ifdef MSC_VER
+#ifdef _MSC_VER
 #   pragma warning( pop )
-#endif // MSC_VER
+#endif // _MSC_VER
+
+#ifndef PSI_SWEATER_AUX_ALIGNED_MALLOC
+#include <boost/align/aligned_alloc.hpp>
+#endif // PSI_SWEATER_AUX_ALIGNED_MALLOC
 
 #include <cstdint>
 #include <type_traits>

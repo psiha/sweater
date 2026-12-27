@@ -38,6 +38,9 @@ CPMAddPackage( "gh:boostorg/core#${boost_ver}"            )
 CPMAddPackage( "gh:boostorg/preprocessor#${boost_ver}"    )
 CPMAddPackage( "gh:boostorg/predef#${boost_ver}"          ) # Boost::winapi dependency
 CPMAddPackage( "gh:boostorg/winapi#${boost_ver}"          ) # psi::err's last_win32_error (the error of a failed long task start)
+if ( CMAKE_SIZEOF_VOID_P EQUAL 4 )
+    CPMAddPackage( "gh:boostorg/align#${boost_ver}"       ) # the queue's allocations on 32 bit targets (mpmc_moodycamel.hpp)
+endif()
 
 # Unofficial psiha Boost bits.
 # Fetched explicitly (not just left to functionoid's transitive pull) and
@@ -55,6 +58,7 @@ if ( NOT TARGET Boost::boost )
     add_library( Boost::boost INTERFACE IMPORTED )
     target_link_libraries( Boost::boost INTERFACE
         Boost::config Boost::assert Boost::container Boost::core Boost::preprocessor Boost::winapi
+        $<TARGET_NAME_IF_EXISTS:Boost::align>
     )
     target_include_directories( Boost::boost INTERFACE "${config_ex_SOURCE_DIR}/include" )
 endif()
