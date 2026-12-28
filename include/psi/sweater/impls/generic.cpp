@@ -1317,34 +1317,36 @@ void shop::create_pool( hardware_concurrency_t const size )
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
     pool_.resize( size );
 #else
-    auto p_workers( std::make_unique<worker_thread[]>( size ) );
-    pool_ = { p_workers.get(), size };
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-
+    pool_ = { new worker_thread[ size ], size };
+#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
+    BOOST_TRY
+    {
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
-    idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
+        idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
 #   endif // EWS
-    if ( size )
-    {
-        auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
-        slots_      = std::make_unique<spread_slot[]>( slot_count );
-        slot_count_ = slot_count;
-        for ( std::uint32_t slot{ 0 }; slot < slot_count_; ++slot )
-            slots_[ slot ].p_parent = this;
+        if ( size )
+        {
+            auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
+            slots_      = std::make_unique<spread_slot[]>( slot_count );
+            slot_count_ = slot_count;
+            for ( std::uint32_t slot{ 0 }; slot < slot_count_; ++slot )
+                slots_[ slot ].p_parent = this;
+        }
+        for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
+        {
+#       if PSI_SWEATER_EXACT_WORKER_SELECTION
+            pool_[ worker_index ].token_.emplace( queue_.producer_token() );
+#       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
+            pool_[ worker_index ] = worker_loop( worker_index );
+        }
     }
-    for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
+    BOOST_CATCH( ... ) // no memory, or a thread could not be started: the workers before it already run
     {
-#   if PSI_SWEATER_EXACT_WORKER_SELECTION
-        pool_[ worker_index ].token_.emplace( queue_.producer_token() );
-#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
-        pool_[ worker_index ] = worker_loop( worker_index );
+        stop_and_destroy_pool();
+        BOOST_RETHROW
     }
-#if !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    p_workers.release();
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    std::atomic_thread_fence( std::memory_order_seq_cst );
+    BOOST_CATCH_END
 }
-
 
 PSI_COLD
 void shop::stop_and_destroy_pool() noexcept
@@ -1352,7 +1354,10 @@ void shop::stop_and_destroy_pool() noexcept
     brexit_.store( true, std::memory_order_relaxed );
     wake_all_workers();
     for ( auto & worker : pool_ )
-        worker.join();
+    {
+        if ( worker.joinable() ) // not after a failure in create_pool()
+            worker.join();
+    }
     // Whatever the workers left queued (they do not stop before the queue is
     // empty, this is the backstop) is run here: in particular, the entries
     // for spreads look at their slots, which are freed only after that.
