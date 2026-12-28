@@ -923,12 +923,11 @@ void shop::spread_slot::spinner_entry::operator()() noexcept
 
 // A worker's spreads take the worker's slots, one per level of nesting
 // (frames nest, so the one at the thread's depth is free); every other caller
-// takes one of the shared slots, looking at a few only, starting at one picked
-// by its thread and its depth: each look is a cache line that other callers
-// may be changing. A spread that finds no slot runs on its caller alone.
+// takes one of the shared slots. It starts to look at one picked by its thread
+// and its depth, as each look is a cache line that other callers may be
+// changing. A spread that finds no slot runs on its caller alone.
 static constexpr std::uint32_t spread_slots_per_worker       {  4 };
 static constexpr std::uint32_t spread_slots_for_other_threads{ 64 };
-static constexpr std::uint32_t spread_slots_looked_at        {  8 };
 
 auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_worker_index ) noexcept
 {
@@ -1458,7 +1457,7 @@ shop::spread_slot * shop::take_slot( [[ maybe_unused ]] bool const caller_is_wor
     // No counter shared by the callers: the address of a thread-local, hashed,
     // so that the spreads of one thread keep finding the same slot.
     auto const first{ static_cast<std::uint32_t>( ( ( reinterpret_cast<std::uintptr_t>( &this_threads_spread_depth ) >> 6 ) * 0x9E3779B1U ) >> 8 ) + depth };
-    for ( std::uint32_t tried{ 0 }; tried < spread_slots_looked_at; ++tried )
+    for ( std::uint32_t tried{ 0 }; tried < spread_slots_for_other_threads; ++tried )
     {
         auto & slot{ shared[ ( first + tried ) % spread_slots_for_other_threads ] };
         if ( slot.take() )

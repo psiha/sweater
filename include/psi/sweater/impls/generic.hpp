@@ -221,6 +221,9 @@ public:
     /// lvalue and moved into the awaiter otherwise.
     /// \note After the co_await the coroutine may run on another thread (see
     /// schedule()). The rules of spread_the_sweat() for <VAR>work</VAR> apply.
+    /// \note The workers take part in at most 64 awaited spreads of a shop at a
+    /// time. The spreads of threads outside the pool count among these 64. One
+    /// that starts while 64 are open runs on its thread alone.
     template <typename F>
     [[ nodiscard ]] spread_awaiter<F> spread_async( iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count = 1 ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {

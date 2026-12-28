@@ -918,6 +918,70 @@ TEST( NestedSpread, MoreOutsideThreadsThanSharedSlotsSpreadToo )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
+#if SWEATER_TEST_OVERRIDES_EVENTS
+namespace
+{
+    // Opens awaited spreads on one thread, each in a chunk of the one before,
+    // and holds the worker that joins until the last spread, which can be a
+    // blocking one, has started.
+    struct open_awaited_spreads
+    {
+        shop &                work_shop;
+        unsigned const        awaited;
+        bool const            then_a_blocking_one;
+        std::thread::id const opener  { std::this_thread::get_id() };
+        std::atomic<bool>     all_open{ false };
+        std::atomic<unsigned> ended   { 0     };
+
+        test::detached open( unsigned const spreads_open )
+        {
+            auto first{ true }; // only the opener uses it
+            co_await work_shop.spread_async( 2, [ &, spreads_open ]( std::uint32_t, std::uint32_t ) noexcept
+            {
+                if ( ( std::this_thread::get_id() == opener ) && std::exchange( first, false ) )
+                {
+                    if ( spreads_open + 1 < awaited )
+                        open( spreads_open + 1 );
+                    else
+                    {
+                        if ( then_a_blocking_one )
+                            work_shop.spread_the_sweat( 2, []( std::uint32_t, std::uint32_t ) noexcept {} );
+                        all_open = true;
+                    }
+                }
+                wait_for( [ & ] { return all_open.load(); } );
+            } );
+            ++ended;
+        }
+    }; // struct open_awaited_spreads
+} // anonymous namespace
+
+// Awaited spreads, and the blocking ones of threads outside the pool, take a
+// shared slot. All 64 of them can be used, also by one thread.
+TEST( NestedSpread, OneThreadFindsEverySharedSlot )
+{
+    shop work_shop;
+    if ( worker_threads( work_shop ) < 1 )
+        GTEST_SKIP() << "needs a worker thread";
+    // One worker, which one chunk holds: the opener gets a chunk of every spread.
+    work_shop.set_max_allowed_threads( 1 + PSI_SWEATER_USE_CALLER_THREAD );
+
+    for ( auto const last_one_blocks : { false, true } )
+    {
+        for ( auto const count : { 64U, 65U } )
+        {
+            auto const without_slot_before{ test_events::spreads_without_slot.load() };
+            auto const awaited{ count - last_one_blocks };
+            open_awaited_spreads spreads{ work_shop, awaited, last_one_blocks };
+            spreads.open( 0 );
+            ASSERT_TRUE( wait_for( [ & ] { return spreads.ended.load() == awaited; } ) );
+            EXPECT_EQ( test_events::spreads_without_slot.load() - without_slot_before, count - 64U ) << count << " spreads" << ( last_one_blocks ? ", the last one blocking" : "" );
+            ASSERT_TRUE( settles( work_shop ) );
+        }
+    }
+}
+#endif // SWEATER_TEST_OVERRIDES_EVENTS
+
 // Threads that keep spreading while every worker is held leave at most one
 // queue entry each behind (the ticket of the slot they spread in, see
 // spread_slot in generic.cpp), however many spreads they make, and the shop
