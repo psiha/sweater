@@ -260,6 +260,9 @@ endif()
 add_library( psi_sweater STATIC ${sweater_sources} )
 add_library( psi::sweater ALIAS psi_sweater )
 
+# The headers need C++20. A consumer that sets a later standard keeps it.
+target_compile_features( psi_sweater PUBLIC cxx_std_20 )
+
 # Strict warnings, warnings as errors. A warning in a sweater header shows up in
 # the build of every project that includes it, so the library's own build, tests
 # included, is the first place that must reject one. On by default only when
