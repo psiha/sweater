@@ -90,6 +90,10 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
+    if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test refuse memory to the pool's queues
+        sweater_add_test( sweater_refused_work_test refused_work_test.cpp )
+        target_link_options( sweater_refused_work_test PRIVATE -Wl,--wrap=malloc )
+    endif()
 endif()
 
 # Spreads that leave CPUs to others (cpu_sharing.hpp, machine_load.hpp), only built with the options.

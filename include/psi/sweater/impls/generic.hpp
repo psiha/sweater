@@ -659,7 +659,7 @@ private:
             if ( PSI_UNLIKELY( this->pool_.empty() ) )
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
-            return this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+            return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
         else
         {
@@ -704,8 +704,20 @@ private:
             if ( PSI_UNLIKELY( this->pool_.empty() ) )
                 return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
-            return this->enqueue_fire( self_destructed_work{ std::forward<Args>( args )... } );
+            return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
+    }
+
+    // The queue takes the item only when it has the memory for it. The item's
+    // destructor does nothing, so a refused one has to be told to destroy its work.
+    template <typename Work>
+    bool enqueue_or_discard( Work && work ) noexcept( std::is_nothrow_move_constructible_v<Work> )
+    {
+        work_t item{ std::move( work ) };
+        if ( this->enqueue_fire( std::move( item ) ) ) [[ likely ]]
+            return true;
+        item.template target_as<Work>().discard();
+        return false;
     }
 
     // A parallelism of one leaves the pool empty (the caller of a spread is the
