@@ -28,6 +28,7 @@
 
 #include <boost/assert.hpp>
 #include <boost/core/no_exceptions_support.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -136,7 +137,8 @@ public:
         // ...so we make it 4 (to be turned into a parameter if needed later)
         // but not larger (or simply <VAR>iterations</VAR>) to also mitigate
         // GCD (internal dispatch_apply loop) overheads.
-        auto const number_of_chunks{ static_cast<iterations_t>( 4 * thrd_lite::hardware_concurrency_max ) };
+        // The index of a chunk has the type of a CPU count.
+        iterations_t const number_of_chunks{ thrd_lite::to_hardware_concurrency( 4U * thrd_lite::hardware_concurrency_max ) };
         auto /*const*/ worker
         {
             [

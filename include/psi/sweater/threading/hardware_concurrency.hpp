@@ -41,6 +41,7 @@
 #   endif // platform
 #endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -76,6 +77,13 @@ inline constexpr std::size_t destructive_interference_size
      64
 #endif
 };
+
+// A CPU count in the type of the pool's worker indices, at most its largest value
+// (cutting off the upper bits would make no CPUs of 256 where the type has 8 bits).
+constexpr hardware_concurrency_t to_hardware_concurrency( unsigned const cpus ) noexcept
+{
+    return static_cast<hardware_concurrency_t>( std::min<unsigned>( cpus, std::numeric_limits<hardware_concurrency_t>::max() ) );
+}
 
 hardware_concurrency_t hardware_concurrency_current() noexcept;
 hardware_concurrency_t get_hardware_concurrency_max() noexcept;

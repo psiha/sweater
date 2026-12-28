@@ -512,7 +512,7 @@ hardware_concurrency_t get_hardware_concurrency_max() noexcept
             // of all CPUs when there is no Docker CPU quota in place.
             auto const machine{ machine_cpu_count() };
             auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( machine, round_cpus( docker_quota ) ) : machine };
-            return static_cast<hardware_concurrency_t>( restrict_to_affinity( limited ) );
+            return to_hardware_concurrency( restrict_to_affinity( limited ) );
         }()
     };
     return value;
@@ -523,7 +523,7 @@ hardware_concurrency_t hardware_concurrency_current() noexcept
     // As in the max getter: a quota above the CPU count does not add CPUs.
     auto const online { static_cast<unsigned>( get_nprocs() ) };
     auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( online, round_cpus( docker_quota ) ) : online };
-    return static_cast<hardware_concurrency_t>( restrict_to_affinity( limited ) );
+    return to_hardware_concurrency( restrict_to_affinity( limited ) );
 }
 
 #else // generic/standard impl
@@ -533,13 +533,13 @@ hardware_concurrency_t hardware_concurrency_current() noexcept
 // this process may run on (affinity mask / cpuset), never below 1.
 hardware_concurrency_t get_hardware_concurrency_max() noexcept
 {
-    static auto const value{ static_cast<hardware_concurrency_t>( restrict_to_affinity( machine_cpu_count() ) ) };
+    static auto const value{ to_hardware_concurrency( restrict_to_affinity( machine_cpu_count() ) ) };
     return value;
 }
 
 hardware_concurrency_t hardware_concurrency_current() noexcept
 {
-    return static_cast<hardware_concurrency_t>
+    return to_hardware_concurrency
     (
         restrict_to_affinity
         (
