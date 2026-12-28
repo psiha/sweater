@@ -38,6 +38,7 @@
 #include "mutex_test_traits.hpp"
 
 #include <psi/sweater/threading/futex_rw_mutex.hpp>
+#include <psi/sweater/threading/mutex.hpp>
 #include <psi/sweater/threading/rrw_mutex.hpp>
 #include <psi/sweater/threading/rw_mutex.hpp>
 
@@ -46,6 +47,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
@@ -517,6 +519,62 @@ TYPED_TEST( GuardContract, MovedFromGuardDoesNotRelease )
     EXPECT_TRUE( m.try_acquire_rw() );
     m.release_rw();
 }
+
+// A guard that is assigned releases the lock that it held, and an assignment to
+// itself changes nothing.
+TYPED_TEST( GuardContract, AssignedGuards )
+{
+    TypeParam first;
+    TypeParam second;
+    {
+        basic_ro_lock<TypeParam> guard{ first };
+        auto & same{ guard };
+        guard = std::move( same );
+        EXPECT_FALSE( first.try_acquire_rw() ); // still held
+        guard = basic_ro_lock<TypeParam>{ second };
+        EXPECT_FALSE( first .is_locked     () );
+        EXPECT_FALSE( second.try_acquire_rw() );
+    }
+    EXPECT_FALSE( second.is_locked() );
+    {
+        rw_lock guard{ first };
+        auto & same{ guard };
+        guard = std::move( same );
+        EXPECT_TRUE( first.is_locked() );
+        guard = rw_lock{ second };
+        EXPECT_FALSE( first .is_locked() );
+        EXPECT_TRUE ( second.is_locked() );
+    }
+    EXPECT_FALSE( second.is_locked() );
+}
+
+#ifndef NDEBUG
+// The debug checks of mistakes that hang or corrupt otherwise.
+TEST( MutexDeathTest, ALockedMutexCannotBeCopied )
+{
+    auto const locked_copy{ []
+    {
+        mutex original;
+        original.lock();
+        mutex const copy{ original };
+    } };
+    EXPECT_DEATH( locked_copy(), "dormant" );
+}
+
+#ifdef _WIN32 // the others do not know who holds the write side
+TEST( MutexDeathTest, AWriterThatTriedCannotLockAgain )
+{
+    auto const locks_twice{ []
+    {
+        std::thread{ [] { std::this_thread::sleep_for( std::chrono::seconds{ 20 } ); std::_Exit( 0 ); } }.detach(); // the failure is a hang
+        rw_mutex m;
+        if ( m.try_acquire_rw() )
+            m.acquire_ro();
+    } };
+    EXPECT_DEATH( locks_twice(), "active_writer_" );
+}
+#endif // _WIN32
+#endif // !NDEBUG
 
 //==============================================================================
 // The per-thread record of read holds (read_recursion_registry.hpp), which

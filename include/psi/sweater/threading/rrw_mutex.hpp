@@ -162,7 +162,6 @@ public:
 
     bool try_acquire_ro() PSI_NOEXCEPT_EXCEPT_BADALLOC
     {
-        verify_deadlock();
         if ( registry().bump_if_held( this ) ) // reentrant try: already held -> succeed
         {
             return true;
