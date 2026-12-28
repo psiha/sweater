@@ -35,7 +35,7 @@ namespace psi::sweater::generic
 
 // Where the shop's events are weak symbols (see generic.cpp), the tests
 // override some of them to count what the shop did.
-#if defined( __GNUC__ )
+#if PSI_SWEATER_HAS_WORKER_INIT_HOOK
 #   define SWEATER_TEST_OVERRIDES_EVENTS 1
 namespace test_events
 {
@@ -76,57 +76,45 @@ namespace test_events
     }; // struct entry_stops
     std::atomic<entry_stops *> stops{ nullptr };
 } // namespace test_events
-namespace events
+// By their qualified names, so that each has to be one that the header declares.
+void events::spread_leapfrog    (                                         ) noexcept { ++test_events::leapfrogs; }
+
+void events::alone_claims_decided( std::chrono::nanoseconds /*alone_for*/, bool const larger_claims ) noexcept
 {
-    void spread_without_slot( std::uint32_t          iterations   ) noexcept;
-    void worker_sleep_end   ( hardware_concurrency_t worker_index ) noexcept;
-    void spread_invite      ( hardware_concurrency_t workers      ) noexcept;
-    void alone_claims_decided( std::chrono::nanoseconds alone_for, bool larger_claims ) noexcept;
-    void spread_leapfrog    (                                     ) noexcept;
-    void worker_sleep_begin ( hardware_concurrency_t worker_index ) noexcept;
-    void worker_work_begin  ( hardware_concurrency_t worker_index ) noexcept;
-    void spread_entry_enters( bool                   invited      ) noexcept;
-
-    void spread_leapfrog    (                                         ) noexcept { ++test_events::leapfrogs; }
-
-    void alone_claims_decided( std::chrono::nanoseconds /*alone_for*/, bool const larger_claims ) noexcept
-    {
-        test_events::larger_claims_decided = true;
-        test_events::larger_claims         = larger_claims;
-    }
-    void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
-    using test::wait_for;
-    void worker_sleep_begin ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::asleep              .fetch_add( 1, std::memory_order_acq_rel ); }
-    void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept
-    {
-        test_events::asleep      .fetch_sub( 1, std::memory_order_acq_rel );
-        test_events::worker_wakes.fetch_add( 1, std::memory_order_relaxed );
-        wait_for( [] { return !test_events::hold_woken.load( std::memory_order_acquire ); } );
-    }
-    void worker_work_begin  ( hardware_concurrency_t /*worker_index*/ ) noexcept
-    {
-        test_events::invites_sent_before_item = test_events::invites_sent;
-        if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
-            stops->item_taken();
-    }
-    void spread_entry_enters( bool const invited                      ) noexcept
-    {
-        if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
-            stops->before_enters( invited );
-    }
-    void spread_invite      ( hardware_concurrency_t workers          ) noexcept
-    {
-        ++test_events::invites_sent;
-        test_events::workers_invited = workers;
-        if ( test_events::let_through || !test_events::hold_inviters.load( std::memory_order_acquire ) )
-            return;
-        test_events::held.fetch_add( 1, std::memory_order_acq_rel );
-        auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for };
-        while ( test_events::hold_inviters.load( std::memory_order_acquire ) && ( std::chrono::steady_clock::now() < deadline ) )
-            std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
-        test_events::held.fetch_sub( 1, std::memory_order_acq_rel );
-    }
-} // namespace events
+    test_events::larger_claims_decided = true;
+    test_events::larger_claims         = larger_claims;
+}
+void events::spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
+void events::worker_sleep_begin ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::asleep              .fetch_add( 1, std::memory_order_acq_rel ); }
+void events::worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept
+{
+    test_events::asleep      .fetch_sub( 1, std::memory_order_acq_rel );
+    test_events::worker_wakes.fetch_add( 1, std::memory_order_relaxed );
+    test::wait_for( [] { return !test_events::hold_woken.load( std::memory_order_acquire ); } );
+}
+void events::worker_work_begin  ( hardware_concurrency_t /*worker_index*/ ) noexcept
+{
+    test_events::invites_sent_before_item = test_events::invites_sent;
+    if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
+        stops->item_taken();
+}
+void events::spread_entry_enters( bool const invited                      ) noexcept
+{
+    if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
+        stops->before_enters( invited );
+}
+void events::spread_invite      ( hardware_concurrency_t workers          ) noexcept
+{
+    ++test_events::invites_sent;
+    test_events::workers_invited = workers;
+    if ( test_events::let_through || !test_events::hold_inviters.load( std::memory_order_acquire ) )
+        return;
+    test_events::held.fetch_add( 1, std::memory_order_acq_rel );
+    auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for };
+    while ( test_events::hold_inviters.load( std::memory_order_acquire ) && ( std::chrono::steady_clock::now() < deadline ) )
+        std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
+    test_events::held.fetch_sub( 1, std::memory_order_acq_rel );
+}
 #else
 #   define SWEATER_TEST_OVERRIDES_EVENTS 0
 #endif

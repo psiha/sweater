@@ -47,7 +47,7 @@ namespace psi::sweater::generic
 #pragma clang diagnostic ignored "-Wunknown-attributes"
 #endif // clang
 
-namespace events
+namespace events // see generic.hpp
 {
 #if defined( __GNUC__ )
 #   define WEAK __attribute__(( weak ))
@@ -1364,9 +1364,10 @@ void shop::stop_and_destroy_pool() noexcept
         if ( worker.joinable() ) // not after a failure in create_pool()
             worker.join();
     }
-    // Whatever the workers left queued (they do not stop before the queue is
-    // empty, this is the backstop) is run here: in particular, the entries
-    // for spreads look at their slots, which are freed only after that.
+    // A worker stops when the queue looks empty to it, which it can do for a
+    // moment while others take from it. What is left is run here, on this
+    // thread: in particular, the entries for spreads look at their slots, which
+    // are freed only after that.
     {
         work_t work;
         while ( queue_.dequeue( work, consumer_token_ ) )

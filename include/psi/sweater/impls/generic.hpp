@@ -45,6 +45,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
@@ -61,12 +62,17 @@
 #include <variant>
 //------------------------------------------------------------------------------
 
-// This impl owns its worker threads and so offers a per-worker thread-init hook
-// (events::worker_thread_init, a weak no-op a consumer may override with a
-// strong definition — same mechanism as the other generic-impl event hooks).
+// This impl owns its worker threads and so offers a per-worker thread-init hook:
+// events::worker_thread_init(), which a program can replace like the other event
+// functions (see namespace events below). 0 where it cannot, with MSVC and
+// clang-cl: those have no weak definitions, and a second one does not link.
 // Impls that run on OS-managed threads we do not create (apple/GCD, windows
 // thread pool) do not define this — callers must do per-task init there.
-#define PSI_SWEATER_HAS_WORKER_INIT_HOOK 1
+#ifdef __GNUC__
+#   define PSI_SWEATER_HAS_WORKER_INIT_HOOK 1
+#else
+#   define PSI_SWEATER_HAS_WORKER_INIT_HOOK 0
+#endif // __GNUC__
 
 //------------------------------------------------------------------------------
 namespace psi::sweater::queues { template <typename Work> class mpmc_moodycamel; }
@@ -852,9 +858,11 @@ private:
     // the set is not touched while a worker has items to run. By the idle
     // pairing (see fence_after_rmw() in generic.cpp) either the worker sees a
     // queued item or its producer sees the worker (and claims and signals it).
-    // A worker never sleeps (or exits) while the queue has items either, so an
-    // item that a dequeue spuriously reports as missing (concurrent dequeues
-    // in progress make the queue look empty for a moment) is still found.
+    // A worker never sleeps while the queue has items either, so an item that a
+    // dequeue spuriously reports as missing (concurrent dequeues in progress
+    // make the queue look empty for a moment) is still found. A worker that is
+    // told to stop exits without that second look: stop_and_destroy_pool() runs
+    // what is left.
     // What the set cannot say is that a worker that is not in it runs an
     // item: executing_ does (see enqueue_on()).
     void set_idle             ( hardware_concurrency_t worker_index ) noexcept; // followed by a fence
@@ -993,16 +1001,41 @@ private:
     async_spread state_;
 }; // class shop::spread_awaiter
 
+/// The pool calls these functions on the thread that the event happens on. They
+/// do nothing, and where PSI_SWEATER_HAS_WORKER_INIT_HOOK is 1 they are weak
+/// symbols (see generic.cpp) that a program can replace with its own definition.
+/// Define them with their qualified name,
+/// `void psi::sweater::generic::events::spread_begin( std::uint32_t ) noexcept {}`:
+/// one whose parameters are not those declared here then does not compile.
+/// Without exact worker selection every worker index is -1.
 namespace events
 {
-    /// Invoked once on each pool worker thread, on that thread, just before it
-    /// begins processing work. A weak no-op by default (defined in generic.cpp,
-    /// like the instrumentation hooks alongside it); a consumer may override it
-    /// with a strong definition to perform per-thread initialisation the pool
-    /// is unaware of — e.g. mimalloc's mi_thread_init() so a worker whose first
-    /// allocation is an in-place realloc does not dereference a not-yet-
-    /// initialised (NULL) thread heap.
-    void worker_thread_init( hardware_concurrency_t worker_index ) noexcept;
+    /// Invoked once on each pool worker thread just before it begins processing
+    /// work, for per-thread initialisation the pool is unaware of — e.g.
+    /// mimalloc's mi_thread_init() so a worker whose first allocation is an
+    /// in-place realloc does not dereference a not-yet-initialised (NULL) thread
+    /// heap.
+    void worker_thread_init     ( hardware_concurrency_t worker_index                                       ) noexcept;
+
+    void worker_work_begin      ( hardware_concurrency_t worker_index                                       ) noexcept; ///< takes a queued item: fired work, or a ticket or an invite of a spread
+    void worker_work_end        ( hardware_concurrency_t worker_index                                       ) noexcept;
+    void worker_sleep_begin     ( hardware_concurrency_t worker_index                                       ) noexcept;
+    void worker_sleep_end       ( hardware_concurrency_t worker_index                                       ) noexcept;
+
+    void spread_begin           ( std::uint32_t iterations                                                  ) noexcept;
+    void spread_preexisting_work( hardware_concurrency_t items_in_shop                                      ) noexcept; ///< a thread outside the pool spreads while the shop has other work
+    void spread_recursive_call  ( hardware_concurrency_t worker_index, hardware_concurrency_t items_in_shop ) noexcept; ///< a worker of the pool spreads
+    void spread_without_slot    ( std::uint32_t iterations                                                  ) noexcept; ///< every slot is taken: the spread runs on its caller alone
+    void spread_invite          ( hardware_concurrency_t workers                                            ) noexcept; ///< idle workers are asked to join
+    void spread_entry_enters    ( bool invited                                                              ) noexcept; ///< a worker is about to join, by an invite or by the ticket
+    void spread_leapfrog        (                                                                           ) noexcept; ///< a caller that waits for its spread joins one nested in it
+    void alone_claims_decided   ( std::chrono::nanoseconds alone_for, bool larger_claims                    ) noexcept; ///< whether a caller that nobody joined takes more at a time
+    void spread_end             ( hardware_concurrency_t workers, bool caller_used                          ) noexcept; ///< how many workers joined
+
+    void caller_work_begin      ( std::uint32_t iterations                                                  ) noexcept; ///< the caller of a spread runs its share
+    void caller_work_end        (                                                                           ) noexcept;
+    void caller_join_begin      ( bool spinning                                                             ) noexcept; ///< the caller waits for the workers that joined
+    void caller_join_end        (                                                                           ) noexcept;
 } // namespace events
 
 //------------------------------------------------------------------------------

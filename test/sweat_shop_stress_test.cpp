@@ -31,7 +31,7 @@
 // before the thread looks for work. Where that is a weak symbol (see
 // generic.cpp) this overrides it, so that a test can delay the start of workers.
 // events::worker_sleep_end() is overridden to see which workers were woken.
-#if defined( PSI_SWEATER_HAS_WORKER_INIT_HOOK ) && defined( __GNUC__ )
+#if defined( PSI_SWEATER_HAS_WORKER_INIT_HOOK ) && PSI_SWEATER_HAS_WORKER_INIT_HOOK
 #   define SWEATER_TEST_HOOKS_WORKERS 1
 namespace delayed_start
 {
@@ -39,19 +39,16 @@ namespace delayed_start
     std::atomic<unsigned> others_below{ 0     }; // and so do the other workers with an index below this
 } // namespace delayed_start
 namespace woken_workers { std::atomic<std::uint64_t> seen{ 0 }; } // a bit for each of the first 64 workers
-namespace psi::sweater::generic::events
+void psi::sweater::generic::events::worker_sleep_end( hardware_concurrency_t const worker_index ) noexcept
 {
-    void worker_sleep_end( hardware_concurrency_t const worker_index ) noexcept
-    {
-        if ( worker_index < 64 )
-            woken_workers::seen.fetch_or( std::uint64_t{ 1 } << worker_index, std::memory_order_relaxed );
-    }
-    void worker_thread_init( hardware_concurrency_t const worker_index ) noexcept
-    {
-        while ( worker_index ? ( worker_index < delayed_start::others_below ) : delayed_start::first.load() )
-            std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
-    }
-} // namespace psi::sweater::generic::events
+    if ( worker_index < 64 )
+        woken_workers::seen.fetch_or( std::uint64_t{ 1 } << worker_index, std::memory_order_relaxed );
+}
+void psi::sweater::generic::events::worker_thread_init( hardware_concurrency_t const worker_index ) noexcept
+{
+    while ( worker_index ? ( worker_index < delayed_start::others_below ) : delayed_start::first.load() )
+        std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
+}
 #else
 #   define SWEATER_TEST_HOOKS_WORKERS 0
 #endif
