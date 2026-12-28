@@ -550,6 +550,18 @@ TEST( SweaterSmoke, FiredWorkDoesNotRunInsideTheFireCall )
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
 }
 
+// The number of iterations that are worth a thread: 0 counts as 1.
+TEST( SweaterSmoke, NoParallelizableIterationsCountAsOne )
+{
+    std::atomic<int> sum{ 0 };
+    psi::sweater::shop work_shop;
+    work_shop.spread_the_sweat( 1000, [ & ]( auto const start, auto const end ) noexcept
+    {
+        sum.fetch_add( static_cast<int>( end - start ), std::memory_order_relaxed );
+    }, 0 );
+    EXPECT_EQ( sum.load(), 1000 );
+}
+
 TEST( SweaterSmoke, SpreadCompletesWhileFiredWorkIsInFlight )
 {
     std::atomic<bool> started{ false };

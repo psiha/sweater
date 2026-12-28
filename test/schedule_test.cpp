@@ -358,7 +358,7 @@ TYPED_TEST( ShopCoroutines, SpreadAsyncRunsEveryIterationOnceAndResumesOnce )
     TypeParam shop;
     for ( std::uint32_t const iterations : { 0U, 1U, 2U, 3U, 7U, 64U, 1'000U, 100'003U } )
     {
-        for ( std::uint32_t const parallelizable : { 1U, 8U, 1'000'000U } )
+        for ( std::uint32_t const parallelizable : { 0U, 1U, 8U, 1'000'000U } )
         {
             for ( int repeat{ 0 }; repeat < 20; ++repeat )
             {

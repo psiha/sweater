@@ -202,7 +202,7 @@ public:
     bool spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t const parallelizable_iterations_count = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
-        return spread_work( make_piece( work ), iterations, parallelizable_iterations_count );
+        return spread_work( make_piece( work ), iterations, std::max<iterations_t>( 1, parallelizable_iterations_count ) );
     }
 
     template <typename F> class spread_awaiter;
@@ -967,7 +967,7 @@ class [[ nodiscard ]] shop::spread_awaiter
 public:
     spread_awaiter( shop & pool, iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
         : work_ ( std::forward<F>( work ) ),
-          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = parallelizable_iterations_count, .piece = {}, .spread = {} }
+          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = std::max<iterations_t>( 1, parallelizable_iterations_count ), .piece = {}, .spread = {} }
     {}
     // The spread points at the work and at the state, which therefore never move.
     spread_awaiter( spread_awaiter const & ) = delete;
