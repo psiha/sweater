@@ -20,6 +20,7 @@
 
 #include "condvar.hpp"
 #include "mutex.hpp"
+#include "with_lock.hpp"
 
 #include <boost/assert.hpp>
 
@@ -31,7 +32,7 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-/// Lock it like a mutex: std::scoped_lock to read or change the guarded state,
+/// Lock it like a mutex: std::scoped_lock or with_lock() to read or change the guarded state,
 /// monitor::lock_t (a std::unique_lock) to wait. A waiter waits for a condition
 /// on the guarded state; the condition is checked with the lock held, at once
 /// and again after every wake-up (a wake-up can be spurious). Whoever changes
@@ -86,10 +87,7 @@ public:
     template <typename Apply>
     void change( Apply && apply ) noexcept( noexcept( apply() ) )
     {
-        {
-            std::scoped_lock const lock{ mutex_ };
-            apply();
-        }
+        with_lock( mutex_, apply );
         changed_.notify_all();
     }
 

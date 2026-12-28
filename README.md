@@ -135,7 +135,8 @@ GCC (Debug/Release), Apple-Clang (Debug/Release) — i.e. Windows, Linux, and ma
 in both a debug (assertions on) and optimized configuration.
 
 `psi::thrd_lite::monitor` (`threading/monitor.hpp`) bundles a mutex and the condition variable that
-announces changes to the state it guards: lock it like a mutex, `wait`/`wait_until`/`wait_for` on a
+announces changes to the state it guards: lock it like a mutex (`with_lock( monitor, fn, args... )`
+calls `fn` under the lock and gives its result; it takes whatever `std::scoped_lock` takes), `wait`/`wait_until`/`wait_for` on a
 condition checked under the lock, and change the state with `change( fn )` (or under the lock plus
 `notify_all()`). It is built on `thrd_lite::mutex` and `thrd_lite::condition_variable`, so it works on
 every backend they do; timed waits use the steady clock. It is independent of the thread pool.
@@ -184,7 +185,7 @@ Current test targets (`test/`, GoogleTest):
     legitimately starve a writer, which would hang the test rather than fail it
     cleanly — a deliberate scope decision, not a consolidation byproduct.
 - `sweater_monitor_test` — `psi::thrd_lite::monitor` (`monitor.hpp`): predicate wait, timed wait expiry,
-  `notify_one`/`notify_all`/`change`, spurious-wakeup safety and many waiters.
+  `notify_one`/`notify_all`/`change`, `with_lock`, spurious-wakeup safety and many waiters.
 - `sweater_futex_test` — low-level `psi::thrd_lite::futex` wait/wake, including the
   bitset-targeted `wake_all`/`wait_if_equal` overloads (real filtering on Linux
   `FUTEX_WAIT_BITSET`/`FUTEX_WAKE_BITSET`; a documented no-op elsewhere).
