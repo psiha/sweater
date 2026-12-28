@@ -28,6 +28,9 @@
 #    pragma warning( push )
 #    pragma warning( disable : 4127 ) // Conditional expression is constant @ concurrentqueue.h 775
 #endif // _MSC_VER
+#if !__has_include( <concurrentqueue/concurrentqueue.h> )
+#   error "The project's own concurrentqueue target does not offer <concurrentqueue/concurrentqueue.h>: keep the headers in a directory named concurrentqueue and add its parent to the include directories of the target."
+#endif
 #include <concurrentqueue/concurrentqueue.h>
 #ifdef _MSC_VER
 #   pragma warning( pop )

@@ -431,7 +431,12 @@ endif()
 # <concurrentqueue/concurrentqueue.h> (the installed-package layout), so the
 # populated dir is named `concurrentqueue` and its PARENT is put on the
 # include path (moodycamel's own target exposes the un-prefixed header).
-if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
+# A project that has the queue already keeps its own copy, because two versions in
+# one program would violate the one definition rule. Its target has to offer that
+# layout, too (mpmc_moodycamel.hpp checks it).
+if ( TARGET concurrentqueue )
+    target_link_libraries( psi_sweater PUBLIC concurrentqueue )
+else()
     include( FetchContent )
     FetchContent_Declare( concurrentqueue
         GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
@@ -440,5 +445,5 @@ if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
         SOURCE_DIR     ${CMAKE_BINARY_DIR}/_deps/cq/concurrentqueue
     )
     FetchContent_MakeAvailable( concurrentqueue )
+    target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )
 endif()
-target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )
