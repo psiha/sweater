@@ -90,11 +90,13 @@ namespace psi::thrd_lite
 //   then retry from scratch. FUTEX_WAIT /
 //   WaitOnAddress atomically re-checks the value before parking, so a state change
 //   between our load and the wait call is never a missed wakeup.
-// release_ro: fetch_sub(1); if that was the last reader AND writer_parked_bit is
-//   set, fetch_and(~writer_parked_bit) and wake_all() only if THIS call was the one
-//   that cleared the bit. At most one wake per writer sleep announcement, and no
-//   syscall at all while no writer is about to sleep -- however often the reader
-//   count passes through zero (it does so constantly under reader preference).
+// release_ro: CAS reader_count-1; the last reader also clears writer_parked_bit in
+//   the same CAS if it is set, and then calls wake_all(). One step for both, because
+//   once reader_count is zero a writer can take the lock, release it and free its
+//   memory: after the CAS release_ro only uses the word's address. At most one wake
+//   per writer sleep announcement, and no syscall at all while no writer is about to
+//   sleep -- however often the reader count passes through zero (it does so
+//   constantly under reader preference).
 // acquire_rw: if reader_count == 0 and the lock is not held, CAS to
 //   writer_locked_bit and return. Otherwise set writer_waiting_bit (from the first
 //   failed attempt on, so writer preference starts immediately), re-read the word for
@@ -116,12 +118,12 @@ namespace psi::thrd_lite
 // No lost wakeup: a parker sleeps only in wait_if_equal( v ) with its announce bit
 // in v, and the futex re-checks the word against v atomically with going to sleep.
 // The bit leaves the word only through a clearing read-modify-write
-// (release_ro's fetch_and, release_rw's exchange), and the clearer wakes everyone
+// (release_ro's CAS, release_rw's exchange), and the clearer wakes everyone
 // listening if it saw the bit set. So either the clear precedes the sleep (the
 // re-check fails, the parker re-evaluates) or it follows it (the clearer's wake
 // finds the parker). Only one clearer sees a given bit set, hence at most one wake
-// per announcement. The last reader's fetch_sub reads every announcement CASed in
-// before it; a later announcement CASes against a reader_count that fetch_sub
+// per announcement. The last reader's CAS reads every announcement CASed in
+// before it; a later announcement CASes against a reader_count that release_ro
 // already changed and fails (or, after another reader entered, is released by that
 // reader). A woken writer that finds the lock still unavailable simply announces
 // again.
@@ -286,6 +288,7 @@ struct futex_rw_mutex_counters
     std::atomic<std::uint64_t> writer_waits    ; // wait_if_equal calls issued by acquire_rw
     std::atomic<std::uint64_t> release_ro_wakes; // wake_all calls issued by release_ro
     std::atomic<std::uint64_t> release_rw_wakes; // wake_all calls issued by release_rw
+    void ( * last_reader_left )() noexcept;      // called by release_ro once the reader count is zero
 };
 extern futex_rw_mutex_counters futex_rw_mutex_call_counters;
 #endif

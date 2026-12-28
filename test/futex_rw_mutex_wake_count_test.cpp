@@ -22,6 +22,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -209,6 +212,48 @@ TYPED_TEST( FutexWakeCount, ReleaseWakesAreBoundedByWriterAnnouncementsNotReader
         static_cast<unsigned long long>( load( counters().writer_waits ) ), static_cast<unsigned long long>( ro_wakes ),
         static_cast<unsigned long long>( load( counters().release_rw_wakes ) )
     );
+}
+
+// Once the last reader has left, a writer can take the lock, release it and free its
+// memory before the reader is done with release_ro(), which therefore must not write
+// to the lock any more. The hook runs in the reader at that point and does what such
+// a writer does.
+TYPED_TEST( FutexWakeCount, TheLastReaderLeavesAFreedLockAlone )
+{
+    alignas( TypeParam ) static unsigned char storage[ sizeof( TypeParam ) ];
+    static unsigned char const reused{ 0xFF };
+    static std::thread         writer;
+    static int                 calls { 0 };
+
+    calls = 0;
+    auto & m{ *::new ( storage ) TypeParam };
+    m.acquire_ro();
+    writer = std::thread{ [ &m ] { m.acquire_rw(); m.release_rw(); } };
+    wait_for_writer_to_park();
+
+    counters().last_reader_left = []() noexcept
+    {
+        if ( calls++ )
+            return;
+        auto & lock{ *std::launder( reinterpret_cast<TypeParam *>( storage ) ) };
+        EXPECT_TRUE( lock.try_acquire_rw() );
+        lock.release_rw();
+        // The reader has not woken the writer yet, and may already have taken back the
+        // announcement that makes release_rw() do it.
+        basic_futex<sharing::process_private> const & word{ reinterpret_cast<basic_futex<sharing::process_private> const &>( lock ) };
+        word.wake_all();
+        writer.join();
+        std::destroy_at( &lock );
+        std::memset( storage, reused, sizeof( storage ) );
+    };
+    m.release_ro();
+    counters().last_reader_left = nullptr;
+
+    EXPECT_EQ( calls, 1 );
+    for ( auto const byte : storage )
+        EXPECT_EQ( byte, reused );
+    if ( writer.joinable() )
+        writer.join();
 }
 
 //------------------------------------------------------------------------------
