@@ -416,10 +416,11 @@ else()
         include( FetchContent )
         FetchContent_Declare( functionoid
             GIT_REPOSITORY https://github.com/psiha/functionoid.git
-            GIT_TAG        master
+            GIT_TAG        9dca576b11adfad1eb582033be2cd0f8e4f724f6
+            SYSTEM
         )
         FetchContent_MakeAvailable( functionoid )
-        target_include_directories( psi_sweater PUBLIC "${functionoid_SOURCE_DIR}/include" )
+        target_link_libraries( psi_sweater PUBLIC Psi::Functionoid )
     endif()
 endif()
 
