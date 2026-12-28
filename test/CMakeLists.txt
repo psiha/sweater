@@ -277,6 +277,11 @@ if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
     target_link_libraries( sweater_libuv_test PRIVATE GTest::gtest_main psi::sweater "${SWEATER_LIBUV_LIBRARY}" )
     set_target_properties( sweater_libuv_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
     add_test( NAME sweater_libuv_test COMMAND sweater_libuv_test )
+    # libuv reads the size of its pool once per process.
+    foreach( size 0 7 )
+        add_test( NAME sweater_libuv_pool_size_${size}_test COMMAND sweater_libuv_test --gtest_filter=SweaterLibuv.NumberOfWorkers* )
+        set_tests_properties( sweater_libuv_pool_size_${size}_test PROPERTIES ENVIRONMENT UV_THREADPOOL_SIZE=${size} )
+    endforeach()
 
     # Long tasks of the libuv shop (a thread per task).
     sweater_add_long_task_test( sweater_long_task_libuv_test )

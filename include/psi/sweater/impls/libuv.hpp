@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -47,11 +48,15 @@ public:
 
     /// Must be called on the loop thread, before the loop is closed (libuv
     /// asserts on open handles in uv_loop_close). Safe to call when never/
-    /// no-longer bound. The close completes on a subsequent loop iteration.
+    /// no-longer bound.
     /// The host must quiesce dispatchers first: no spread_the_sweat /
     /// fire_with_after / submit_raw call (and so no co_await on this shop) may
-    /// be in flight or start concurrently with (or after) this call — drain the
-    /// pool (e.g. wait_until_idle()) before unbinding.
+    /// be in flight or start concurrently with (or after) this call. What was
+    /// fired with fire_and_forget() can be waited for with wait_until_idle(),
+    /// also on the loop thread; the rest needs the loop to run until it is done.
+    /// The close completes, and the loop is done with the fired requests, in
+    /// later iterations of the loop. Both use the shop, so it must live until
+    /// uv_run( loop, UV_RUN_DEFAULT ) has returned after this call.
     void unbind_loop() noexcept;
 
     [[ nodiscard ]] uv_loop_t * loop() const noexcept { return loop_.load( std::memory_order_relaxed ); }
@@ -88,22 +93,76 @@ public:
             std::addressof( work ),
             []( void const * const p_work, iterations_t const start, iterations_t const end ) noexcept
             {
-                ( *static_cast<std::decay_t<F> const *>( p_work ) )( start, end );
+                using Functor = std::remove_reference_t<F>;
+                ( *const_cast<Functor *>( static_cast<Functor const *>( p_work ) ) )( start, end );
             }
         );
         return true;
     }
 
     /// Fire `work` on the libuv thread pool (no loop-thread after callback).
+    /// Must be called on the loop thread, as fire_with_after(). wait_until_idle()
+    /// counts the work until the worker has run and destroyed it, so also the loop
+    /// thread can wait for it. Returns false when no loop is bound or the request
+    /// cannot be allocated or queued.
     template <typename F>
     bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {
-        return fire_with_after( std::forward<F>( work ), []() noexcept {} );
+        using Functor = std::remove_reference_t<F>;
+        static_assert( noexcept( std::declval<Functor &>()() ), "Work must be noexcept" );
+
+        struct ctx : fired_request
+        {
+            explicit ctx( shop & owner, F && work_source ) noexcept( std::is_nothrow_constructible_v<Functor, F &&> )
+                : fired_request{ .req = {}, .pool = &owner }, work( std::forward<F>( work_source ) ) {}
+           ~ctx() noexcept {}
+
+            union { Functor work; }; // the worker destroys it, the loop thread the rest
+        };
+
+        if ( !ready_to_fire() ) [[ unlikely ]]
+        {
+            return false;
+        }
+        auto * const state{ new ( std::nothrow ) ctx{ *this, std::forward<F>( work ) } };
+        if ( !state ) [[ unlikely ]]
+        {
+            return false;
+        }
+        state->req.data = state;
+        detail::in_flight_inc();
+        if ( uv_queue_work(
+                 loop(),
+                 &state->req,
+                 []( uv_work_t * const req ) noexcept
+                 {
+                     auto & fired{ static_cast<ctx *>( req->data )->work };
+                     fired();
+                     std::destroy_at( &fired );
+                     detail::in_flight_dec();
+                 },
+                 []( uv_work_t * const req, int /*status*/ ) noexcept
+                 {
+                     auto * const self{ static_cast<ctx *>( req->data ) };
+                     self->pool->queue_raw_requests(); // what the work handed to submit_raw()
+                     delete self;
+                 }
+             ) != 0 ) [[ unlikely ]]
+        {
+            detail::in_flight_dec();
+            std::destroy_at( &state->work );
+            delete state;
+            return false;
+        }
+        return true;
     }
 
     /// Run `work` on the libuv pool; `after` on the bound loop thread.
     /// Must be called ON the loop thread (`uv_queue_work` is not thread-safe;
     /// off-loop dispatch is what spread_the_sweat's async bridge is for).
+    /// wait_until_idle() counts it until `after` has run, for which the loop has
+    /// to run: the loop thread must not wait for it. Returns false when no loop is
+    /// bound or the request cannot be allocated or queued.
     template <typename Work, typename After>
     bool fire_with_after( Work && work, After && after ) noexcept
     (
@@ -113,14 +172,6 @@ public:
     {
         static_assert( noexcept( std::declval<Work &>()() ), "Work must be noexcept" );
         static_assert( noexcept( std::declval<After &>()() ), "After must be noexcept" );
-        auto * const loop{ loop_.load( std::memory_order_relaxed ) };
-        BOOST_ASSERT_MSG( loop, "psi::sweater::libuv::shop::bind_loop() not called" );
-#ifndef NDEBUG
-        {
-            auto self_thread{ uv_thread_self() };
-            BOOST_ASSERT_MSG( uv_thread_equal( &self_thread, &loop_thread_ ), "fire_with_after must be called on the bound loop thread (uv_queue_work is not thread-safe)" );
-        }
-#endif
 
         struct ctx
         {
@@ -130,6 +181,10 @@ public:
             shop                         * pool{};
         };
 
+        if ( !ready_to_fire() ) [[ unlikely ]]
+        {
+            return false;
+        }
         auto * const state{ new ( std::nothrow ) ctx{ std::forward<Work>( work ), std::forward<After>( after ), {}, this } };
         if ( !state )
         {
@@ -138,7 +193,7 @@ public:
         state->req.data = state;
         detail::in_flight_inc();
         if ( uv_queue_work(
-                 loop,
+                 loop(),
                  &state->req,
                  []( uv_work_t * const req ) noexcept
                  {
@@ -149,8 +204,8 @@ public:
                      auto * const self{ static_cast<ctx *>( req->data ) };
                      self->after();
                      self->pool->queue_raw_requests(); // what the work handed to submit_raw()
-                     detail::in_flight_dec();
                      delete self;
+                     detail::in_flight_dec(); // last: what the work captured is gone once the count says so
                  }
              ) != 0 )
         {
@@ -234,11 +289,34 @@ public:
         return detail::start_long_task<detail::long_task_thread>( std::forward<F>( work ) );
     }
 
+    /// libuv's threads belong to the whole process and libuv offers no access to
+    /// them: neither can be set, and both calls return false.
     using cpu_affinity_mask = thrd_lite::thread::affinity_mask;
-    bool set_priority( thrd_lite::priority /*new_priority*/ ) noexcept { return true; }
-    bool set_affinity( cpu_affinity_mask const & /*new_affinity*/ ) noexcept { return true; }
+    bool set_priority( thrd_lite::priority /*new_priority*/ ) noexcept { return false; }
+    bool set_affinity( cpu_affinity_mask const & /*new_affinity*/ ) noexcept { return false; }
 
 private:
+    // What the loop thread still needs of a fired item once it has run.
+    struct fired_request
+    {
+        uv_work_t   req ;
+        shop      * pool;
+    };
+
+    // Whether a loop is bound (it is not when bind_loop() failed). Loop thread only.
+    [[ nodiscard ]] bool ready_to_fire() const noexcept
+    {
+        if ( !loop() ) [[ unlikely ]]
+        {
+            return false;
+        }
+#ifndef NDEBUG
+        auto self_thread{ uv_thread_self() };
+        BOOST_ASSERT_MSG( uv_thread_equal( &self_thread, &loop_thread_ ), "work must be fired on the bound loop thread (uv_queue_work is not thread-safe)" );
+#endif
+        return true;
+    }
+
     struct spread_node; // single-allocation per-spread state, defined in libuv.cpp
     struct raw_request; // one submit_raw() call, defined in libuv.cpp
 
