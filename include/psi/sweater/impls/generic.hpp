@@ -766,6 +766,7 @@ private:
     // The nesting rule (see generic.cpp): whether it invited a worker, left
     // the idle workers to the spread around this one, or found none idle.
     enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
+    void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
     invite_result invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/

@@ -313,6 +313,26 @@ namespace
             byte = 0xA5;
     }
 
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION && SWEATER_TEST_OVERRIDES_EVENTS
+    // The workers of the shops made while this exists spin until there is work.
+    // Declare it before the shop: the workers read the count.
+    struct workers_always_spin
+    {
+        std::uint32_t const spin_count{ std::exchange( shop::worker_spin_count, std::numeric_limits<std::uint32_t>::max() ) };
+        ~workers_always_spin() noexcept { shop::worker_spin_count = spin_count; }
+    }; // struct workers_always_spin
+
+    // Holds every worker that takes an item, a ticket or an invite of a spread
+    // included.
+    struct holds_item_takers final : test_events::entry_stops
+    {
+        std::atomic<bool> release{ false };
+
+        void item_taken   (      ) noexcept override { wait_for( [ this ] { return release.load(); } ); }
+        void before_enters( bool ) noexcept override {}
+    }; // struct holds_item_takers
+#endif // the workers spin
+
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
     // The workers of the shops made while this exists sleep as soon as they
     // find nothing to do. One that spins joins a spread without an invite.
@@ -917,6 +937,45 @@ TEST( NestedSpread, MoreOutsideThreadsThanSharedSlotsSpreadToo )
 #endif
     EXPECT_TRUE( settles( work_shop ) );
 }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION && SWEATER_TEST_OVERRIDES_EVENTS
+// Workers that spin for work join a spread that they see open, without an entry
+// in a queue. An awaited spread tells them, as a blocking one does.
+TEST( NestedSpread, SpinningWorkersJoinWithoutAnInvite )
+{
+    workers_always_spin const spin;
+    for ( auto const awaited : { false, true } )
+    {
+        // Of its own: a worker that has not seen the first spread announced yet
+        // would look at its slot again, and find the second spread there.
+        shop work_shop;
+        if ( worker_threads( work_shop ) < 3 )
+            GTEST_SKIP() << "needs three worker threads: the invite and the ticket can each hold one";
+        holds_item_takers holds;
+        thread_set        threads;
+        std::atomic<bool> ended{ false };
+        auto const        chunk{ [ & ]( std::uint32_t, std::uint32_t ) noexcept
+        {
+            threads.add_current();
+            wait_for( [ & ] { return threads.size() > 1; }, std::chrono::seconds{ 5 } );
+        } };
+        auto const await_spread{ [ & ]() -> test::detached { co_await work_shop.spread_async( 2, chunk ); ended = true; } }; // outlives the coroutine
+        test_events::stops = &holds;
+        if ( awaited )
+            await_spread();
+        else
+        {
+            work_shop.spread_the_sweat( 2, chunk );
+            ended = true;
+        }
+        EXPECT_TRUE( wait_for( [ & ] { return ended.load(); } ) );
+        EXPECT_EQ( threads.size(), 2U ) << ( awaited ? "awaited" : "blocking" );
+        holds.release = true;
+        EXPECT_TRUE( settles( work_shop ) ); // nobody uses holds any more
+        test_events::stops = nullptr;
+    }
+}
+#endif // the workers spin
 
 #if SWEATER_TEST_OVERRIDES_EVENTS
 namespace

@@ -1552,6 +1552,18 @@ shop::spread_setup shop::set_up_spread
     return { p_slot, wanted };
 }
 
+// The spinning workers learn of a spread that is not nested before anything
+// else is done for it (a nested one is announced only when it invites, see
+// invite_helpers()).
+BOOST_FORCEINLINE
+void shop::announce_unless_nested( [[ maybe_unused ]] spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing ) noexcept
+{
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    if ( !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
+        announce_spread( slot );
+#endif
+}
+
 BOOST_NOINLINE
 bool shop::spread_with_helpers
 (
@@ -1573,13 +1585,8 @@ bool shop::spread_with_helpers
     auto const p_enclosing{ spread_slot::running_in };
     slot.enclosing.store( p_enclosing, std::memory_order_relaxed ); // published by publish()
     auto const published{ slot.publish( spread, wanted ) };
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-    // The spinning workers learn of a spread that is not nested before
-    // anything else is done for it (a nested one is announced only when it
-    // invites, see invite_helpers()).
-    if ( published.invite && !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
-        announce_spread( slot );
-#endif
+    if ( published.invite )
+        announce_unless_nested( slot, p_enclosing );
     // A worker that opens a spread inside a piece of another spread of this
     // pool tells that spread's caller where to find it (see leapfrog()).
     auto const nested_bit{ ( caller_is_worker && p_enclosing && ( p_enclosing->p_parent == this ) ) ? ( std::uint64_t{ 1 } << ( this_threads_worker % 64 ) ) : 0 };
@@ -1644,10 +1651,12 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     // Not nested in the sense of leapfrog(): the piece that awaits this may
     // return before it ends.
     slot.enclosing.store( nullptr, std::memory_order_relaxed );
-    auto const published{ slot.publish( spread, wanted ) };
+    auto const p_enclosing{ spread_slot::running_in };
+    auto const published  { slot.publish( spread, wanted ) };
+    if ( published.invite )
+        announce_unless_nested( slot, p_enclosing );
     if ( published.queue_ticket )
         queue_ticket( slot );
-    auto const p_enclosing{ spread_slot::running_in };
     auto const invitation { published.invite ? invite_helpers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
