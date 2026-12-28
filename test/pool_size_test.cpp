@@ -3,8 +3,8 @@
 // cannot be started, and what set_max_allowed_threads() starts and stops.
 //
 // The test is linked with --wrap=pthread_create, so that it can count the
-// threads that a pool starts and refuse them, and with --wrap for the functions
-// that its queue allocates with (operator new does not go through them).
+// threads that a pool starts and refuse them, and with --wrap for the nothrow
+// operator new, which only its queue allocates with.
 //==============================================================================
 
 #include <psi/sweater/impls/generic.hpp>
@@ -19,7 +19,6 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iterator>
@@ -33,7 +32,7 @@ namespace
 {
     std::atomic<int> threads_started{ 0                               };
     std::atomic<int> threads_allowed{ std::numeric_limits<int>::max() }; // pthread_create() fails after that many more
-    thread_local int blocks_allowed { std::numeric_limits<int>::max() }; // and malloc() and posix_memalign(), for this thread
+    thread_local int blocks_allowed { std::numeric_limits<int>::max() }; // and the nothrow operator new, for this thread
 } // anonymous namespace
 
 extern "C" int __real_pthread_create( pthread_t *, pthread_attr_t const *, void * (*)( void * ), void * );
@@ -44,13 +43,9 @@ extern "C" int __wrap_pthread_create( pthread_t * const p_thread, pthread_attr_t
     ++threads_started;
     return __real_pthread_create( p_thread, p_attributes, start, argument );
 }
-extern "C" void * __real_malloc( std::size_t );
-extern "C" void * __wrap_malloc( std::size_t const size ) { return ( blocks_allowed-- > 0 ) ? __real_malloc( size ) : nullptr; }
-extern "C" int __real_posix_memalign( void **, std::size_t, std::size_t );
-extern "C" int __wrap_posix_memalign( void ** const p_block, std::size_t const alignment, std::size_t const size )
-{
-    return ( blocks_allowed-- > 0 ) ? __real_posix_memalign( p_block, alignment, size ) : ENOMEM;
-}
+// operator new( std::size_t, std::nothrow_t const & )
+extern "C" void * __real__ZnwmRKSt9nothrow_t( std::size_t, std::nothrow_t const & ) noexcept;
+extern "C" void * __wrap__ZnwmRKSt9nothrow_t( std::size_t const size, std::nothrow_t const & nothrow ) noexcept { return ( blocks_allowed-- > 0 ) ? __real__ZnwmRKSt9nothrow_t( size, nothrow ) : nullptr; }
 
 //------------------------------------------------------------------------------
 namespace psi::sweater::generic

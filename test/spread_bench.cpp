@@ -133,9 +133,8 @@
 /// sleep (fire_busy, whose spreaders only yield between spreads), so a run can
 /// take many times its usual length, and its figures then include that wait.
 ///
-/// Not counted: the moodycamel queue's block allocations go through
-/// boost::alignment::aligned_alloc, not operator new (they are amortized: a
-/// block holds many items and is reused).
+/// The counts of allocations include the blocks of the moodycamel queue. They
+/// are amortized: a block holds many items and is reused.
 ////////////////////////////////////////////////////////////////////////////////
 #include <psi/sweater/impls/generic.hpp>
 

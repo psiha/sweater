@@ -32,6 +32,7 @@ endfunction()
 
 sweater_add_test( sweater_smoke_test        smoke_test.cpp             )
 sweater_add_test( sweater_interleave_test   interleave_test.cpp        ) # interleave.hpp: one thread, no pool
+sweater_add_test( sweater_queue_memory_test queue_memory_test.cpp      ) # mpmc_moodycamel.hpp: one thread, no pool
 sweater_add_test( sweater_shop_stress_test  sweat_shop_stress_test.cpp )
 sweater_add_test( sweater_spread_each_test  spread_each_test.cpp       )
 sweater_add_test( sweater_schedule_test     schedule_test.cpp          ) # submit_raw(), schedule() and spread_async() on every shop
@@ -97,14 +98,14 @@ target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEAT
 if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
     if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test count and refuse the threads of a pool, and refuse memory to its queue
         sweater_add_test( sweater_pool_size_test pool_size_test.cpp )
-        target_link_options( sweater_pool_size_test PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=malloc -Wl,--wrap=posix_memalign )
+        target_link_options( sweater_pool_size_test PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=_ZnwmRKSt9nothrow_t )
     endif()
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
     if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test refuse memory to the pool's queues
         sweater_add_test( sweater_refused_work_test refused_work_test.cpp )
-        target_link_options( sweater_refused_work_test PRIVATE -Wl,--wrap=malloc )
+        target_link_options( sweater_refused_work_test PRIVATE -Wl,--wrap=_ZnwmRKSt9nothrow_t )
     endif()
 endif()
 
