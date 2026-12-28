@@ -311,6 +311,39 @@ TEST( SweaterSmoke, FiringWorkWithoutMemoryFails )
 
 namespace
 {
+    template <typename Shop>
+    void check_every_kind_of_work( Shop & work_shop )
+    {
+        // Work that changes its own state.
+        std::atomic<unsigned> calls{ 0 };
+        work_shop.spread_the_sweat( 1, [ &calls, own = 0U ]( auto, auto ) mutable noexcept { ++own; calls += own; } );
+        EXPECT_EQ( calls.load(), 1U );
+
+        // Work that returns a reference.
+        int referred{ 1 };
+        psi::thrd_lite::result_slot<int &> slot;
+        work_shop.dispatch_lite( slot, [ &referred ]() noexcept -> int & { return referred; } );
+        slot.get() = 2;
+        EXPECT_EQ( referred, 2 );
+        if constexpr ( requires { work_shop.dispatch_lite( []() noexcept { return 1; } ); } )
+        {
+            auto future{ work_shop.dispatch_lite( [ &referred ]() noexcept -> int & { return referred; } ) };
+            future.get() = 3;
+            EXPECT_EQ( referred, 3 );
+        }
+    }
+} // anonymous namespace
+
+TEST( SweaterSmoke, TakesEveryKindOfWork )
+{
+    psi::sweater::shop                  work_shop;
+    psi::sweater::single_threaded::shop single_threaded_shop;
+    check_every_kind_of_work( work_shop            );
+    check_every_kind_of_work( single_threaded_shop );
+}
+
+namespace
+{
     // Counts its copies, to tell when the shop has destroyed the work.
     struct counted_capture
     {
