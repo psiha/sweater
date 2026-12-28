@@ -163,7 +163,34 @@ alone. Share the word only with processes that you trust to run this code, becau
 them can write to it (a wrong value costs speed, never a result). `cpu_sharing.hpp` says how
 nested, awaited and very long spreads are counted.
 
-Measure before switching it on (`sweater_processes_benchmark`, see
+On Linux, `-DPSI_SWEATER_MACHINE_LOAD_LIMIT=ON` (off by default as well) leaves CPUs to
+everything else that runs, with no word to share and nothing to agree on:
+
+```cpp
+shop.limit_by_machine_load(); // false if /proc/loadavg cannot be read
+```
+
+The kernel counts the threads on the machine that run or wait for a CPU. While fewer than
+four threads run besides the pool's own, a spread gets all the CPUs that they leave. While
+four or more run, it gets half of the CPUs that they and the busy threads of the pool leave,
+so that several programs that limit themselves this way do not all take the same free CPUs.
+Spreads of up to four threads are never limited (the first parameter changes the four). One
+read of the file, about a microsecond, serves all spreads of the pool for 100 us. What to
+know:
+
+- It gives way to programs that do not limit themselves, also when they are less important.
+- The count is the whole machine's, and so are the CPUs it is compared with. Do not use it
+  in a container with a CPU quota or a set of CPUs of its own.
+- The program's own threads that are not workers of the pool count as others.
+- Spreads that start within the same 100 us do not see each other's threads when they belong
+  to different processes, so for a short time more threads than CPUs can run.
+
+Among processes that can share a word, prefer `share_cpus()`: it counts only the spreads of
+the processes that take part, and leaves each new one at least an equal share. With both, a
+spread gets the smaller number. A spread that the load limit leaves to its caller alone (only
+possible with a minimum of one thread) is not counted in the word.
+
+Measure before switching either on (`sweater_processes_benchmark`, see
 [The benchmark suite](docs/benchmarks.md)). A limit saves the time that threads lose when
 they take CPUs from each other, but it can also leave a CPU idle that an extra thread would
 have used, and programs that do not take part get the CPUs that a limited spread leaves.
@@ -266,6 +293,9 @@ Current test targets (`test/`, GoogleTest):
   a table, a spread that another process overtakes, counts that are never taken off again,
   processes that spread at once, and that the pool counts every kind of spread while it runs
   and not after it.
+- `sweater_machine_load_test` — `machine_load` (only with `PSI_SWEATER_MACHINE_LOAD_LIMIT`): the
+  text of `/proc/loadavg` and what is not one, the rule as a table, one read per 100 us, and
+  that the pool tells its own threads from others by a file that the test writes.
 - `sweater_libuv_test` — optional, only built when libuv headers/library are found.
 
 **The iterations of `spread_the_sweat` do not all run on the calling thread — also

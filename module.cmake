@@ -66,9 +66,12 @@ if ( PSI_SWEATER_MODULE )
         if ( NOT PSI_SWEATER_WITH_OUTCOME )
             list( FILTER psi_sweater_module_headers EXCLUDE REGEX "threading/outcome_future\\.hpp$" )
         endif()
-        # Not compiled without its option either.
+        # Not compiled without their options either.
         if ( NOT PSI_SWEATER_CPU_SHARING )
             list( FILTER psi_sweater_module_headers EXCLUDE REGEX "cpu_sharing\\.hpp$" )
+        endif()
+        if ( NOT PSI_SWEATER_MACHINE_LOAD_LIMIT )
+            list( FILTER psi_sweater_module_headers EXCLUDE REGEX "machine_load\\.hpp$" )
         endif()
 
         set( _psi_sweater_module_purview "${CMAKE_CURRENT_BINARY_DIR}/psi_sweater_module_purview.hpp" )

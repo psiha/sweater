@@ -1,6 +1,7 @@
 //==============================================================================
 // What parallel loops cost when several processes run them at once, each with a
-// pool of its own: without a limit, and with PSI_SWEATER_CPU_SHARING. See
+// pool of its own: without a limit, and with those that this build has
+// (PSI_SWEATER_CPU_SHARING, PSI_SWEATER_MACHINE_LOAD_LIMIT). See
 // docs/benchmarks.md.
 //
 //   sweater_processes_benchmark [ milliseconds [ rounds [ microseconds between loops ] ] ]
@@ -36,10 +37,19 @@ using shop         = psi::sweater::generic::shop;
 using clock_type   = std::chrono::steady_clock;
 using microseconds = std::chrono::duration<double, std::micro>;
 
-enum struct limit { none, cpu_sharing };
+enum struct limit { none, cpu_sharing, machine_load };
 
-constexpr limit limits[]{ limit::none, limit::cpu_sharing };
-constexpr char const * names[]{ "no limit", "cpu sharing" };
+constexpr limit limits[]
+{
+    limit::none,
+#if PSI_SWEATER_CPU_SHARING
+    limit::cpu_sharing,
+#endif
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    limit::machine_load,
+#endif
+};
+constexpr char const * names[]{ "no limit", "cpu sharing", "machine load" };
 
 constexpr std::uint32_t most_processes{ 8 };
 
@@ -59,10 +69,12 @@ struct result
 
 struct shared_state
 {
+#if PSI_SWEATER_CPU_SHARING
     psi::sweater::cpu_sharing::shared_word word;
-    std::atomic<std::uint32_t>             ready;
-    std::atomic<bool>                      start;
-    result                                 results[ most_processes ];
+#endif
+    std::atomic<std::uint32_t> ready;
+    std::atomic<bool>          start;
+    result                     results[ most_processes ];
 };
 
 std::uint64_t iteration( std::uint64_t value, std::uint32_t const steps ) noexcept
@@ -82,9 +94,15 @@ double cpu_time() noexcept
 void run_process( shared_state & state, std::uint32_t const index, limit const limit, shape const shape, std::chrono::milliseconds const duration, std::chrono::microseconds const pause )
 {
     shop pool;
+#if PSI_SWEATER_CPU_SHARING
     psi::sweater::cpu_sharing const sharing{ state.word, pool.number_of_workers() };
     if ( limit == limit::cpu_sharing )
         pool.share_cpus( &sharing );
+#endif
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    if ( ( limit == limit::machine_load ) && !pool.limit_by_machine_load() )
+        std::_Exit( EXIT_FAILURE );
+#endif
     std::atomic<std::uint64_t> sink{ 0 };
     auto const loop
     {

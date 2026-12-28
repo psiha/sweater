@@ -13,8 +13,8 @@ set_tests_properties( sweater_benchmarks_smoke PROPERTIES TIMEOUT 300 )
 add_test( NAME sweater_benchmarks_rejects_negative_count COMMAND sweater_benchmarks --runs=-1 )
 set_tests_properties( sweater_benchmarks_rejects_negative_count PROPERTIES PASS_REGULAR_EXPRESSION "--runs needs a number" )
 
-# Several processes that run parallel loops at once, without a limit and with CPU sharing.
-if ( UNIX AND PSI_SWEATER_CPU_SHARING )
+# Several processes that run parallel loops at once, with the limits that the build has.
+if ( UNIX AND ( PSI_SWEATER_CPU_SHARING OR PSI_SWEATER_MACHINE_LOAD_LIMIT ) )
     add_executable( sweater_processes_benchmark processes_benchmark.cpp )
     target_link_libraries( sweater_processes_benchmark PRIVATE psi::sweater )
     set_target_properties( sweater_processes_benchmark PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/benchmark" )

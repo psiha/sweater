@@ -25,6 +25,9 @@
 #include <limits>
 #include <new>
 #include <thread>
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+#include <unistd.h>
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 
 // True when the code runs on x86 cores. ARM64EC defines the x86-64 macros but
 // runs on ARM cores.
@@ -1523,6 +1526,27 @@ hardware_concurrency_t shop::limit_and_count( hardware_concurrency_t const wante
 }
 #endif // PSI_SWEATER_CPU_SHARING
 
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+bool shop::limit_by_machine_load( hardware_concurrency_t const minimum_threads, char const * const file ) noexcept
+{
+    return machine_load_.start( minimum_threads, static_cast<std::uint32_t>( ::sysconf( _SC_NPROCESSORS_ONLN ) ), file );
+}
+
+hardware_concurrency_t shop::leave_cpus( hardware_concurrency_t const wanted ) noexcept
+{
+    if ( !machine_load_.limits( wanted ) ) [[ likely ]]
+        return wanted;
+    // A worker that spins runs, but it can join at once: it is one of the
+    // threads that the kernel counts, and it does not make a CPU less free.
+    auto const outside_caller{ static_cast<std::uint32_t>( this_threads_shop != this ) };
+    auto const busy          { number_of_worker_threads() - idle_workers() + outside_caller };
+    auto const now           { std::chrono::steady_clock::now().time_since_epoch() };
+    if ( machine_load_.look_is_due( static_cast<std::uint64_t>( std::chrono::duration_cast<std::chrono::nanoseconds>( now ).count() ) ) )
+        machine_load_.look( busy + spinning_workers() );
+    return machine_load_.allowed_workers( wanted, busy );
+}
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
+
 // What spread_with_helpers() and spread_async_start() begin with. Inlined into
 // both, so that the caller of a spread makes no extra call.
 BOOST_FORCEINLINE
@@ -1548,6 +1572,9 @@ shop::spread_setup shop::set_up_spread
     // lowered before the last piece is claimed: doing that as pieces are
     // claimed makes small spreads slower (see docs/spread.md).
     auto       wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    wanted = leave_cpus( wanted );
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 #if PSI_SWEATER_CPU_SHARING
     wanted = limit_and_count( wanted, awaited, counted );
 #endif // PSI_SWEATER_CPU_SHARING
@@ -2182,6 +2209,20 @@ hardware_concurrency_t shop::idle_workers() const noexcept
         idle += static_cast<unsigned>( std::popcount( idle_[ word ].bits.load( std::memory_order_relaxed ) ) );
     return static_cast<hardware_concurrency_t>( idle );
 }
+
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+std::uint32_t shop::spinning_workers() const noexcept
+{
+    std::uint32_t spinning{ 0 };
+    auto const    words   { ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
+    for ( std::uint32_t word{ 0 }; word < words; ++word )
+    {
+        for ( auto idle{ idle_[ word ].bits.load( std::memory_order_relaxed ) }; idle; idle &= idle - 1 )
+            spinning += ( pool_[ word * idle_group + static_cast<std::uint32_t>( std::countr_zero( idle ) ) ].event_.pending() >= 0 );
+    }
+    return spinning;
+}
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 #endif // EWS
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION

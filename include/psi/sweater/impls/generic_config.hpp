@@ -64,6 +64,15 @@
 #   define PSI_SWEATER_CPU_SHARING false
 #endif // PSI_SWEATER_CPU_SHARING
 
+// shop::limit_by_machine_load() (machine_load.hpp). The same holds for it. It
+// has to know which workers are idle.
+#ifndef PSI_SWEATER_MACHINE_LOAD_LIMIT
+#   define PSI_SWEATER_MACHINE_LOAD_LIMIT false
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT && !PSI_SWEATER_EXACT_WORKER_SELECTION
+#   error "PSI_SWEATER_MACHINE_LOAD_LIMIT needs PSI_SWEATER_EXACT_WORKER_SELECTION"
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
+
 #if defined( _MSC_VER )
 #   define PSI_THRD_LITE_NO_UNIQUE_ADDRESS [[ msvc::no_unique_address ]]
 #else
