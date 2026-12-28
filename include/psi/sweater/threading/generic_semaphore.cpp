@@ -55,9 +55,6 @@ semaphore::~semaphore() noexcept
 
 void semaphore::signal( hardware_concurrency_t const count ) noexcept
 {
-#if PSI_SWEATER_EXACT_WORKER_SELECTION
-    BOOST_ASSUME( count == 1 );
-#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     PSI_SEMA_COUNT( sema_signals );
     auto const old_value{ value_.fetch_add( count, std::memory_order_release ) };
     if ( old_value >= 0 )
@@ -66,25 +63,17 @@ void semaphore::signal( hardware_concurrency_t const count ) noexcept
         // for tiny work a waiter can appear after the fetch_add.
         return;
     }
-#if PSI_SWEATER_EXACT_WORKER_SELECTION
-    BOOST_ASSUME( waiters_ <= 1 );
-    {
-        std::scoped_lock<mutex> lock{ mutex_ };
-        ++to_release_;
-        if ( !waiters_ ) // unknown whether condvar notify can avoid syscalls when there are no waiters
-            return;
-    }
-    PSI_SEMA_COUNT( sema_notifies );
-    condition_.notify_one();
-#else
-    auto const to_wake{ std::min( static_cast<hardware_concurrency_t>( -old_value ), count ) };
+    // The debt can be larger than the type of the count holds.
+    auto const to_wake{ static_cast<std::uint32_t>( std::min<std::int32_t>( -old_value, count ) ) };
+    std::uint32_t waiters;
     {
         std::scoped_lock<mutex> lock{ mutex_ };
         to_release_ += to_wake;
-        if ( !waiters_ ) // unknown whether condvar notify can avoid syscalls when there are no waiters
+        waiters = waiters_;
+        if ( !waiters ) // unknown whether condvar notify can avoid syscalls when there are no waiters
             return;
     }
-    if ( to_wake < waiters_ )
+    if ( to_wake < waiters )
     {
         for ( auto notified{ 0U }; notified < to_wake; ++notified )
         {
@@ -97,7 +86,6 @@ void semaphore::signal( hardware_concurrency_t const count ) noexcept
         PSI_SEMA_COUNT( sema_notifies );
         condition_.notify_all();
     }
-#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 }
 
 bool semaphore::try_wait() noexcept

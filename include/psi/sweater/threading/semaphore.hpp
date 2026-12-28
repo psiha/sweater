@@ -132,9 +132,9 @@ private:
     // worker index. The futex word has the width of a worker index on Windows,
     // and nothing waits on value_, so value_ does not use the futex word's type.
     using token_count_t = std::int32_t;
-    // The sleepers of a shared semaphore may come from many processes, more
-    // than a worker index counts.
-    using sleeper_count_t = std::conditional_t< Sharing == sharing::process_private, hardware_concurrency_t, std::uint32_t >;
+    // Any thread may sleep on a semaphore, not only a pool's workers, and on a
+    // shared one those of many processes: more than a worker index counts.
+    using sleeper_count_t = std::uint32_t;
 
     bool try_decrement( token_count_t & last_value ) noexcept;
     // signal()'s part that runs only when a waiter is in debt (old_value < 0)
@@ -179,8 +179,8 @@ public:
 
 private:
     std::atomic<std::int32_t> value_      = 0; // atomic to support spin-waits
-    hardware_concurrency_t    waiters_    = 0; // to enable detection when notify_all() can be used
-    hardware_concurrency_t    to_release_ = 0;
+    std::uint32_t             waiters_    = 0; // to enable detection when notify_all() can be used
+    std::uint32_t             to_release_ = 0;
     mutex                     mutex_    ;
     condition_variable        condition_;
 }; // class semaphore

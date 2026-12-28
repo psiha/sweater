@@ -166,6 +166,39 @@ endif()
 # psi::thrd_lite::semaphore: a token count that holds many more tokens than threads.
 sweater_add_test( sweater_semaphore_test semaphore_test.cpp )
 
+# The same tests with the options that select other code in the semaphores: exact worker
+# selection, and the implementation with a condition variable. The sources are compiled
+# straight into the executables (the library is deliberately not linked), as for the
+# condition variable below.
+function( sweater_add_semaphore_test target_name )
+    add_executable( ${target_name} semaphore_test.cpp ${sweater_semaphore_sources} )
+    target_compile_definitions( ${target_name} PRIVATE ${ARGN} )
+    target_include_directories( ${target_name} PRIVATE ../include )
+    if ( build_SOURCE_DIR )
+        target_include_directories( ${target_name} PRIVATE "${build_SOURCE_DIR}/include" )
+    endif()
+    find_package( Threads REQUIRED )
+    target_link_libraries( ${target_name} PRIVATE GTest::gtest_main Boost::boost Threads::Threads )
+    if ( WIN32 )
+        target_link_libraries( ${target_name} PRIVATE Synchronization bcrypt )
+    endif()
+    set_target_properties( ${target_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME ${target_name} COMMAND ${target_name} )
+endfunction()
+set( sweater_semaphore_sources
+    ../include/psi/sweater/threading/futex_semaphore.cpp
+    ../include/psi/sweater/threading/generic_semaphore.cpp
+    ../include/psi/sweater/threading/cpp/spin_lock.cpp
+    ${sweater_counted_futex_backend}
+)
+if ( WIN32 )
+    list( APPEND sweater_semaphore_sources ../include/psi/sweater/threading/windows/condvar.cpp )
+else()
+    list( APPEND sweater_semaphore_sources ../include/psi/sweater/threading/posix/condvar.cpp )
+endif()
+sweater_add_semaphore_test( sweater_semaphore_exact_selection_test PSI_SWEATER_EXACT_WORKER_SELECTION=true                                     )
+sweater_add_semaphore_test( sweater_semaphore_condvar_test         PSI_SWEATER_EXACT_WORKER_SELECTION=true PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+
 # Pool sizing: follows the process's affinity mask (the test re-launches itself restricted).
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
