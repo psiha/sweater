@@ -1150,14 +1150,14 @@ shop::shop()
     local_hardware_concurrency = std::min<hardware_concurrency_t>( local_hardware_concurrency, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
 #endif
     BOOST_ASSUME( local_hardware_concurrency > 0 );
-    create_pool( local_hardware_concurrency - PSI_SWEATER_USE_CALLER_THREAD );
+    create_pool( local_hardware_concurrency );
 }
 
 shop::~shop() noexcept { stop_and_destroy_pool(); }
 
 hardware_concurrency_t shop::number_of_workers() const noexcept
 {
-    auto const actual_number_of_workers{ number_of_worker_threads() + PSI_SWEATER_USE_CALLER_THREAD };
+    auto const actual_number_of_workers{ spread_workers_ + PSI_SWEATER_USE_CALLER_THREAD };
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
     BOOST_ASSUME( actual_number_of_workers <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
 #endif
@@ -1202,7 +1202,7 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
 #   if PSI_SWEATER_USE_CALLER_THREAD
         auto const caller_id{ ::gettid() };
 #   endif // PSI_SWEATER_USE_CALLER_THREAD
-        std::atomic<bool> all_set{ true };
+        std::atomic<bool> all_set{ spread_workers_ != 0 }; // the one worker of a parallelism of one takes part in no spread
         spread_the_sweat
         (
             thrd_lite::hardware_concurrency_max,
@@ -1236,7 +1236,7 @@ bool shop::bind_worker
     cpu_affinity_mask      const mask
 ) noexcept
 {
-    if ( worker_index >= number_of_worker_threads() ) // e.g. an empty pool (a parallelism of one)
+    if ( worker_index >= number_of_worker_threads() )
         return false;
     auto & thread{ pool_[ worker_index ] };
     auto succeeded{ thread.bind_to_cpu( mask ) };
@@ -1261,7 +1261,7 @@ bool shop::bind_worker
                 }
             }
         );
-        BOOST_ASSERT( result != 2 );
+        BOOST_ASSERT( ( result != 2 ) || !spread_workers_ ); // the one worker of a parallelism of one takes part in no spread
         succeeded |= ( result == 1 ); // the bool of thread::bind_to_cpu()
 #       endif // EWS or spread version
 #   endif // Linux
@@ -1285,7 +1285,7 @@ PSI_COLD
 void shop::set_max_allowed_threads( hardware_concurrency_t max_threads )
 {
     max_threads = std::max<hardware_concurrency_t>( 1, max_threads );
-    if ( max_threads == number_of_workers() )
+    if ( ( max_threads == number_of_workers() ) && !pool_.empty() )
         return;
     // The tickets of spreads that have already completed may still be queued
     // (see spread_with_helpers()), and so may an invite handed to a worker
@@ -1297,7 +1297,7 @@ void shop::set_max_allowed_threads( hardware_concurrency_t max_threads )
 #endif // !NDEBUG
     BOOST_ASSERT_MSG( queue_.empty() || ( number_of_items() <= tickets + number_of_worker_threads() ), "Cannot change parallelism level while items are in queue." );
     stop_and_destroy_pool();
-    create_pool( max_threads - PSI_SWEATER_USE_CALLER_THREAD );
+    create_pool( max_threads );
 }
 
 std::uint32_t shop::number_of_items() const noexcept
@@ -1306,10 +1306,12 @@ std::uint32_t shop::number_of_items() const noexcept
 }
 
 PSI_COLD
-void shop::create_pool( hardware_concurrency_t const size )
+void shop::create_pool( hardware_concurrency_t const max_threads )
 {
-    BOOST_ASSERT_MSG( size <= thrd_lite::get_hardware_concurrency_max(), "Requested parallelism level not offered in hardware." );
     BOOST_ASSERT( pool_.empty() );
+    auto const spread_workers{ static_cast<hardware_concurrency_t>( max_threads - PSI_SWEATER_USE_CALLER_THREAD ) };
+    auto const size          { std::max<hardware_concurrency_t>( 1, spread_workers ) };
+    BOOST_ASSERT_MSG( size <= thrd_lite::get_hardware_concurrency_max(), "Requested parallelism level not offered in hardware." );
     brexit_.store( false, std::memory_order_relaxed );
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     open_spread_.store( 0, std::memory_order_relaxed ); // names a slot of the pool that is gone
@@ -1324,14 +1326,11 @@ void shop::create_pool( hardware_concurrency_t const size )
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
         idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
 #   endif // EWS
-        if ( size )
-        {
-            auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
-            slots_      = std::make_unique<spread_slot[]>( slot_count );
-            slot_count_ = slot_count;
-            for ( std::uint32_t slot{ 0 }; slot < slot_count_; ++slot )
-                slots_[ slot ].p_parent = this;
-        }
+        auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
+        slots_      = std::make_unique<spread_slot[]>( slot_count );
+        slot_count_ = slot_count;
+        for ( std::uint32_t slot{ 0 }; slot < slot_count_; ++slot )
+            slots_[ slot ].p_parent = this;
         for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
         {
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -1339,6 +1338,7 @@ void shop::create_pool( hardware_concurrency_t const size )
 #       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
             pool_[ worker_index ] = worker_loop( worker_index );
         }
+        spread_workers_ = spread_workers;
     }
     BOOST_CATCH( ... ) // no memory, or a thread could not be started: the workers before it already run
     {
@@ -1370,7 +1370,8 @@ void shop::stop_and_destroy_pool() noexcept
         }
     }
     slots_.reset();
-    slot_count_ = 0;
+    slot_count_     = 0;
+    spread_workers_ = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     idle_.reset();
 #endif
@@ -1517,14 +1518,13 @@ shop::spread_setup shop::set_up_spread
     parallelizable_iterations_count = 1;
 #endif // PSI_SWEATER_USE_PARALLELIZATION_COST
 
-    auto const worker_threads{ static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
-    auto const other_workers { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
-    auto const parts         { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
+    auto const threads{ spread_workers_ + 1U - caller_is_worker }; // 0 for the one worker of a parallelism of one, which spreads alone
+    auto const parts  { std::max<iterations_t>( 1, std::min<iterations_t>( iterations / parallelizable_iterations_count, threads ) ) };
     // No limit on what a spread may leave queued is needed: one ticket per
     // slot, one invite per idle worker. The number of workers wanted is not
     // lowered before the last piece is claimed: doing that as pieces are
     // claimed makes small spreads slower (see docs/spread.md).
-    auto       wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+    auto       wanted { static_cast<hardware_concurrency_t>( parts - 1 ) };
 #if PSI_SWEATER_MACHINE_LOAD_LIMIT
     wanted = leave_cpus( wanted );
 #endif // PSI_SWEATER_MACHINE_LOAD_LIMIT

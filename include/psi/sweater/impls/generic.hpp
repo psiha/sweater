@@ -43,6 +43,7 @@
 #endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <psi/functionoid/functionoid.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <coroutine>
 #include <cstddef>
@@ -266,9 +267,8 @@ public:
     /// item. From one of the pool's own workers it queues the item on the
     /// worker's own queue, without a signal, like a yield: the worker takes
     /// it as soon as the item it runs now returns, unless an idle worker
-    /// steals it first. Returns false when the pool has no workers (a
-    /// parallelism of one) and when the item cannot be queued. The call is
-    /// counted by wait_until_idle().
+    /// steals it first. Returns false when the item cannot be queued. The call
+    /// is counted by wait_until_idle().
     template <void ( * fn )( void * ) noexcept>
     bool submit_raw( void * const context ) noexcept
     {
@@ -492,8 +492,9 @@ public:
     bool bind_worker       ( hardware_concurrency_t worker_index, cpu_affinity_mask ) noexcept;
     bool bind_worker_to_cpu( hardware_concurrency_t worker_index, unsigned cpu_id   ) noexcept;
 
-    /// Changes how many threads work on a spread, its caller included; 0
-    /// counts as 1. Unless that is already their number, all workers are
+    /// Changes how many threads work on a spread, its caller included. With 1,
+    /// every spread runs on its caller alone and one worker runs what is fired;
+    /// 0 counts as 1. Unless that is already their number, all workers are
     /// stopped and new ones are started, without the priority and the CPUs that
     /// set_priority() and bind_worker() gave to the old ones.
     ///
@@ -502,8 +503,8 @@ public:
     /// runs on the shop must therefore not call this either.
     ///
     /// Throws when a thread cannot be started or there is no memory. The shop
-    /// then has no workers: spreads run on their callers, until a later call
-    /// succeeds.
+    /// then has no workers: spreads run on their callers and nothing can be
+    /// fired, until a later call succeeds.
     void set_max_allowed_threads( hardware_concurrency_t max_threads );
 
     std::uint32_t number_of_items() const noexcept;
@@ -535,7 +536,7 @@ private:
     struct spread_count {};
 #endif // PSI_SWEATER_CPU_SHARING
 
-    void create_pool( hardware_concurrency_t size );
+    void create_pool( hardware_concurrency_t max_threads );
 
     void stop_and_destroy_pool() noexcept;
 
@@ -639,6 +640,9 @@ private:
     {
         static_assert( noexcept( std::declval<Functor &>()() ), "Fire and forget work has to be noexcept" );
 
+        if ( PSI_UNLIKELY( this->pool_.empty() ) ) // see set_max_allowed_threads()
+            return false;
+
         if constexpr( work_t::requires_allocation<Functor> )
         {
             struct self_destructed_work
@@ -667,9 +671,6 @@ private:
                 Functor * __restrict p_functor = nullptr;
             }; // struct self_destructed_work
             static_assert( std::is_trivially_destructible_v<self_destructed_work> );
-
-            if ( PSI_UNLIKELY( this->pool_.empty() ) )
-                return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
             return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
@@ -713,9 +714,6 @@ private:
                 alignas( alignof( Functor ) ) char storage[ sizeof( Functor ) ];
             }; // struct self_destructed_work
 
-            if ( PSI_UNLIKELY( this->pool_.empty() ) )
-                return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
-
             return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
     }
@@ -730,33 +728,6 @@ private:
             return true;
         item.template target_as<Work>().discard();
         return false;
-    }
-
-    // A parallelism of one leaves the pool empty (the caller of a spread is the
-    // one thread): a fired item then gets a detached thread of its own that
-    // owns it and touches nothing of the shop, so the shop does not wait for it
-    // (also not in its destructor). No thread setup: it inherits that of the
-    // firing thread. A thread that cannot be started is a failed fire.
-    template <typename Work>
-    static bool fire_on_a_detached_thread( Work && work ) noexcept
-    {
-        auto const p_work{ new ( std::nothrow ) Work{ std::move( work ) } };
-        if ( !p_work )
-        {
-            work.discard();
-            return false;
-        }
-        detail::in_flight_inc(); // the in_flight_dec() is in the work
-        thrd_lite::thread thread;
-        if ( !thread.try_start( [ p_work ]() noexcept { ( *p_work )(); delete p_work; } ) )
-        {
-            detail::in_flight_dec();
-            p_work->discard();
-            delete p_work;
-            return false;
-        }
-        thread.detach();
-        return true;
     }
 
     // Queues a fired item and signals a worker for it. The item is counted
@@ -979,12 +950,15 @@ private:
 #   else
 #       define NUM_THREAD_CORRECTIONS PSI_SWEATER_USE_CALLER_THREAD
 #   endif
-    using pool_threads_t = psi::vm::fc_vector<worker_thread, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY - NUM_THREAD_CORRECTIONS>;
+    using pool_threads_t = psi::vm::fc_vector<worker_thread, std::max( 1, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY - NUM_THREAD_CORRECTIONS )>;
 #   undef NUM_THREAD_CORRECTIONS
 #else
     using pool_threads_t = std::span<worker_thread>;
 #endif
     pool_threads_t pool_;
+    // The workers that take part in spreads: all of them, or none when the one
+    // worker of the pool is there only for fired work (a parallelism of one).
+    hardware_concurrency_t spread_workers_{ 0 };
 }; // class shop
 
 template <typename F>

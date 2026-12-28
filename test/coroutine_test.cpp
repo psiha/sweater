@@ -159,16 +159,16 @@ TEST( Schedule, HopsAllocateNothing )
     EXPECT_TRUE( settles( pool ) );
 }
 
-// With a parallelism of one the pool has no workers: the coroutine goes on
-// on the calling thread, as a spread runs on its caller alone.
-TEST( Schedule, StaysOnTheCallerWithoutWorkers )
+// With a parallelism of one, too, there is a worker for the coroutine.
+TEST( Schedule, MovesToTheWorkerOfAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
     outcome result;
     hop( pool, 3, result );
-    ASSERT_TRUE( result.done.load( std::memory_order_acquire ) );
-    EXPECT_EQ( result.after, std::this_thread::get_id() );
+    result.wait();
+    EXPECT_NE( result.after, std::this_thread::get_id() );
+    EXPECT_TRUE( settles( pool ) );
 }
 
 // Many coroutines hopping at once, from several threads: every hop resumes
@@ -291,7 +291,7 @@ TEST( SpreadAsync, AwaitingASpreadAllocatesNothing )
     EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ spreads } );
 }
 
-TEST( SpreadAsync, RunsOnTheCallerWithoutWorkers )
+TEST( SpreadAsync, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
@@ -462,7 +462,7 @@ TEST( WhenAll, AwaitingAllocatesNothing )
     EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ awaits } );
 }
 
-TEST( WhenAll, RunsOnTheCallerWithoutWorkers )
+TEST( WhenAll, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );

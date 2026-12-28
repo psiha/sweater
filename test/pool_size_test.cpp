@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -67,13 +68,22 @@ namespace
     // A thread that was joined can still be listed for a moment.
     auto threads_of_the_process() { return std::distance( std::filesystem::directory_iterator{ "/proc/self/task" }, {} ); }
 
-    // Whether the shop runs a spread and an item.
-    ::testing::AssertionResult works( shop & work_shop )
+    void run_nothing( void * ) noexcept {}
+
+    ::testing::AssertionResult spreads( shop & work_shop )
     {
         std::atomic<std::uint32_t> iterations{ 0 };
         work_shop.spread_the_sweat( 1000, [ & ]( auto const start, auto const end ) noexcept { iterations += end - start; } );
         if ( iterations != 1000 )
             return ::testing::AssertionFailure() << iterations << " of 1000 iterations ran";
+        return ::testing::AssertionSuccess();
+    }
+
+    // Whether the shop runs a spread and an item.
+    ::testing::AssertionResult works( shop & work_shop )
+    {
+        if ( auto const spread{ spreads( work_shop ) }; !spread )
+            return spread;
         if ( auto future{ work_shop.dispatch( []() noexcept { return 42; } ) }; future.get() != 42 )
             return ::testing::AssertionFailure() << "a wrong result";
         return ::testing::AssertionSuccess();
@@ -120,14 +130,15 @@ TEST( PoolSize, AConstructorWithoutMemoryForItsQueueThrows )
 }
 #endif // EWS
 
-// The shop has no threads then: a spread runs on its caller, and the next call
-// that can start them brings them back.
+// The shop has no threads then: a spread runs on its caller, what is fired is
+// refused, and the next call that can start them brings them back.
 TEST( PoolSize, AShopThatCannotStartAThreadStaysUsable )
 {
     shop work_shop;
     auto const threads{ work_shop.number_of_workers() };
     if ( threads < 4 )
         GTEST_SKIP() << "needs at least 3 workers besides the caller";
+    auto const captured{ std::make_shared<int>( 1 ) };
     for ( auto const started : { 0, 1 } )
     {
         {
@@ -135,11 +146,27 @@ TEST( PoolSize, AShopThatCannotStartAThreadStaysUsable )
             EXPECT_THROW( work_shop.set_max_allowed_threads( static_cast<hardware_concurrency_t>( threads - 1 ) ), std::exception );
         }
         EXPECT_EQ( test::worker_threads( work_shop ), 0U );
-        EXPECT_TRUE( works( work_shop ) );
+        EXPECT_TRUE( spreads( work_shop ) );
+        EXPECT_FALSE( work_shop.fire_and_forget( [ captured ]() noexcept {} ) );
+        EXPECT_FALSE( work_shop.fire_and_forget( [ captured, large = std::array<char, 1024>{} ]() noexcept { (void)large; } ) );
+        EXPECT_THROW( work_shop.dispatch     ( [ captured ]() noexcept { return 1; } ).get(), std::bad_alloc );
+        EXPECT_THROW( work_shop.dispatch_lite( [ captured ]() noexcept { return 1; } ).get(), std::bad_alloc );
+        EXPECT_FALSE( work_shop.submit_raw<&run_nothing>( nullptr ) );
+        EXPECT_EQ( captured.use_count(), 1 ); // the refused work is gone
         work_shop.set_max_allowed_threads( threads );
         EXPECT_EQ( work_shop.number_of_workers(), threads );
         EXPECT_TRUE( works( work_shop ) );
     }
+}
+
+// The caller of a spread may be a thread besides a worker for each CPU.
+TEST( PoolSize, OneThreadMoreThanTheCpus )
+{
+    shop work_shop;
+    auto const threads{ static_cast<hardware_concurrency_t>( thrd_lite::get_hardware_concurrency_max() + PSI_SWEATER_USE_CALLER_THREAD ) };
+    work_shop.set_max_allowed_threads( threads );
+    EXPECT_EQ( work_shop.number_of_workers(), threads );
+    EXPECT_TRUE( works( work_shop ) );
 }
 
 // The threads stay, and with them their priority and their CPUs.
