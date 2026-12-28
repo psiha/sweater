@@ -226,6 +226,13 @@ sweater_add_test( sweater_condvar_test condvar_test.cpp )
 # psi::thrd_lite::monitor (monitor.hpp): a mutex and its condition variable as one object.
 sweater_add_test( sweater_monitor_test monitor_test.cpp )
 
+# psi::thrd_lite::thread (thread.hpp).
+sweater_add_test( sweater_thread_test thread_test.cpp )
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test refuse threads
+    target_compile_definitions( sweater_thread_test PRIVATE SWEATER_TEST_WRAPS_PTHREAD_CREATE )
+    target_link_options( sweater_thread_test PRIVATE -Wl,--wrap=pthread_create )
+endif()
+
 # The same tests against the condattr (CLOCK_MONOTONIC + pthread_cond_init) fallback
 # implementation, which the stock Apple/glibc builds never select (and Apple cannot build). The condvar .cpp is
 # compiled straight into the executable (the library is deliberately not linked) so the

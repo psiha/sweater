@@ -15,9 +15,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
-#include "condvar.hpp"
 #include <psi/build/attributes.hpp>
-#include "mutex.hpp"
 #ifdef _WIN32
 #include "windows/thread.hpp"
 #else
@@ -32,8 +30,8 @@
 #endif // BOOST_NO_EXCEPTIONS
 
 #include <memory>
-#include <mutex>
 #include <type_traits>
+#include <utility>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
 {
@@ -50,40 +48,6 @@ namespace detail
 
 class thread : public thread_impl
 {
-private:
-    class synchronized_invocation // TODO futex impl
-    {
-    public:
-        synchronized_invocation( void const * const p_functor ) noexcept
-            :
-            p_functor_     ( const_cast<void *>( p_functor ) ),
-            lock_          ( mutex_                          ),
-            functor_copied_( false                           )
-        {}
-
-        ~synchronized_invocation() noexcept
-        {
-            while ( PSI_UNLIKELY( !functor_copied_ ) )
-                event_.wait( lock_ );
-        }
-
-        template <typename Functor>
-        auto & functor() const noexcept { return *static_cast<Functor *>( p_functor_ ); }
-
-        auto notify() noexcept
-        {
-            functor_copied_ = true;
-            event_.notify_one();
-        }
-
-    private:
-        void *                  const p_functor_;
-        mutex                         mutex_;
-        condition_variable            event_;
-        std::unique_lock<mutex>       lock_;
-        bool volatile                 functor_copied_;
-    }; // struct synchronized_invocation
-
 public:
     thread() noexcept = default;
    ~thread() noexcept { BOOST_ASSERT_MSG( !joinable(), "Abandoning a thread!" ); }
@@ -93,40 +57,29 @@ public:
 
     thread & operator=( thread && other ) noexcept
     {
-        this->handle_ = other.handle_;
-        other.handle_ = {};
+        if ( this != &other )
+        {
+            BOOST_ASSERT_MSG( !joinable(), "Abandoning a thread!" );
+            this->handle_ = std::exchange( other.handle_, native_handle_type{} );
+        }
         return *this;
     }
 
+    /// Starts a thread that runs a copy of the functor. A functor that does not
+    /// fit into a pointer (or is not trivially copyable) is allocated for the
+    /// thread, which destroys it when it is done. Throws std::bad_alloc when that
+    /// allocation fails and std::runtime_error when the thread cannot be created.
     template <class F>
     thread & operator=( F && functor )
     {
         using ret_t   = std::invoke_result_t<thread_procedure, void *>;
         using Functor = std::decay_t<F>;
 
-        if constexpr ( detail::fits_into_a_pointer< F > )
+        if constexpr ( detail::fits_into_a_pointer< Functor > )
         {
-            void * context;
+            void * context{ nullptr }; // a small functor does not fill it
             new ( &context ) Functor( std::forward<F>( functor ) );
             create( &invoke_tiny_functor<Functor>, context );
-        }
-        else
-        if constexpr ( noexcept( Functor( std::forward<F>( functor ) ) ) )
-        {
-            synchronized_invocation context( &functor );
-
-            create
-            (
-                []( void * const p_context ) noexcept -> ret_t
-                {
-                    auto & synchronized_context( *static_cast<synchronized_invocation *>( p_context ) );
-                    Functor local_functor( std::forward<F>( synchronized_context.functor<Functor>() ) );
-                    synchronized_context.notify();
-                    local_functor();
-                    return 0;
-                },
-                &context
-            );
         }
         else
         {
@@ -163,7 +116,7 @@ public:
     {
         using Functor = std::decay_t<F>;
         static_assert( detail::fits_into_a_pointer< Functor > );
-        void * context;
+        void * context{ nullptr }; // a small functor does not fill it
         new ( &context ) Functor( std::forward<F>( functor ) );
         BOOST_ASSERT_MSG( !joinable(), "A thread already created" );
         return thread_impl::create( &invoke_tiny_functor<Functor>, context );
