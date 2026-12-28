@@ -48,7 +48,7 @@ private:
 template <typename Shop, typename F>
 void spread_chunked( Shop & shop, F && work, iterations_t const iterations ) noexcept
 {
-    auto const number_of_chunks{ thrd_lite::hardware_concurrency_max }; // to be turned into a parameter if needed later
+    auto const number_of_chunks{ thrd_lite::get_hardware_concurrency_max() }; // to be turned into a parameter if needed later
     auto /*const*/ worker
     {
         [

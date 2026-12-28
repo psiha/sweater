@@ -141,7 +141,9 @@ public:
     PSI_SWEATER_PURE
     static hardware_concurrency_t number_of_workers() noexcept
     {
-        return thrd_lite::hardware_concurrency_max;
+        // Not hardware_concurrency_max: a static object of another file may use a
+        // shop in its constructor before that one is initialised.
+        return thrd_lite::get_hardware_concurrency_max();
     }
 
     /// GCD dispatch_apply equivalent — synchronous parallel loop.

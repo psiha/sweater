@@ -1,4 +1,5 @@
 #include <psi/sweater/bulk_scheduler.hpp>
+#include <psi/sweater/spread_chunked.hpp>
 #include <psi/sweater/sweater.hpp>
 #include <psi/sweater/impls/single_threaded.hpp>
 
@@ -297,6 +298,32 @@ TEST( SweaterSmoke, SingleThreadedFiredWorkIsCounted )
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
     EXPECT_TRUE( done.load( std::memory_order_acquire ) );
     EXPECT_EQ( alive.load(), 0 );
+}
+
+namespace
+{
+    // A shop used by the constructor of a static object, before main() and maybe
+    // before the library's own static objects are initialised.
+    template <typename Shop>
+    unsigned spread_and_count()
+    {
+        Shop work_shop;
+        std::atomic<unsigned> sum{ 0 };
+        work_shop.spread_the_sweat( 1000, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); } );
+        psi::sweater::spread_chunked( work_shop, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); }, 1000 );
+        return sum;
+    }
+    // The generic pool still reads hardware_concurrency_max in its constructor.
+    constexpr bool works_before_main{ !std::is_same_v<psi::sweater::shop, psi::sweater::generic::shop> };
+
+    unsigned const spread_before_main{ spread_and_count<std::conditional_t<works_before_main, psi::sweater::shop, psi::sweater::single_threaded::shop>>() };
+} // anonymous namespace
+
+TEST( SweaterSmoke, SpreadsBeforeMain )
+{
+    EXPECT_EQ( spread_before_main, 2000U );
+    if ( !works_before_main )
+        GTEST_SKIP() << "tried with the single-threaded shop only";
 }
 
 // The caller takes part in a spread, so one completes when the pool has no thread

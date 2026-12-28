@@ -119,11 +119,14 @@ public:
     PSI_SWEATER_PURE
     static thrd_lite::hardware_concurrency_t number_of_workers() noexcept
     {
-        BOOST_ASSERT_MSG( thrd_lite::hardware_concurrency_max == std::thread::hardware_concurrency(), "Hardware concurrency changed at runtime!?" );
+        // Not hardware_concurrency_max: a static object of another file may use a
+        // shop in its constructor before that one is initialised.
+        auto const workers{ thrd_lite::get_hardware_concurrency_max() };
+        BOOST_ASSERT_MSG( workers == std::thread::hardware_concurrency(), "Hardware concurrency changed at runtime!?" );
 #   if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-        BOOST_ASSUME( thrd_lite::hardware_concurrency_max <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
+        BOOST_ASSUME( workers <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
 #   endif
-        return thrd_lite::hardware_concurrency_max;
+        return workers;
     }
 
     template <typename F>
@@ -138,7 +141,7 @@ public:
         // but not larger (or simply <VAR>iterations</VAR>) to also mitigate
         // GCD (internal dispatch_apply loop) overheads.
         // The index of a chunk has the type of a CPU count.
-        iterations_t const number_of_chunks{ thrd_lite::to_hardware_concurrency( 4U * thrd_lite::hardware_concurrency_max ) };
+        iterations_t const number_of_chunks{ thrd_lite::to_hardware_concurrency( 4U * number_of_workers() ) };
         auto /*const*/ worker
         {
             [
