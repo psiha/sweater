@@ -3,8 +3,7 @@ name: Build & Test
 on:
   push:
     branches: [ "master" ]
-  pull_request:
-    branches: [ "master" ]
+  pull_request: # also the ones on top of another pull request
 
 jobs:
   build:
@@ -41,6 +40,11 @@ jobs:
           - { os: ubuntu-26.04,        name: Clang-CPU-Limits,        cc: clang, cxx: clang++, gen: '-G Ninja',                  cpu_sharing: 'ON', machine_load: 'ON', benchmarks: 'ON' }
           - { os: windows-2025-vs2026, name: Clang-CL-CPU-Sharing,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic, cpu_sharing: 'ON' }
           - { os: macos-26,            name: Apple-Clang-CPU-Sharing, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic, cpu_sharing: 'ON' }
+          # The choices that no platform makes by default.
+          - { os: ubuntu-26.04,        name: Clang-Single-Threaded,   cc: clang, cxx: clang++, gen: '-G Ninja', impl: single_threaded }
+          - { os: ubuntu-26.04,        name: Clang-libuv,             cc: clang, cxx: clang++, gen: '-G Ninja', impl: libuv }
+          - { os: ubuntu-26.04,        name: Clang-Condvar-Semaphore, cc: clang, cxx: clang++, gen: '-G Ninja', condvar_semaphore: 'ON' }
+          - { os: ubuntu-26.04,        name: Clang-Module,            cc: clang, cxx: clang++, gen: '-G Ninja', module: 'ON' }
           # Windows on Arm. The runner also runs ARM64EC binaries natively.
           - { os: windows-11-arm, name: MSVC-ARM64-Generic,    cc: msvc, cxx: msvc, gen: '',                         impl: generic }
           - { os: windows-11-arm, name: Clang-CL-ARM64,        cc: msvc, cxx: msvc, gen: '-T ClangCL'                              }
@@ -58,7 +62,7 @@ jobs:
         xcode-version: latest
 
     - name: Install LLVM/Clang 23
-      if: matrix.config.name == 'Clang' || matrix.config.name == 'Clang-Outcome' || matrix.config.name == 'Clang-CPU-Limits'
+      if: runner.os == 'Linux' && matrix.config.cxx == 'clang++'
       # https://apt.llvm.org
       run: |
         wget https://apt.llvm.org/llvm.sh
@@ -106,6 +110,8 @@ jobs:
             -DPSI_SWEATER_CPU_SHARING=${{ matrix.config.cpu_sharing || 'OFF' }} \
             -DPSI_SWEATER_MACHINE_LOAD_LIMIT=${{ matrix.config.machine_load || 'OFF' }} \
             -DSWEATER_BENCHMARKS=${{ matrix.config.benchmarks || 'OFF' }} \
+            -DPSI_SWEATER_FORCE_CONDVAR_SEMAPHORE=${{ matrix.config.condvar_semaphore || 'OFF' }} \
+            -DPSI_SWEATER_MODULE=${{ matrix.config.module || 'OFF' }} \
             -S "${{ steps.strings.outputs.source-dir }}" && exit 0
           rm -rf "${{ steps.strings.outputs.build-output-dir }}"
           sleep $(( attempt * 20 ))
@@ -119,12 +125,64 @@ jobs:
       working-directory: ${{ steps.strings.outputs.build-output-dir }}
       run: ctest --progress --extra-verbose --output-on-failure --build-config ${{ matrix.build_type }}
 
-  tsan:
-    # The generic pool's tests under ThreadSanitizer. test/tsan.supp says
-    # what is suppressed and why.
-    name: Clang ThreadSanitizer
+  sanitizers:
+    # All tests with the generic pool, without and with the limits that are off by
+    # default. test/tsan.supp says what is suppressed under ThreadSanitizer and why.
+    name: Clang sanitizers — ${{ matrix.sanitizers }}${{ matrix.cpu_limits == 'ON' && ' — CPU limits' || '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 40
+
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizers: [ 'thread', 'address,undefined' ]
+        cpu_limits: [ 'OFF', 'ON' ]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install LLVM/Clang 23
+      run: |
+        wget https://apt.llvm.org/llvm.sh
+        chmod u+x llvm.sh
+        sudo ./llvm.sh 23 all
+        sudo apt-get install -y ninja-build libuv1-dev
+
+    - name: Configure CMake
+      # Some tests replace operator new, which the sanitizers also define.
+      shell: bash
+      run: |
+        for attempt in 1 2 3 4; do
+          cmake -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ \
+            -DCMAKE_C_COMPILER=/usr/lib/llvm-23/bin/clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=${{ matrix.sanitizers }} -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ matrix.sanitizers }} -Wl,--allow-multiple-definition" \
+            -DPSI_SWEATER_IMPL=generic \
+            -DPSI_SWEATER_CPU_SHARING=${{ matrix.cpu_limits }} \
+            -DPSI_SWEATER_MACHINE_LOAD_LIMIT=${{ matrix.cpu_limits }} \
+            -S . && exit 0
+          rm -rf build
+          sleep $(( attempt * 20 ))
+        done
+        exit 1
+
+    - name: Build
+      run: cmake --build build -j
+
+    - name: Test
+      working-directory: build
+      env:
+        TSAN_OPTIONS: suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1 second_deadlock_stack=1
+      run: ctest --output-on-failure --timeout 600
+
+  # A project that uses the library: with its own concurrentqueue target and
+  # without a C++ version.
+  host_project:
+    name: Host project
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
     - uses: actions/checkout@v4
@@ -140,32 +198,18 @@ jobs:
       shell: bash
       run: |
         for attempt in 1 2 3 4; do
-          cmake -B build -G Ninja \
-            -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ \
-            -DCMAKE_C_COMPILER=/usr/lib/llvm-23/bin/clang \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS=-fsanitize=thread \
-            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
-            -DPSI_SWEATER_IMPL=generic \
-            -DPSI_SWEATER_CPU_SHARING=ON \
-            -DPSI_SWEATER_MACHINE_LOAD_LIMIT=ON \
-            -S . && exit 0
+          cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=/usr/lib/llvm-23/bin/clang++ -DCMAKE_BUILD_TYPE=Debug -S test/host_project && exit 0
           rm -rf build
           sleep $(( attempt * 20 ))
         done
         exit 1
 
     - name: Build
-      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test sweater_cpu_sharing_test sweater_machine_load_test
+      run: cmake --build build -j
 
     - name: Test
-      working-directory: build/test
-      env:
-        TSAN_OPTIONS: suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1 second_deadlock_stack=1
-      run: |
-        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test sweater_cpu_sharing_test sweater_machine_load_test; do
-          ./$t --gtest_brief=1 || exit 1
-        done
+      working-directory: build
+      run: ctest --output-on-failure
 
   # The benchmark suite and the spread benchmark build, and every case of the suite runs
   # and computes the right answer at its smallest size. No timing is asserted: the times of a shared runner mean nothing.

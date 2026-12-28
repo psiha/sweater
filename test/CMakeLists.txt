@@ -78,6 +78,14 @@ if ( NOT EMSCRIPTEN )
     target_link_libraries( sweater_long_task_test PRIVATE ${CMAKE_DL_LIBS} )
 endif()
 
+# These use calls that the single_threaded and libuv shops do not have yet
+# (dispatch_lite() without a slot, dispatch_outcome(), set_max_allowed_threads()).
+if ( PSI_SWEATER_IMPL MATCHES "^(single_threaded|libuv)$" )
+    set( sweater_tests_of_every_call sweater_smoke_test sweater_shop_stress_test sweater_long_task_test )
+    set_target_properties( ${sweater_tests_of_every_call} PROPERTIES EXCLUDE_FROM_ALL ON )
+    set_tests_properties ( ${sweater_tests_of_every_call} PROPERTIES DISABLED         ON )
+endif()
+
 # The single_threaded shop (a thread per task), on every platform.
 sweater_add_long_task_test( sweater_long_task_single_threaded_test )
 target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEATER_LONG_TASK_TEST_SINGLE_THREADED SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )

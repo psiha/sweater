@@ -429,8 +429,10 @@ TYPED_TEST( ShopCoroutines, SpreadAsyncFromInsideABlockingSpread )
 TYPED_TEST( ShopCoroutines, SpreadAsyncDoesNotHoldTheAwaitingThread )
 {
     TypeParam shop;
-    if ( shop.number_of_workers() < 2 )
+    raw_call probe;
+    if ( shop.number_of_workers() < 2 || !shop.template submit_raw<&count_the_call>( &probe ) ) // a libuv shop without a loop has workers and cannot reach them
         GTEST_SKIP() << "needs a second thread";
+    wait_for_zero( probe.calls );
     held_spread held;
     await_held_spread( shop, held );
     EXPECT_EQ( held.remaining.load(), 1u ) << "the other thread is still inside its piece";
