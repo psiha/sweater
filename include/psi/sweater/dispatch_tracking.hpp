@@ -11,6 +11,7 @@
 #pragma once
 //------------------------------------------------------------------------------
 #include "threading/hardware_concurrency.hpp"
+#include "threading/steady_deadline.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -60,7 +61,7 @@ inline void in_flight_dec() noexcept
     std::chrono::steady_clock::duration timeout = std::chrono::minutes{ 5 }
 ) noexcept
 {
-    auto const deadline{ std::chrono::steady_clock::now() + timeout };
+    auto const deadline{ thrd_lite::steady_deadline( timeout ) };
     while ( in_flight_count() != 0 )
     {
         if ( std::chrono::steady_clock::now() >= deadline )

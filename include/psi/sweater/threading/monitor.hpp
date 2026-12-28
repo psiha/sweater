@@ -20,6 +20,7 @@
 
 #include "condvar.hpp"
 #include "mutex.hpp"
+#include "steady_deadline.hpp"
 #include "with_lock.hpp"
 
 #include <boost/assert.hpp>
@@ -77,7 +78,7 @@ public:
     template <typename Rep, typename Period, typename Done>
     bool wait_for( lock_t & lock, std::chrono::duration<Rep, Period> const limit, Done && done ) noexcept( noexcept( done() ) )
     {
-        return wait_until( lock, clock_t::now() + std::chrono::ceil<clock_t::duration>( limit ), std::forward<Done>( done ) );
+        return wait_until( lock, steady_deadline( limit ), std::forward<Done>( done ) );
     }
 
     /// Wakes every waiter to check its condition again.

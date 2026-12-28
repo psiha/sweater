@@ -140,6 +140,21 @@ TEST( SweaterSmoke, DispatchLiteVoidResult )
     future.get(); // must not throw
 }
 
+// "For ever": now() + the timeout does not fit the clock.
+TEST( SweaterSmoke, WaitUntilIdleTakesTheLongestTimeout )
+{
+    psi::sweater::shop work_shop;
+    std::atomic<bool> done{ false };
+    ASSERT_TRUE( work_shop.fire_and_forget( [ &done ]() noexcept
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        done.store( true, std::memory_order_release );
+    } ) );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::steady_clock::duration::max() ) );
+    EXPECT_TRUE( done.load( std::memory_order_acquire ) );
+    EXPECT_TRUE( psi::sweater::test::wait_for( [ &done ] { return done.load( std::memory_order_acquire ); } ) );
+}
+
 TEST( SweaterSmoke, DispatchLiteIntoASlot )
 {
     psi::sweater::shop work_shop;
