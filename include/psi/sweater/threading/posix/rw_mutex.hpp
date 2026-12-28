@@ -202,6 +202,14 @@ reader_preferring_rw_mutex : public rw_mutex
 public:
     reader_preferring_rw_mutex() noexcept : rw_mutex( reader_preferring ) {}
 
+    // The base's copies are writer preferring, so these start over as the default
+    // constructor does (a copy or a move never takes over any state, see rw_mutex).
+    explicit
+    reader_preferring_rw_mutex( [[ maybe_unused ]] reader_preferring_rw_mutex const &  other ) noexcept : reader_preferring_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Copy allowed only for dormant mutexes" ); }
+    reader_preferring_rw_mutex( [[ maybe_unused ]] reader_preferring_rw_mutex       && other ) noexcept : reader_preferring_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Relocation allowed only for dormant mutexes" ); }
+
+    reader_preferring_rw_mutex & operator=( reader_preferring_rw_mutex && ) noexcept = default;
+
     // Shadow (non-virtual -- rw_mutex has no virtuals) the read side only: reader
     // preference makes a nested read acquire natively deadlock-free (a queued writer
     // never blocks an already-arrived reader from re-acquiring), so the base class's

@@ -49,6 +49,7 @@
 #include <shared_mutex>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
@@ -325,6 +326,53 @@ TYPED_TEST( ReaderPreferringContract, NestedReadDoesNotDeadlockBehindQueuedWrite
     writer.join();
     EXPECT_TRUE( writer_done.load() );
     EXPECT_FALSE( m.is_locked() );
+}
+
+// A copy or a move gives a new, unlocked mutex of the same type, so it has to have
+// the same preference: a nested read next to a queued writer must still be admitted.
+TYPED_TEST( ReaderPreferringContract, CopiedAndMovedMutexesAdmitNestedReads )
+{
+    auto const admits_nested_read
+    {
+        []( TypeParam & m )
+        {
+            std::atomic<bool> writer_queued{ false };
+            m.acquire_ro();
+            std::thread writer{ [ & ]
+            {
+                writer_queued = true;
+                m.acquire_rw();
+                m.release_rw();
+            } };
+            while ( !writer_queued.load() )
+            {
+                std::this_thread::yield();
+            }
+            std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // let the writer actually park
+            auto const admitted{ m.try_acquire_ro() }; // (a plain acquire would hang the test)
+            if ( admitted )
+            {
+                m.release_ro();
+            }
+            m.release_ro();
+            writer.join();
+            return admitted;
+        }
+    };
+
+    TypeParam original;
+    TypeParam copied{ original };
+    TypeParam moved { std::move( original ) };
+    TypeParam assigned;
+    assigned = std::move( copied );
+    std::vector<TypeParam> grown( 1 );
+    grown.reserve( grown.capacity() + 1 );
+
+    EXPECT_TRUE( admits_nested_read( original   ) );
+    EXPECT_TRUE( admits_nested_read( copied     ) );
+    EXPECT_TRUE( admits_nested_read( moved      ) );
+    EXPECT_TRUE( admits_nested_read( assigned   ) );
+    EXPECT_TRUE( admits_nested_read( grown[ 0 ] ) );
 }
 
 // The inverted property from WriterPreferringContract: a NEW reader (a different
