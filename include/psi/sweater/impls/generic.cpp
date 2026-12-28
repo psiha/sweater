@@ -544,20 +544,26 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     // The owner of an awaited spread, once it has no pieces left: closes the
     // slot to newcomers and, while helpers are still joined, hands them the
     // coroutine to resume. Returns whether it did (the coroutine then
-    // suspends); if not, every helper has left already.
+    // suspends); if not, every worker has left already. wait_until_idle() has to
+    // wait for a suspended coroutine, which no item in a queue stands for: it is
+    // counted from before a worker can resume it until it has returned to that
+    // worker (see leave()).
     bool hand_over( std::coroutine_handle<> const awaiting ) noexcept
     {
         // Read only by a helper that saw continuation_bit, which is set below.
         continuation = awaiting;
         auto current{ gate.fetch_and( ~seats_mask, std::memory_order_acquire ) };
-        for ( ; ; )
+        if ( !( current & joined_mask ) )
+            return false;
+        detail::in_flight_inc();
+        do
         {
-            if ( !( current & joined_mask ) )
-                return false;
             // Release: the helper that leaves last reads continuation.
             if ( gate.compare_exchange_weak( current, current | continuation_bit, std::memory_order_acq_rel, std::memory_order_acquire ) )
                 return true;
-        }
+        } while ( current & joined_mask );
+        detail::in_flight_dec();
+        return false;
     }
 
     // The coroutine of an awaited spread runs again: every helper has left.
@@ -644,6 +650,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
             [[ maybe_unused ]] auto const synchronised{ gate.load( std::memory_order_acquire ) };
             auto const awaiting{ continuation };
             awaiting.resume();
+            detail::in_flight_dec(); // the coroutine has ended or awaits something else
         }
     }
 

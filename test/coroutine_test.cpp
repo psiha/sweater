@@ -291,6 +291,49 @@ TEST( SpreadAsync, AwaitingASpreadAllocatesNothing )
     EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ spreads } );
 }
 
+// An awaited spread is not idle work: not while a worker still runs a chunk of
+// it, and not while the coroutine that this worker then resumes runs.
+TEST( SpreadAsync, IsCountedUntilTheResumedCoroutineReturns )
+{
+    shop pool;
+    if ( pool.number_of_workers() < 2 )
+        GTEST_SKIP() << "the pool has no worker besides the calling thread";
+    ASSERT_TRUE( detail::wait_until_idle( std::chrono::seconds{ 30 } ) );
+
+    auto const caller{ std::this_thread::get_id() };
+    std::atomic<bool> joined       { false };
+    std::atomic<bool> end_chunk    { false };
+    std::atomic<bool> resumed      { false };
+    std::atomic<bool> end_coroutine{ false };
+    std::atomic<bool> ended        { false };
+    auto const await_spread_and_wait{ [ & ]() -> detached // outlives the coroutine, which uses its captures
+    {
+        co_await pool.spread_async( 2, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+        {
+            if ( std::this_thread::get_id() == caller )
+                test::wait_for( [ & ] { return joined.load(); } );
+            else
+            {
+                joined = true;
+                test::wait_for( [ & ] { return end_chunk.load(); } );
+            }
+        } );
+        resumed = true;
+        test::wait_for( [ & ] { return end_coroutine.load(); } );
+        ended = true;
+    } };
+    await_spread_and_wait();
+    // The awaiting thread is back here, the worker is in its chunk.
+    EXPECT_TRUE ( test::wait_for( [ & ] { return joined.load(); } ) );
+    EXPECT_FALSE( detail::wait_until_idle( std::chrono::milliseconds{ 50 } ) ) << "in the spread";
+    end_chunk = true;
+    EXPECT_TRUE ( test::wait_for( [ & ] { return resumed.load(); } ) );
+    EXPECT_FALSE( detail::wait_until_idle( std::chrono::milliseconds{ 50 } ) ) << "in the resumed coroutine";
+    end_coroutine = true;
+    EXPECT_TRUE ( test::wait_for( [ & ] { return ended.load(); } ) );
+    EXPECT_TRUE ( detail::wait_until_idle( std::chrono::seconds{ 30 } ) );
+}
+
 TEST( SpreadAsync, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;

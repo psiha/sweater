@@ -221,6 +221,9 @@ public:
     /// lvalue and moved into the awaiter otherwise.
     /// \note After the co_await the coroutine may run on another thread (see
     /// schedule()). The rules of spread_the_sweat() for <VAR>work</VAR> apply.
+    /// \note A coroutine that suspended is counted by wait_until_idle() until
+    /// it has been resumed and has ended or suspended again. Like fired work, it
+    /// must not call wait_until_idle() itself, which would wait for it.
     /// \note The workers take part in at most 64 awaited spreads of a shop at a
     /// time. The spreads of threads outside the pool count among these 64. One
     /// that starts while 64 are open runs on its thread alone.
