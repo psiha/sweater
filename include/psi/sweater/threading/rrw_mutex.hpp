@@ -113,8 +113,8 @@ namespace psi::thrd_lite
 // every guard move would have to re-link a per-thread list. And it would not remove the
 // search either: "is this mutex already held by this thread" is still a walk over the
 // thread's live holds. The registry walk is over that same live-hold set -- typically a
-// handful of entries, contiguous in private per-thread memory, allocation-free with an
-// SBO HeldVec -- so the intrusive variant saves nothing and costs API and move
+// handful of entries, contiguous in private per-thread memory, allocation-free for the
+// first of them -- so the intrusive variant saves nothing and costs API and move
 // complexity.
 //
 // Correctness rests on acquire/release being balanced on the SAME thread per mutex.
@@ -122,11 +122,11 @@ namespace psi::thrd_lite
 // ---------------------------------------------------------------------------
 // HeldVec
 // ---------------------------------------------------------------------------
-// The per-thread held-list container is a template parameter so callers pick the
-// storage / allocation policy without dragging a container dependency into sweater:
-// the default `rrw_mutex` alias uses std::vector (dependency-light, standalone), while
-// a caller that already has a small-vector can instantiate basic_rrw_mutex with an SBO
-// container to keep the shallow common case allocation-free.
+// The first few holds of a thread are stored in the registry itself, without an
+// allocation. The container for the ones past them is a template parameter so callers
+// pick the storage / allocation policy without dragging a container dependency into
+// sweater; the default `rrw_mutex` alias uses std::vector (dependency-light,
+// standalone).
 //
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -199,9 +199,7 @@ private:
 // reader_preferring_rw_mutex: on Linux this name is already taken by the genuinely
 // reader-preferring rw_mutex subclass (posix/rw_mutex.hpp, gated on the same macro).
 // Everywhere else, THIS mechanism -- dependency-light std::vector-backed
-// basic_rrw_mutex -- is what it means: consumers that already depend on a small-
-// vector can instantiate basic_rrw_mutex directly with an SBO container instead, to
-// keep the shallow common case allocation-free.
+// basic_rrw_mutex -- is what it means (see HeldVec above for the parameter).
 #ifndef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
 using reader_preferring_rw_mutex = basic_rrw_mutex< std::vector<detail::read_hold> >;
 #endif

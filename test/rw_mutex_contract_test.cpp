@@ -45,6 +45,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
@@ -515,6 +516,92 @@ TYPED_TEST( GuardContract, MovedFromGuardDoesNotRelease )
     }
     EXPECT_TRUE( m.try_acquire_rw() );
     m.release_rw();
+}
+
+//==============================================================================
+// The per-thread record of read holds (read_recursion_registry.hpp), which
+// basic_rrw_mutex uses on every platform.
+//==============================================================================
+
+namespace
+{
+    // Records whether it is used after its destructor ran.
+    struct checked_holds : std::vector<detail::read_hold>
+    {
+        using base = std::vector<detail::read_hold>;
+
+        checked_holds() noexcept { ++alive; }
+       ~checked_holds() noexcept { --alive; destroyed = true; }
+
+        template <typename ... Args>
+        decltype( auto ) emplace_back( Args && ... args )
+        {
+            if ( destroyed )
+                used_after_destruction = true;
+            return base::emplace_back( std::forward<Args>( args ) ... );
+        }
+
+        bool volatile destroyed{ false };
+
+        static inline std::atomic<int > alive                 { 0     };
+        static inline std::atomic<bool> used_after_destruction{ false };
+    }; // struct checked_holds
+
+    using checked_rrw_mutex = basic_rrw_mutex<checked_holds>;
+} // anonymous namespace
+
+// A lock taken by the destructor of a thread_local or static object can come after
+// the thread's record of its read holds was destroyed, so there must be nothing to
+// destroy.
+TEST( ReadHolds, ALockTakenWhileTheThreadEndsIsTracked )
+{
+    static checked_rrw_mutex m;
+    static std::atomic<bool> nested_read_worked{ false };
+    struct locks_at_thread_exit
+    {
+        ~locks_at_thread_exit() noexcept
+        {
+            basic_ro_lock<checked_rrw_mutex> const outer{ m };
+            nested_read_worked = m.try_acquire_ro();
+            if ( nested_read_worked )
+                m.release_ro();
+        }
+        void touch() const noexcept {}
+    };
+    std::thread{ []
+    {
+        thread_local locks_at_thread_exit const last_user;
+        last_user.touch(); // constructed before the record of read holds, so destroyed after it
+        basic_ro_lock<checked_rrw_mutex> const lock{ m };
+    } }.join();
+
+    EXPECT_TRUE ( nested_read_worked                       );
+    EXPECT_FALSE( checked_holds::used_after_destruction    );
+    EXPECT_FALSE( m.is_locked()                            );
+    static_assert( std::is_trivially_destructible_v<detail::read_recursion_registry<checked_holds>> );
+}
+
+// More locks at once than the record has room for in itself: all are tracked, and
+// the memory for the others is freed with the last of them.
+TEST( ReadHolds, ManyLocksAtOnce )
+{
+    static constexpr std::size_t count{ 100 };
+    auto const alive_before{ checked_holds::alive.load() };
+    std::thread{ [ & ]
+    {
+        std::vector<checked_rrw_mutex> mutexes( count );
+        for ( auto & m : mutexes ) { m.acquire_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.try_acquire_ro() ); } // nested
+        for ( auto & m : mutexes ) { m.release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.is_locked() ); }
+        for ( auto & m : mutexes ) { m.release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_FALSE( m.is_locked() ); }
+
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.try_acquire_ro() ); }
+        for ( std::size_t i{ count }; i-- > 0; ) { mutexes[ i ].release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_FALSE( m.is_locked() ); }
+        EXPECT_EQ( checked_holds::alive, alive_before );
+    } }.join();
 }
 
 //==============================================================================
