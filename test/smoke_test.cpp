@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <new>
 #include <set>
 #include <stdexcept>
@@ -46,6 +47,7 @@ namespace psi::sweater::generic { class shop; } // to tell whether it is the imp
 namespace
 {
     std::atomic<std::uint64_t> allocations{ 0 };
+    [[ maybe_unused ]] thread_local bool refuse_allocations{ false }; // the calling thread runs out of memory
 } // anonymous namespace
 
 #if SWEATER_TEST_COUNTS_ALLOCATIONS
@@ -59,7 +61,7 @@ namespace
 void * operator new( std::size_t const size )
 {
     allocations.fetch_add( 1, std::memory_order_relaxed );
-    if ( auto const p{ std::malloc( size ? size : 1 ) } )
+    if ( auto const p{ refuse_allocations ? nullptr : std::malloc( size ? size : 1 ) } )
     {
         return p;
     }
@@ -68,7 +70,7 @@ void * operator new( std::size_t const size )
 void * operator new( std::size_t const size, std::nothrow_t const & ) noexcept
 {
     allocations.fetch_add( 1, std::memory_order_relaxed );
-    return std::malloc( size ? size : 1 );
+    return refuse_allocations ? nullptr : std::malloc( size ? size : 1 );
 }
 void operator delete( void * const p                       ) noexcept { std::free( p ); }
 void operator delete( void * const p, std::size_t          ) noexcept { std::free( p ); }
@@ -234,24 +236,23 @@ namespace
     constexpr bool fires_with_after_noexcept{ noexcept( std::declval<Shop &>().fire_with_after( std::declval<Work>(), std::declval<After>() ) ) };
 
     template <typename Shop>
-    bool check_failure_to_fire( Shop & work_shop )
+    void check_failure_to_fire( Shop & work_shop )
     {
-        if constexpr ( std::is_same_v<Shop, psi::sweater::generic::shop> )
-        {
-            static_assert(  fires_noexcept<Shop, small_work       > );
-            static_assert( !fires_noexcept<Shop, large_work<true >> ); // allocates
-            static_assert( !fires_noexcept<Shop, large_work<false>> );
-            static_assert(  fires_with_after_noexcept<Shop, small_work       , small_work       > );
-            static_assert( !fires_with_after_noexcept<Shop, large_work<true >, small_work       > );
-            static_assert( !fires_with_after_noexcept<Shop, small_work       , large_work<false>> );
+        // The generic pool reports a large item that gets no memory with an
+        // exception, the others return false.
+        constexpr bool throws_without_memory{ std::is_same_v<Shop, psi::sweater::generic::shop> };
 
-            EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{}               ), std::runtime_error );
-            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
-            return true;
-        }
-        else
+        static_assert( fires_noexcept<Shop, small_work       >                           );
+        static_assert( fires_noexcept<Shop, large_work<true >> != throws_without_memory );
+        static_assert( !fires_noexcept<Shop, large_work<false>>                          );
+        EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{} ), std::runtime_error );
+
+        if constexpr ( requires { work_shop.fire_with_after( small_work{}, small_work{} ); } ) // not on every shop
         {
-            return false;
+            static_assert( fires_with_after_noexcept<Shop, small_work       , small_work       >                           );
+            static_assert( fires_with_after_noexcept<Shop, large_work<true >, small_work       > != throws_without_memory );
+            static_assert( !fires_with_after_noexcept<Shop, small_work      , large_work<false>>                           );
+            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
         }
     }
 } // anonymous namespace
@@ -262,11 +263,50 @@ TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
 {
     psi::sweater::shop work_shop;
     ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending on detached threads
-    if ( !check_failure_to_fire( work_shop ) )
-        GTEST_SKIP() << "only the generic pool passes the exception on";
+    check_failure_to_fire( work_shop );
     EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
     EXPECT_TRUE( work_shop.fire_and_forget( large_work<true>{} ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+}
+
+// Without memory for the item the caller is told, the work is destroyed and the
+// program goes on.
+TEST( SweaterSmoke, FiringWorkWithoutMemoryFails )
+{
+    if ( !SWEATER_TEST_COUNTS_ALLOCATIONS )
+        GTEST_SKIP() << "allocations are not replaced under a sanitizer";
+
+    struct refuses_allocations
+    {
+         refuses_allocations() noexcept { refuse_allocations = true ; }
+        ~refuses_allocations() noexcept { refuse_allocations = false; }
+    };
+    psi::sweater::shop work_shop;
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    auto const captured{ std::make_shared<int>( 1 ) };
+    {
+        bool fired;
+        try
+        {
+            refuses_allocations const no_memory;
+            fired = work_shop.fire_and_forget( [ captured, large = large_work<true>{} ]() noexcept { large(); } );
+        }
+        catch ( std::bad_alloc const & ) // the generic pool
+        {
+            fired = false;
+        }
+        EXPECT_FALSE( fired );
+    }
+    EXPECT_EQ( captured.use_count(), 1 );
+    EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
+
+    psi::thrd_lite::result_slot<int> number;
+    {
+        refuses_allocations const no_memory;
+        work_shop.dispatch_lite( number, [ captured, large = large_work<true>{} ]() noexcept { large(); return 1; } );
+    }
+    EXPECT_THROW( number.get(), std::bad_alloc );
+    EXPECT_EQ( captured.use_count(), 1 );
 }
 
 namespace

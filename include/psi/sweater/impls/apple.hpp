@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <exception>
 #include <future>
+#include <new>
 #include <thread>
 #include <type_traits>
 
@@ -182,9 +183,10 @@ public:
         return true;
     }
 
-    /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
+    /// Returns false when there is no memory for the work. An exception from the
+    /// construction of the copy that the pool runs reaches the caller.
     template <typename F>
-    static std::true_type fire_and_forget( F && work ) noexcept
+    static bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {
         static_assert( noexcept( work() ), "Fire and forget work has to be noexcept" );
 
@@ -234,7 +236,9 @@ public:
             // exactly once, on the worker, sequenced after execution (and is
             // no extra cost -- Block_copy heap-allocates the block AND the
             // byref cell anyway).
-            auto const p_heap_work( new Functor( std::forward<F>( work ) ) );
+            auto const p_heap_work( new ( std::nothrow ) Functor( std::forward<F>( work ) ) );
+            if ( PSI_UNLIKELY( !p_heap_work ) )
+                return false;
             detail::in_flight_inc();
             dispatch_async_f
             (
@@ -252,7 +256,7 @@ public:
                 }
             );
         }
-        return {};
+        return true;
     }
 
     template <typename F>
@@ -326,14 +330,21 @@ public:
         slot.expect_result();
         BOOST_TRY
         {
-            fire_and_forget
-            (
-                [ p_slot = &slot, work = std::forward<F>( work ) ]
-                () mutable noexcept
-                {
-                    p_slot->run( work );
-                }
-            );
+            auto const queued
+            {
+                fire_and_forget
+                (
+                    [ p_slot = &slot, work = std::forward<F>( work ) ]
+                    () mutable noexcept
+                    {
+                        p_slot->run( work );
+                    }
+                )
+            };
+            if ( !queued ) [[ unlikely ]]
+            {
+                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
+            }
         }
         BOOST_CATCH( ... ) // the work did not move or the closure did not get its memory: the work was not queued
         {

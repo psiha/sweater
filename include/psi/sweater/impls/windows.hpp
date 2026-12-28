@@ -217,8 +217,10 @@ public:
         ) != FALSE;
     }
 
+    /// Returns false when there is no memory for the work. An exception from the
+    /// construction of the copy that the pool runs reaches the caller.
     template <typename F>
-    static bool fire_and_forget( F && work ) noexcept
+    static bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {
         static_assert( noexcept( std::declval<std::decay_t<F> &>()() ), "fire_and_forget work must be noexcept" );
         using Functor = std::remove_reference_t<F>;
@@ -295,12 +297,14 @@ public:
     template <typename Work, typename After>
     static bool fire_with_after( Work && work, After && after ) noexcept
     (
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<Work>, Work &&> ) &&
-        noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<After>, After &&> ) &&
-        noexcept( std::declval<Work &>()() ) &&
-        noexcept( std::declval<After &>()() )
+        std::is_nothrow_constructible_v     <std::decay_t<Work >, Work  &&> &&
+        std::is_nothrow_constructible_v     <std::decay_t<After>, After &&> &&
+        std::is_nothrow_move_constructible_v<std::decay_t<Work >>           &&
+        std::is_nothrow_move_constructible_v<std::decay_t<After>>
     )
     {
+        static_assert( noexcept( std::declval<std::decay_t<Work > &>()() ), "Work must be noexcept"  );
+        static_assert( noexcept( std::declval<std::decay_t<After> &>()() ), "After must be noexcept" );
         return fire_and_forget(
             [w = std::forward<Work>( work ), a = std::forward<After>( after )]() mutable noexcept
             {
@@ -353,10 +357,9 @@ public:
 
         auto pair( thrd_lite::make_promise_future<result_t>() );
 
-        // fire_and_forget() always runs the closure -- asynchronously via the
-        // thread-pool submission, or synchronously inline as its own
-        // fallback on submission failure (see above) -- so the promise is
-        // never abandoned.
+        // fire_and_forget() runs the closure, on the pool or, when the pool does
+        // not take it, inline. When there is no memory for the closure it is
+        // destroyed without having run, and the future gets a broken_promise.
         fire_and_forget(
             [ p = std::move( pair.first ), f = std::forward<F>( work ) ]() mutable noexcept
             {
