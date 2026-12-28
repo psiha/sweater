@@ -37,11 +37,12 @@
 #include <boost/core/no_exceptions_support.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <future>
-#include <latch>
 #include <memory>
+#include <new>
 #include <type_traits>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -144,7 +145,10 @@ public:
     }
 
     /// GCD dispatch_apply equivalent — synchronous parallel loop.
-    /// Splits into 4×number_of_workers chunks for work-stealing headroom.
+    /// Splits into 4×number_of_workers chunks. The caller and the pool's
+    /// threads take them from one counter, so the spread also completes when
+    /// every thread of the pool is busy or blocked: the caller then runs all of
+    /// it, and what the pool has not started by the end is cancelled.
     template <typename F>
     static bool spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t /*parallelizable_count*/ = 1 ) noexcept
     {
@@ -153,57 +157,47 @@ public:
         if ( PSI_UNLIKELY( iterations == 0 ) )
             return true;
 
-        auto const num_workers{ number_of_workers() };
-        auto const num_chunks { static_cast<iterations_t>(
-            std::min( iterations, static_cast<iterations_t>( 4 * num_workers ) )
-        ) };
+        iterations_t const num_workers{ number_of_workers() };
+        auto         const num_chunks { std::min( iterations, 4 * num_workers ) };
 
-        // Type-erased chunk descriptor — trivially destructible so _alloca is safe.
-        struct chunk_ctx
+        struct chunks
         {
-            void const   * p_work;
-            iterations_t   start;
-            iterations_t   end;
-            std::latch   * p_latch;
-            void (*invoke)( void const *, iterations_t, iterations_t ) noexcept;
-        };
-        static_assert( std::is_trivially_destructible_v<chunk_ctx> );
+            std::remove_reference_t<F> &    work;
+            chunked_spread            const setup;
+            iterations_t              const count;
+            std::atomic<iterations_t>       next{ 0 };
 
-        // Type-erase F into a plain function pointer once, reuse for all chunks.
-        void (*const invoke_fn)( void const *, iterations_t, iterations_t ) noexcept =
-            []( void const * pw, iterations_t s, iterations_t e ) noexcept
+            void run() noexcept
             {
-                ( *static_cast<std::decay_t<F> const *>( pw ) )( s, e );
-            };
-
-        std::latch sync{ static_cast<std::ptrdiff_t>( num_chunks ) };
-
-        // Stack-allocate chunk contexts — safe because sync.wait() keeps this frame alive.
-        auto * const ctxs{ static_cast<chunk_ctx *>( _alloca( num_chunks * sizeof( chunk_ctx ) ) ) };
-
-        chunked_spread const setup{ iterations, num_chunks };
-        for ( iterations_t i{ 0 }; i < num_chunks; ++i )
-        {
-            auto const [start, end]{ setup.chunk_range( static_cast<hardware_concurrency_t>( i ) ) };
-            ctxs[ i ] = chunk_ctx{ &work, start, end, &sync, invoke_fn };
-            if ( PSI_UNLIKELY( !TrySubmitThreadpoolCallback(
-                []( PTP_CALLBACK_INSTANCE, PVOID ctx ) noexcept
+                for ( auto chunk{ next.fetch_add( 1, std::memory_order_relaxed ) }; chunk < count; chunk = next.fetch_add( 1, std::memory_order_relaxed ) )
                 {
-                    auto const & c{ *static_cast<chunk_ctx const *>( ctx ) };
-                    c.invoke( c.p_work, c.start, c.end );
-                    c.p_latch->count_down();
-                },
-                &ctxs[ i ],
-                nullptr // default system thread pool
-            ) ) )
-            {
-                // Pool exhausted — run inline on the caller rather than hang.
-                work( start, end );
-                sync.count_down();
+                    auto const [start, end]{ setup.chunk_range( static_cast<hardware_concurrency_t>( chunk ) ) };
+                    work( start, end );
+                }
             }
-        }
+        } spread{ work, { iterations, num_chunks }, num_chunks };
 
-        sync.wait();
+        // One work object, queued once for every thread that can take part
+        // besides the caller. When the system cannot create it, the caller does it all.
+        auto const participants{ std::min( num_chunks, num_workers ) };
+        auto const p_pool_work
+        {
+            ( participants > 1 )
+                ? ::CreateThreadpoolWork( []( PTP_CALLBACK_INSTANCE, PVOID const p_chunks, PTP_WORK ) noexcept { static_cast<chunks *>( p_chunks )->run(); }, &spread, nullptr )
+                : nullptr
+        };
+        if ( p_pool_work )
+        {
+            for ( iterations_t i{ 1 }; i < participants; ++i )
+                ::SubmitThreadpoolWork( p_pool_work );
+        }
+        spread.run();
+        if ( p_pool_work )
+        {
+            // Cancels the calls that have not started and waits for the others.
+            ::WaitForThreadpoolWorkCallbacks( p_pool_work, true );
+            ::CloseThreadpoolWork           ( p_pool_work       );
+        }
         return true;
     }
 

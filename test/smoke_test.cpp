@@ -299,6 +299,38 @@ TEST( SweaterSmoke, SingleThreadedFiredWorkIsCounted )
     EXPECT_EQ( alive.load(), 0 );
 }
 
+// The caller takes part in a spread, so one completes when the pool has no thread
+// left for it: here every thread is held by fired work, which waits for the end of
+// the test. (More items than any pool has threads.)
+TEST( SweaterSmoke, ASpreadCompletesWhileFiredWorkHoldsEveryThread )
+{
+    constexpr int items{ 1000 };
+    psi::sweater::shop work_shop;
+    std::atomic<bool> release{ false };
+    std::atomic<bool> spread { false };
+    std::atomic<int > sum    { 0     };
+    {
+        psi::sweater::test::releases_on_exit const releases{ release };
+        for ( int i{ 0 }; i < items; ++i )
+            ASSERT_TRUE( work_shop.fire_and_forget( [ &release ]() noexcept { release.wait( false, std::memory_order_acquire ); } ) );
+
+        std::thread spreader
+        {
+            [ & ]() noexcept
+            {
+                work_shop.spread_the_sweat( 1000, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<int>( end - begin ); } );
+                spread = true;
+            }
+        };
+        EXPECT_TRUE( psi::sweater::test::wait_for( [ &spread ] { return spread.load(); }, std::chrono::seconds( 10 ) ) );
+        release = true;
+        release.notify_all();
+        spreader.join();
+    }
+    EXPECT_EQ( sum.load(), 1000 );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 60 ) ) );
+}
+
 TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )
 {
     psi::sweater::single_threaded::shop work_shop;
