@@ -221,9 +221,9 @@ bodies, where only differences with disjoint ranges count.
   only gain is 3% on nested spreads of depth 4 on AMD.
 - **Bulk enqueue of the invitations.** With a ticket and invites there is nothing
   left to enqueue in bulk.
-- **No wake tree for fired items.** The invites form a tree of their own, but a
-  burst of fired items still needs the tree of `propagate_spread_wake()`. Without
-  it, the test `FiredProbesRunWhileWorkersWaitForNestedSpreads` fails every time.
+- **No wake tree for fired items.** The invites form a tree of their own. The tree
+  of `propagate_spread_wake()` serves bursts of fired items, which get their
+  workers sooner with it (see `docs/fire-path.md`).
 - **A wider invite fan-out at the start of a spread** has not been measured.
 - **No invite while any invite to the slot is still queued**, whether or not the
   spread before ran alone. Under background load on the AMD machine below, the

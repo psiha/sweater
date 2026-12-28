@@ -178,16 +178,17 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 // store is visible to other cores. On x86 every read-modify-write is a locked
 // instruction, which no later load passes, so there only the compiler has to
 // be kept from moving the load up (a property of the x86 mapping, not one the
-// C++ model promises), which is why run() sets executing_ with an exchange,
-// not a store.
+// C++ model promises), which is why begin_executing() sets executing_ with an
+// exchange, not a store.
 //
 // - The busy pairing: enqueue_on() signals the target (a fetch_add on its
-//   event_ count), fences, reads its executing_; the worker loop's run() sets
+//   event_ count), fences, reads its executing_; begin_executing() sets
 //   executing_ (an exchange), fences, reads its event_ count (try_wait()).
 //   Ruled out: the enqueuer sees the worker not running an item and the
 //   worker sees no token, leaving the item queued behind the running one with
 //   no other worker woken. Whichever side sees the other wakes an idle worker
-//   to steal the item (both may, then one is woken for nothing).
+//   to steal the item (both may, then one is woken for nothing). wake_idle()
+//   does the enqueuer's part too, for the worker that it wakes to steal.
 // - The idle pairing: a producer queues the item, fences (in wake_idle()),
 //   reads the idle set; a worker sets its bit in the set (set_idle(), a
 //   fetch_or), fences, reads the queue (empty()). Ruled out: the producer sees
@@ -1025,23 +1026,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 {
 #               if PSI_SWEATER_EXACT_WORKER_SELECTION
                     // Work queued on this worker since it last looked waits
-                    // behind the item about to run, possibly for long. The
-                    // worker half of the busy pairing (see fence_after_rmw();
-                    // its partner is enqueue_on()): set executing_, fence,
-                    // take a token from event_; if it gets one, it wakes an
-                    // idle worker to steal (who finds nothing if that token's
-                    // item was already taken, by a thief or by this worker).
-                    // With nothing queued anywhere there is nothing to steal
-                    // (the token was the item that is about to run), so
-                    // nobody is woken: whoever queued an item behind this one
-                    // either published it before the signal whose token this
-                    // takes, or sees executing_. docs/fire-path.md has the
-                    // measured cost of each wake.
-                    auto & self{ parent.pool_[ worker_index ] };
-                    self.executing_.exchange( true, std::memory_order_seq_cst );
-                    fence_after_rmw();
-                    if ( work_event.try_wait() && !queue.empty() ) [[ unlikely ]]
-                        parent.wake_idle( 1, worker_index );
+                    // behind the item about to run, possibly for long.
+                    parent.begin_executing( worker_index );
 #               endif // EWS
                     events::worker_work_begin( worker_index );
                     work();
@@ -1053,7 +1039,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                     // false has signalled this worker, which no longer runs
                     // an item and takes the token (or the item) before it
                     // waits.
-                    self.executing_.store( false, std::memory_order_relaxed );
+                    parent.pool_[ worker_index ].executing_.store( false, std::memory_order_relaxed );
 #               endif // EWS
                 }
             };
@@ -1118,9 +1104,9 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // sleepers below it in the tree, waiting for its pieces. The
                 // join is not counted as an item of the shop, as the spreads
                 // that workers run on their own are not: every spinning worker
-                // joins at about the same moment. It sets executing_, with the
-                // busy pairing of run(), for an item queued on it while it
-                // runs the pieces.
+                // joins at about the same moment. It calls begin_executing(), as
+                // for an item, because items can be queued on it while it runs
+                // the pieces.
                 if ( auto const p_open{ parent.spin_for_work( work_event, seen_spread ) } )
                 {
                     events::worker_sleep_end( worker_index );
@@ -1132,13 +1118,9 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                         work_event.wait( worker_spin_count );
                         continue;
                     }
-                    auto & self{ parent.pool_[ worker_index ] };
-                    self.executing_.exchange( true, std::memory_order_seq_cst );
-                    fence_after_rmw();
-                    if ( work_event.try_wait() && !queue.empty() ) [[ unlikely ]]
-                        parent.wake_idle( 1, worker_index );
+                    parent.begin_executing( worker_index );
                     spread_slot::spinner_entry{ p_open }();
-                    self.executing_.store( false, std::memory_order_relaxed );
+                    parent.pool_[ worker_index ].executing_.store( false, std::memory_order_relaxed );
                     continue;
                 }
 #           elif PSI_SWEATER_SPIN_BEFORE_SUSPENSION
@@ -1162,6 +1144,9 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // queue's depth is not read here, because that reads the head
                 // and tail of every sub-queue and each woken worker would pay
                 // it before it wakes the next ones (see docs/fire-path.md).
+                // Only a worker that still holds a token, or that wake_idle()
+                // woke for a queued item, reads it, later, when it has taken an
+                // item (see wake_for_queued_items()).
                 if ( parent.number_of_items() > 1 )
                     parent.propagate_spread_wake( worker_index );
 #           endif // EWS
@@ -1760,10 +1745,11 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
     BOOST_ASSUME( workers > 0 );
     // Depth-bounded sticky dispatch: stay on the current target while its
     // backlog is small, spill to another worker only once it piles up. The
-    // backlog proxy is the target's event semaphore's unconsumed-token count
-    // (one signal per enqueued item; an awake worker burns leftover tokens
-    // through its empty-drain wait() cycles, so the count only accumulates
-    // while the worker is BUSY -- exactly the "this one needs help" signal).
+    // backlog proxy is the target's event semaphore's unconsumed-token count:
+    // one signal per enqueued item. The worker takes one when it wakes or finds
+    // its queue empty, and all of them when it starts an item (see
+    // wake_for_queued_items()), so the count grows while the worker is waking
+    // up, and can be zero while many items are queued behind a running one.
     // Signaling a non-parked worker is syscall-free (the semaphore's exact
     // sleeper accounting), so a serial-ish stream of fires keeps hitting the
     // same warm, awake worker at fetch_add cost per item -- profiling showed
@@ -1806,7 +1792,7 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
 
 // The target may be running an item (it started since it was picked, or every
 // worker was busy), leaving the work queued behind it. The enqueuer half of the
-// busy pairing (see fence_after_rmw(); its partner is run() in worker_loop()):
+// busy pairing (see fence_after_rmw(); its partner is begin_executing()):
 // signal the target's event_, fence, read its executing_; if set, an idle
 // worker is woken to steal.
 bool shop::enqueue_on( worker_thread & target, work_t && work ) noexcept
@@ -1871,18 +1857,80 @@ bool shop::claim_idle( hardware_concurrency_t const worker_index ) noexcept
     return ( word.load( std::memory_order_relaxed ) & bit ) && ( word.fetch_and( ~bit, std::memory_order_seq_cst ) & bit ); // the bit was set: it is ours to signal
 }
 
+// Called by a worker that is about to run an item, or pieces of a spread. The
+// worker half of the busy pairing (see fence_after_rmw(); its partner is
+// enqueue_on()): set executing_, fence, look for tokens in event_. Whoever
+// queued an item on this worker either signalled it before this look, or sees
+// executing_ and wakes an idle worker itself.
+void shop::begin_executing( hardware_concurrency_t const worker_index ) noexcept
+{
+    auto & self{ pool_[ worker_index ] };
+    self.executing_.exchange( true, std::memory_order_seq_cst );
+    fence_after_rmw();
+    if ( self.event_.try_wait() || self.wakes_more_.load( std::memory_order_relaxed ) ) [[ unlikely ]]
+        wake_for_queued_items( worker_index );
+}
+
+// Called when the worker had a token in its event_, or when wake_idle() woke it
+// for a queued item (wakes_more_). In both cases an item that nobody else was
+// woken for may still be queued: a token stands for an item that was queued on
+// this worker before it set executing_, and a worker that was woken for one
+// item takes whichever it finds first, which can be another one, such as a call
+// that a worker queued with submit_raw() and that nobody was woken for. This
+// worker looks at the queue again only when it is done, which may take long, so
+// it wakes idle workers now, one for each item in the queue, but at most
+// wakes_per_worker. Each of them does the same when it has taken an item.
+//
+// So the wakes go on until the queue is empty or no worker is idle, and no fired
+// item stays behind a busy worker while another worker is idle:
+// - A worker keeps wakes_more_ until it has taken an item, and it does not sleep
+//   while the queue has one. If it sleeps, others have taken all of the items.
+// - A worker that finds nobody idle here need not wake anybody: all the others
+//   run something or are on their way to the queue, and look there before they
+//   sleep (the idle pairing).
+// propagate_spread_wake() does not ensure this, because it does not reach every
+// idle worker.
+//
+// The limit keeps a burst of short items cheap: it is over after a few wakes.
+// Without it a burst of empty items would wake the whole pool, one system call
+// after the other, while the item that this worker has taken waits for them
+// (docs/fire-path.md has the numbers).
+//
+// A worker that found no item sleeps with wakes_more_ still set, so the next
+// thing that it runs, however much later, brings it here once although nothing
+// was left to it. That costs a look at the queue, and wakes for what is queued
+// at that time.
+void shop::wake_for_queued_items( hardware_concurrency_t const worker_index ) noexcept
+{
+    auto & self{ pool_[ worker_index ] };
+    // The other tokens stand for items that are counted below. Left there, each
+    // of them would bring the worker here again.
+    for ( auto left{ self.event_.pending() }; ( left > 0 ) && self.event_.try_wait(); --left ) {}
+    // The items that the wakers saw in the queue have to be visible to depth()
+    // below. Two wakers can set the flag before it is cleared here (the second
+    // one claimed this worker when it was idle again): both use an exchange, so
+    // that this one synchronizes with each of them and not only with the last.
+    if ( self.wakes_more_.load( std::memory_order_relaxed ) )
+        self.wakes_more_.exchange( false, std::memory_order_acquire );
+    if ( auto const queued{ queue_.depth() } )
+        wake_idle( static_cast<hardware_concurrency_t>( std::min<std::size_t>( queued, wakes_per_worker ) ), worker_index );
+}
+
 // Wake propagation: a worker woken while the shop counts items claims and
 // signals the two idle workers that are its children in a binary tree over
 // the worker indices (the children of i are 2i+1 and 2i+2), so that a burst
 // of work wakes log2( N ) levels of workers without its producer paying a
 // wake-up per worker. A spread's invites carry a tree of their own (every
-// helper invites two more, see spread_slot::entry). This one is still
-// needed for fired items: a burst fired at a sleeping pool piles up on a
-// worker that was signalled but has not woken yet (its idle bit is still set,
-// so dispatch keeps choosing it), and the busy pairing in run() wakes only one
-// thief per item that worker starts, so without this the rest of the burst
-// waits behind its first item. A false positive (items that are merely
-// executing) costs a look at two idle bits.
+// worker that joins invites two more, see spread_slot::entry). This one serves
+// fired items: a burst fired at a sleeping pool piles up on a worker that was
+// signalled but has not woken yet (its idle bit is still set, so dispatch
+// keeps choosing it), and this wakes others for it as soon as that worker is
+// awake. It only makes them come sooner: a child that is not idle at that
+// moment (it runs an item, or its thread has not started yet) passes nothing
+// on, and the workers below it are not reached. That no fired item waits
+// behind a busy worker while another one is idle is the task of
+// wake_for_queued_items(). A false positive (items that are merely executing)
+// costs a look at two idle bits.
 // Prior art: oneTBB's "chain reaction", in which each woken thread wakes up to
 // two more (private_server::propagate_chain_reaction()), and the binary fan-out
 // of OpenXLA's Worker::Parallelize():
@@ -1930,7 +1978,17 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
                 }
                 else
                 {
-                    pool_[ worker_index ].notify();
+                    // A worker that was signalled for an item of its own is in
+                    // the set until it is awake, so the one claimed here may
+                    // have started that item before this signal. The busy
+                    // pairing, as in enqueue_on(), tells: another worker is
+                    // woken in its place.
+                    auto & worker{ pool_[ worker_index ] };
+                    worker.wakes_more_.exchange( true, std::memory_order_release ); // before the signal, and not a store: see wake_for_queued_items()
+                    worker.notify();
+                    fence_after_rmw();
+                    if ( worker.executing_.load( std::memory_order_relaxed ) ) [[ unlikely ]]
+                        continue;
                 }
                 ++woken;
                 --count;
