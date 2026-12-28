@@ -37,7 +37,8 @@ namespace
             case EOWNERDEAD     : return lock_status::owner_died;
             case ENOTRECOVERABLE: return lock_status::not_recoverable;
             default:
-                BOOST_ASSERT_MSG( result == EBUSY || result == ETIMEDOUT, "unexpected pthread_mutex error" );
+                // EDEADLK: the calling thread already holds it (an error checking mutex reports that, other mutexes say EBUSY).
+                BOOST_ASSERT_MSG( result == EBUSY || result == ETIMEDOUT || result == EDEADLK, "unexpected pthread_mutex error" );
                 return lock_status::busy;
         }
     }
@@ -70,7 +71,12 @@ robust_mutex::robust_mutex() noexcept
 
 robust_mutex::~robust_mutex() noexcept { BOOST_VERIFY( ::pthread_mutex_destroy( &mutex_ ) == 0 ); }
 
-lock_status robust_mutex::lock    () noexcept { return status( ::pthread_mutex_lock   ( &mutex_ ) ); }
+lock_status robust_mutex::lock() noexcept
+{
+    auto const result{ ::pthread_mutex_lock( &mutex_ ) };
+    BOOST_ASSERT_MSG( result != EDEADLK, "lock of a robust_mutex that the calling thread already holds" );
+    return status( result );
+}
 lock_status robust_mutex::try_lock() noexcept { return status( ::pthread_mutex_trylock( &mutex_ ) ); }
 
 lock_status robust_mutex::try_lock_for( std::chrono::nanoseconds const timeout ) noexcept

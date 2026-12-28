@@ -44,6 +44,10 @@ namespace psi::thrd_lite
 //   not_recoverable_bit  an owner unlocked with inconsistent_bit set. Every
 //                        lock then fails until the object is constructed
 //                        again.
+// The kernel mutex is recursive and this lock is not, so owner_thread_ tells
+// whether a thread that found held_bit set took the mutex a second time. The
+// id of a dead owner can be in use again, but then the mutex was abandoned or
+// created afresh, and the wait or the creation reports that.
 
 namespace
 {
@@ -60,12 +64,13 @@ namespace
     }
 } // anonymous namespace
 
-robust_mutex:: robust_mutex() noexcept : name_{ detail::new_kernel_object_id() }, owner_handle_{ 0 }, state_{ 0 } {}
+robust_mutex:: robust_mutex() noexcept : name_{ detail::new_kernel_object_id() }, owner_handle_{ 0 }, state_{ 0 }, owner_thread_{ 0 } {}
 robust_mutex::~robust_mutex() noexcept { BOOST_ASSERT_MSG( !( state_.load( std::memory_order_relaxed ) & held_bit ), "destroying a locked robust_mutex" ); }
 
 lock_status robust_mutex::acquire( unsigned long const milliseconds ) noexcept
 {
     auto const mutex{ ::CreateMutexW( nullptr, FALSE, detail::kernel_object_name( L'm', name_ ) ) };
+    bool const existed{ ::GetLastError() == ERROR_ALREADY_EXISTS };
     BOOST_ASSERT_MSG( mutex, "cannot create or open the robust_mutex's kernel mutex" );
     if ( !mutex ) [[ unlikely ]]
         return lock_status::busy;
@@ -87,8 +92,18 @@ lock_status robust_mutex::acquire( unsigned long const milliseconds ) noexcept
     }
     BOOST_ASSERT( result == WAIT_OBJECT_0 || result == WAIT_ABANDONED );
 
+    auto const state { state_.load( std::memory_order_acquire ) };
+    auto const thread{ ::GetCurrentThreadId() };
+    if ( existed && ( result == WAIT_OBJECT_0 ) && ( state & held_bit ) && ( owner_thread_.load( std::memory_order_relaxed ) == thread ) )
+    {
+        BOOST_ASSERT_MSG( milliseconds != INFINITE, "lock of a robust_mutex that the calling thread already holds" );
+        BOOST_VERIFY( ::ReleaseMutex( mutex ) );
+        ::CloseHandle( mutex );
+        return lock_status::busy;
+    }
+
     owner_handle_ = reinterpret_cast<std::uintptr_t>( mutex );
-    auto const state{ state_.load( std::memory_order_acquire ) };
+    owner_thread_.store( thread, std::memory_order_relaxed );
     if ( state & not_recoverable_bit )
     {
         release();
