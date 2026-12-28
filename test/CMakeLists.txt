@@ -327,7 +327,7 @@ set_target_properties( sweater_interleave_bench PROPERTIES RUNTIME_OUTPUT_DIRECT
 # Module correctness smoke test (module.cmake, PSI_SWEATER_MODULE) — only built when the option
 # is on, so it adds nothing to the default (off) CI matrix.
 if ( PSI_SWEATER_MODULE AND TARGET psi_sweater_module )
-    add_executable( sweater_module_smoke_test EXCLUDE_FROM_ALL module_smoke_test.cpp )
+    add_executable( sweater_module_smoke_test module_smoke_test.cpp )
     # psi_sweater_module supplies the declarations (import psi.sweater;); psi::sweater supplies
     # the real out-of-line definitions those declarations point at (the thread-pool worker loop,
     # the futex/semaphore/barrier backends, ...).
