@@ -10,13 +10,13 @@
 #include <psi/sweater/sweater.hpp>
 #include <psi/sweater/impls/single_threaded.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <coroutine>
 #include <cstdint>
 #include <deque>
-#include <exception>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -33,17 +33,7 @@ namespace
 {
     // A coroutine that starts at once and that nobody awaits: the test waits
     // on a counter that the coroutine decrements at its end.
-    struct detached
-    {
-        struct promise_type
-        {
-            detached            get_return_object  () const noexcept { return {}; }
-            std::suspend_never  initial_suspend    () const noexcept { return {}; }
-            std::suspend_never  final_suspend      () const noexcept { return {}; }
-            void                return_void        () const noexcept {}
-            [[ noreturn ]] void unhandled_exception() const noexcept { std::terminate(); }
-        };
-    };
+    using psi::sweater::test::detached;
 
     void wait_for_zero( std::atomic<std::uint32_t> & remaining ) noexcept
     {
