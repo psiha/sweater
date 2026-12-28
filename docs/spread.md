@@ -95,8 +95,8 @@ A spread queues two kinds of entry. One reusable ticket per slot is for workers
 that are busy when the spread starts and run out of work while it runs, and each
 worker that takes it while seats are left puts it back. Idle workers get an invite
 on their own queues: the caller invites one, and every helper that finds seats left
-invites up to two more before it joins. At most one ticket per slot and one invite
-per worker can be queued, whatever the number of spreads, so nothing limits how
+invites up to two more before it joins. At most one ticket per slot and about one
+invite per worker are queued, whatever the number of spreads, so nothing limits how
 many helpers a spread may ask for. The comments of `spread_slot` describe the
 protocol and why neither kind of entry does the job of the other.
 
@@ -113,16 +113,28 @@ took 5.6 instead of 9.8 us. The idle set has four workers to a cache line, becau
 the spinning workers leave it at the same moment: with sixteen to a line that
 spread took 7.7 us.
 
-A spread invites nobody while an invite to its slot is still queued and the spread
-before it in the slot ran alone. That spread was over before its helper could come,
-and the worker that runs the invite joins whichever spread is open in the slot by
-then and invites the rest. Without the rule a thread that spreads over and over
-wakes one more worker for every spread while the worker woken for the spread before
-is still on its way, and each invite holds the caller up before it starts on its own
-pieces. On macOS, where the workers fall asleep between the spreads of a burst of small
-spreads, an invite costs its caller mostly the system call that wakes the worker,
-and without the rule the burst takes several times as long. A spread that had helpers says nothing about the invites still queued: the
-quick ones have been run, and the ones left may be waiting for a core.
+A spread invites nobody while an invite to its slot and the slot's ticket are still
+queued and the spread before it in the slot ran alone. That spread was over before the
+invited worker could come, and the worker joins whichever spread is open in the slot by
+then and invites the rest. Without the rule a thread that spreads over and over wakes
+one more worker for every spread while the worker woken for the spread before is still
+on its way, and each invite holds the caller up before it starts on its own pieces. On
+macOS, where the workers fall asleep between the spreads of a burst of small spreads,
+an invite costs its caller mostly the system call that wakes the worker, and without
+the rule the burst takes several times as long. A spread that other workers joined says
+nothing about the invites still queued: the quick ones have been run, and the ones left
+may be waiting for a core.
+
+The worker that such a spread relies on may already have looked at how many workers the
+spread before wanted (or have found no open spread) and lost its core before it joined.
+The spread therefore sets a bit in the slot's word, and the invited worker clears the bit
+when it looks at how many workers are wanted and again when it joins: whenever it finds
+the bit set, it wakes others for this spread. Without the bit the caller and that one
+worker would run the spread while the rest of the pool slept. The spread still waits for
+that worker to get a core: until then its caller runs the pieces, together only with
+workers that run out of other work and take the ticket. A spread that has to queue its
+ticket does not rely on that worker: it may have looked for idle workers before the
+ticket was queued, and missed one that was about to sleep and had found the queue empty.
 
 A queue entry cannot be withdrawn. A scheme that queues one entry per invited
 helper, each naming its spread, therefore needs a limit shared by all spreads, or

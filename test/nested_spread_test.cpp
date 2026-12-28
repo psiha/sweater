@@ -46,6 +46,8 @@ namespace test_events
     // and how many it asked for the last time.
     constinit thread_local std::uint64_t          invites_sent   { 0 };
     constinit thread_local hardware_concurrency_t workers_invited{ 0 };
+    // invites_sent when this worker took the item that it runs.
+    constinit thread_local std::uint64_t          invites_sent_before_item{ 0 };
     // While set, a thread that asks for workers for a spread first waits for
     // it to be cleared (for hold_for at most), unless it is let through.
     std::atomic<bool>           hold_inviters{ false };
@@ -58,6 +60,21 @@ namespace test_events
     constinit thread_local bool larger_claims        { false };
     // Pieces of nested spreads that a waiting caller joined, on this thread.
     constinit thread_local std::uint64_t leapfrogs{ 0 };
+    // Workers that found nothing to do and wait for a signal.
+    std::atomic<int> asleep{ 0 };
+    // While set, a worker that was woken goes no further (it is not idle any
+    // more, but wakes nobody yet).
+    std::atomic<bool> hold_woken{ false };
+    // Where a worker that took an item, or is about to join a spread by an
+    // invite or a ticket, stops (while the pointer is not null).
+    struct entry_stops
+    {
+        virtual void item_taken   (              ) noexcept {}
+        virtual void before_enters( bool invited ) noexcept = 0;
+    protected:
+        ~entry_stops() = default;
+    }; // struct entry_stops
+    std::atomic<entry_stops *> stops{ nullptr };
 } // namespace test_events
 namespace events
 {
@@ -66,6 +83,9 @@ namespace events
     void spread_invite      ( hardware_concurrency_t workers      ) noexcept;
     void alone_claims_decided( std::chrono::nanoseconds alone_for, bool larger_claims ) noexcept;
     void spread_leapfrog    (                                     ) noexcept;
+    void worker_sleep_begin ( hardware_concurrency_t worker_index ) noexcept;
+    void worker_work_begin  ( hardware_concurrency_t worker_index ) noexcept;
+    void spread_entry_enters( bool                   invited      ) noexcept;
 
     void spread_leapfrog    (                                         ) noexcept { ++test_events::leapfrogs; }
 
@@ -75,7 +95,25 @@ namespace events
         test_events::larger_claims         = larger_claims;
     }
     void spread_without_slot( std::uint32_t          /*iterations*/   ) noexcept { test_events::spreads_without_slot.fetch_add( 1, std::memory_order_relaxed ); }
-    void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::worker_wakes        .fetch_add( 1, std::memory_order_relaxed ); }
+    using test::wait_for;
+    void worker_sleep_begin ( hardware_concurrency_t /*worker_index*/ ) noexcept { test_events::asleep              .fetch_add( 1, std::memory_order_acq_rel ); }
+    void worker_sleep_end   ( hardware_concurrency_t /*worker_index*/ ) noexcept
+    {
+        test_events::asleep      .fetch_sub( 1, std::memory_order_acq_rel );
+        test_events::worker_wakes.fetch_add( 1, std::memory_order_relaxed );
+        wait_for( [] { return !test_events::hold_woken.load( std::memory_order_acquire ); } );
+    }
+    void worker_work_begin  ( hardware_concurrency_t /*worker_index*/ ) noexcept
+    {
+        test_events::invites_sent_before_item = test_events::invites_sent;
+        if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
+            stops->item_taken();
+    }
+    void spread_entry_enters( bool const invited                      ) noexcept
+    {
+        if ( auto * const stops{ test_events::stops.load( std::memory_order_acquire ) } )
+            stops->before_enters( invited );
+    }
     void spread_invite      ( hardware_concurrency_t workers          ) noexcept
     {
         ++test_events::invites_sent;
@@ -274,6 +312,39 @@ namespace
         for ( auto & byte : trap )
             byte = 0xA5;
     }
+
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
+    // The workers of the shops made while this exists sleep as soon as they
+    // find nothing to do. One that spins joins a spread without an invite.
+    // Declare it before the shop: the workers read the count.
+    struct workers_do_not_spin
+    {
+#   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+        std::uint32_t const spin_count{ std::exchange( shop::worker_spin_count, 0 ) };
+        ~workers_do_not_spin() noexcept { shop::worker_spin_count = spin_count; }
+#   else
+        ~workers_do_not_spin() noexcept {} // not trivial: an object of it is not an unused variable
+#   endif
+    }; // struct workers_do_not_spin
+
+    // Waits until this many workers are asleep and none has woken for a while:
+    // one that was signalled, but has not got a core yet, still counts as asleep.
+    bool stay_asleep( int const workers )
+    {
+        auto       wakes{ test_events::worker_wakes.load() };
+        auto       since{ steady::now() };
+        return wait_for( [ & ]
+        {
+            auto const now{ steady::now() };
+            if ( auto const seen{ test_events::worker_wakes.load() }; ( seen != wakes ) || ( test_events::asleep.load() != workers ) )
+            {
+                wakes = seen;
+                since = now;
+            }
+            return ( now - since ) >= std::chrono::milliseconds{ 20 };
+        } );
+    }
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 
     // Runs work on one of the pool's workers and waits for it.
     template <typename Work>
@@ -1401,9 +1472,9 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
 
 // A spread that ran alone while the worker it invited was still on its way
 // leaves the spreads after it in its slot to that worker: they invite nobody
-// while its invite is queued. Here the invited worker is held up while it
-// passes the wake on, before it takes its invite, and the first spread waits
-// in its pieces until it is.
+// while its invite and the ticket are queued. Here the invited worker is held
+// up while it passes the wake on, before it takes its invite, and the first
+// spread waits in its pieces until it is.
 TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueued )
 {
     shop work_shop;
@@ -1439,6 +1510,140 @@ TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueue
             )
         ) << "round " << round;
         EXPECT_EQ( invites, 1u ) << ( 1 + spreads_after ) << " spreads invited " << invites << " times, round " << round;
+    }
+    EXPECT_TRUE( settles( work_shop ) );
+}
+
+// A spread that starts while the invite of the spread before it is still queued
+// is run by all the free workers, wherever the invited one is by then. That
+// worker stops, as if it had lost its core, until the second spread has begun:
+//  - after it looked how many workers are wanted while the first spread was
+//    open: the worker it woke has taken the ticket and sleeps again, so the
+//    second spread has to queue its ticket, and invites a worker itself,
+//  - after it looked when the first spread had ended: it woke nobody. The
+//    ticket is still queued (unless the other worker woke for another reason),
+//    the second spread invites nobody, and the invited worker has to wake the
+//    other one as it joins,
+//  - before it looks: it wakes the other one for the second spread, and not
+//    once more after it joined, when that spread would wait for it.
+TEST( NestedSpread, ASpreadThatStartsWhileAnInviteIsQueuedGetsAllFreeWorkers )
+{
+    workers_do_not_spin const no_spin{};
+    shop work_shop;
+    constexpr std::uint32_t free_workers{ 2 };
+    if ( worker_threads( work_shop ) < free_workers + 1 )
+        GTEST_SKIP() << "needs at least three worker threads";
+
+    // When the invited worker looks how many workers are wanted.
+    enum struct looks { while_the_first_is_open, after_the_first_ended, after_the_second_began };
+
+    struct stops_t final : test_events::entry_stops
+    {
+        explicit stops_t( looks const when_it_looks ) noexcept : when{ when_it_looks } {}
+
+        void item_taken() noexcept override
+        {
+            if ( when == looks::while_the_first_is_open )
+                return;
+            if ( ( when == looks::after_the_second_began ) && !stopped.exchange( true, std::memory_order_acq_rel ) )
+            {
+                stopped_with_an_item.store( std::this_thread::get_id(), std::memory_order_relaxed );
+                wait_for( [ & ] { return second_began.load( std::memory_order_acquire ); } );
+            }
+            else
+                wait_for( [ & ] { return first_ended.load( std::memory_order_acquire ); } );
+        }
+        void before_enters( bool const invited ) noexcept override
+        {
+            if ( stopped_with_an_item.load( std::memory_order_relaxed ) == std::this_thread::get_id() )
+            {
+                stopped_with_an_item.store( {}, std::memory_order_relaxed );
+                stopped_the_ticket  .store( !invited, std::memory_order_relaxed );
+            }
+            if ( !invited )
+                ticket_taken.store( true, std::memory_order_release );
+            if ( invited && !stopped.exchange( true, std::memory_order_acq_rel ) )
+                wait_for( [ & ] { return second_began.load( std::memory_order_acquire ); } );
+            else // the first spread has to run alone
+                wait_for( [ & ] { return first_ended.load( std::memory_order_acquire ); } );
+        }
+
+        looks const                  when;
+        std::atomic<bool           > stopped             { false };
+        std::atomic<bool           > ticket_taken        { false };
+        std::atomic<bool           > first_ended         { false };
+        std::atomic<bool           > second_began        { false };
+        std::atomic<std::thread::id> stopped_with_an_item{};
+        std::atomic<bool           > stopped_the_ticket  { false };
+    }; // struct stops_t
+
+    for ( auto round{ 0 }; round < 9; ++round )
+    {
+        auto const                 when        { static_cast<looks>( round % 3 ) };
+        bool                       ready       { false };
+        bool                       ticket_taken{ false };
+        bool                       wrong_worker{ false };
+        unsigned                   took_part   { 0     };
+        std::uint64_t              invites     { 0     };
+        std::atomic<std::uint64_t> most_invites{ 0     }; // by one worker, for the item that brought it to the second spread
+        ASSERT_TRUE
+        (
+            with_workers_taken
+            (
+                work_shop, free_workers,
+                []() noexcept {},
+                [ & ]
+                {
+                    if ( !stay_asleep( free_workers ) )
+                        return;
+                    stops_t stops{ when };
+                    auto const invited_stopped{ [ & ] { return stops.stopped.load( std::memory_order_acquire ); } };
+                    test_events::stops.store( &stops, std::memory_order_release );
+                    // From one frame, so that both spreads use the same slot.
+                    work_shop.spread_the_sweat( 8, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        if ( when == looks::while_the_first_is_open )
+                            wait_for( invited_stopped );
+                    } );
+                    stops.first_ended.store( true, std::memory_order_release );
+                    ready        = wait_for( invited_stopped ) && stay_asleep( free_workers - 1 );
+                    ticket_taken = stops.ticket_taken.load( std::memory_order_acquire );
+                    thread_set threads;
+                    auto const deadline{ steady::now() + std::chrono::seconds{ 5 } };
+                    auto const before  { test_events::invites_sent };
+                    auto const caller  { std::this_thread::get_id() };
+                    work_shop.spread_the_sweat( 8, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+                    {
+                        if ( std::this_thread::get_id() != caller )
+                        {
+                            auto const sent{ test_events::invites_sent - test_events::invites_sent_before_item };
+                            auto       most{ most_invites.load( std::memory_order_relaxed ) };
+                            while ( ( most < sent ) && !most_invites.compare_exchange_weak( most, sent, std::memory_order_relaxed ) ) {}
+                        }
+                        threads.add_current();
+                        stops.second_began.store( true, std::memory_order_release );
+                        wait_for( [ & ] { return threads.size() > free_workers; }, deadline - steady::now() );
+                    } );
+                    invites   = test_events::invites_sent - before;
+                    took_part = threads.size();
+                    // The workers may still be on their way out of the stops.
+                    stay_asleep( free_workers );
+                    wrong_worker = stops.stopped_the_ticket.load( std::memory_order_relaxed );
+                    test_events::stops.store( nullptr, std::memory_order_release );
+                }
+            )
+        ) << "round " << round;
+        ASSERT_TRUE( ready ) << "round " << round;
+        EXPECT_EQ( took_part, free_workers + 1 ) << "threads took part in the second spread, round " << round;
+        // The other free worker woke too, and took the ticket before the invited
+        // one took its invite: the second spread relies on nobody.
+        if ( wrong_worker )
+            continue;
+        EXPECT_EQ( invites, ticket_taken ? 1u : 0u ) << "invites by the caller of the second spread, round " << round;
+        if ( when == looks::after_the_second_began )
+        {
+            EXPECT_EQ( most_invites.load(), 1u ) << "times that a worker invited others for the second spread, round " << round;
+        }
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
@@ -1584,10 +1789,14 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
 
 // A spread nested in one that is narrower than the idle set invites at its
 // start: the outer spread cannot seat the sleepers, whether or not it is
-// still open. Its helper is held up before it joins, so that the outer spread
-// still has its seats when the nested one starts.
+// still open. The spreads start only once the free workers sleep, and the
+// worker that the outer one wakes is held up as soon as it is awake. It would
+// otherwise wake others (see propagate_spread_wake()), and these more: with few
+// workers left idle the outer spread can use them all, and the nested one is
+// right to invite nobody.
 TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
 {
+    workers_do_not_spin const no_spin{};
     shop work_shop;
     constexpr std::uint32_t free_workers{ 8 };
     if ( worker_threads( work_shop ) < free_workers + 2 )
@@ -1595,7 +1804,8 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
 
     for ( auto round{ 0 }; round < 5; ++round )
     {
-        std::uint64_t invites_at_start{ 0 };
+        std::uint64_t invites_at_start{ 0     };
+        bool          all_asleep      { false };
         ASSERT_TRUE
         (
             with_workers_taken
@@ -1603,25 +1813,24 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
                 work_shop, free_workers,
                 [&]() noexcept
                 {
-                    test_events::let_through = true;
-                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free workers go to sleep
-                    test_events::hold_inviters.store( true, std::memory_order_release );
-                    auto const caller{ std::this_thread::get_id() };
-                    std::atomic<bool> nested{ false };
+                    all_asleep = stay_asleep( free_workers );
+                    test_events::hold_woken.store( true, std::memory_order_release );
+                    bool nested{ false };
+                    // The caller runs every piece: no other worker gets that far.
                     work_shop.spread_the_sweat( 3, [ & ]( std::uint32_t, std::uint32_t ) noexcept
                     {
-                        if ( ( std::this_thread::get_id() != caller ) || nested.exchange( true, std::memory_order_relaxed ) )
+                        if ( std::exchange( nested, true ) )
                             return;
                         auto const before{ test_events::invites_sent };
                         work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
                         invites_at_start = test_events::invites_sent - before;
                     } );
-                    test_events::hold_inviters.store( false, std::memory_order_release );
-                    test_events::let_through = false;
+                    test_events::hold_woken.store( false, std::memory_order_release );
                 },
                 []() noexcept {}
             )
         ) << "round " << round;
+        ASSERT_TRUE( all_asleep ) << "round " << round;
         EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow one around it, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
