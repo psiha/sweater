@@ -46,6 +46,7 @@
 #   include <unistd.h>
 
 #   include <algorithm>
+#   include <climits>
 #   include <cstddef>
 #   include <cstdio>
 #   include <cstdlib>
@@ -54,6 +55,7 @@
 #   include <limits>
 #   include <string_view>
 #   include <system_error>
+#   include <utility>
 #endif // PSI_SWEATER_DOCKER_LIMITS
 
 #ifdef _MSC_VER
@@ -278,9 +280,9 @@ hardware_concurrency_t get_hardware_concurrency_max() noexcept { return 1; }
 
 namespace
 {
-    // Enough for a cgroup mount point plus the deepest cgroup path the kernel
-    // will hand out in /proc/self/cgroup.
-    auto constexpr path_size{ 512 };
+    // The longest path that the system takes, and so also the deepest cgroup path
+    // that can be read.
+    auto constexpr path_size{ PATH_MAX };
 
     // Reads at most size-1 bytes and NUL terminates. Returns false if the file
     // does not exist (the normal outcome for the cgroup hierarchy this build is
@@ -364,7 +366,7 @@ namespace
 
     millicpus read_quota_v2( char const * const dir ) noexcept
     {
-        char path[ 2 * path_size + 16 ]; // room for the longest directory (dir below) and the file name
+        char path[ path_size + 32 ]; // room for the longest directory (dir below) and the file name
         std::snprintf( path, sizeof( path ), "%s/cpu.max", dir );
         char value_pair[ 128 ];
         if ( !read_text( path, value_pair, sizeof( value_pair ) ) )
@@ -375,7 +377,7 @@ namespace
     // cgroup v1: the quota/period pair as separate files.
     millicpus read_quota_v1( char const * const dir ) noexcept
     {
-        char path[ path_size ];
+        char path[ path_size + 32 ];
         std::snprintf( path, sizeof( path ), "%s/cpu.cfs_quota_us", dir );
         auto const quota { read_integer( path ) };
         std::snprintf( path, sizeof( path ), "%s/cpu.cfs_period_us", dir );
@@ -402,50 +404,56 @@ namespace
 
     // `cpu` as a whole entry in a comma separated v1 controller list (`cpuset`
     // and `cpuacct` are different controllers and must not match).
-    bool has_cpu_controller( char const * entry, char const * const end ) noexcept
+    bool has_cpu_controller( std::string_view controllers ) noexcept
     {
-        while ( entry < end )
+        for ( ; ; )
         {
-            auto const * entry_end{ std::strchr( entry, ',' ) };
-            if ( !entry_end || ( entry_end > end ) )
-                entry_end = end;
-            if ( ( ( entry_end - entry ) == 3 ) && ( std::strncmp( entry, "cpu", 3 ) == 0 ) )
+            auto const comma{ controllers.find( ',' ) };
+            if ( controllers.substr( 0, comma ) == "cpu" )
                 return true;
-            entry = entry_end + 1;
+            if ( comma == controllers.npos )
+                return false;
+            controllers.remove_prefix( comma + 1 );
         }
-        return false;
     }
 
     // The path of the process's own cgroup within the hierarchy, from
     // /proc/self/cgroup: "0::<path>" for the unified hierarchy, or
     // "<id>:<controllers>:<path>" with `cpu` among the controllers for v1.
-    // Yields the empty string for the hierarchy root (and when there is no
-    // such line) so that concatenation with the mount point cannot produce
-    // a "//".
-    void self_cgroup( char const * const proc_self_cgroup, bool const v2, char * const out, std::size_t const size ) noexcept
+    // Read line by line, because the file has a line per hierarchy, each with
+    // the whole path. Yields the empty string for the hierarchy root (and when
+    // there is no such line) so that concatenation with the mount point cannot
+    // produce a "//". Returns whether there is such a line.
+    bool self_cgroup( char const * const proc_self_cgroup, bool const v2, char ( & out )[ path_size ] ) noexcept
     {
         out[ 0 ] = '\0';
-        for ( auto const * line{ proc_self_cgroup }; line && *line; )
+        auto * const file{ std::fopen( proc_self_cgroup, "re" ) };
+        if ( !file )
+            return false;
+        char buffer[ path_size + 256 ]; // a path after the names of the controllers
+        auto found        { false };
+        auto starts_a_line{ true  };
+        while ( !found && std::fgets( buffer, sizeof( buffer ), file ) )
         {
-            auto const * const eol     { std::strchr( line, '\n' ) };
-            auto const * const line_end{ eol ? eol : ( line + std::strlen( line ) ) };
-            auto const * const field2  { std::strchr( line, ':' ) };
-            auto const * const field3  { ( field2 && ( field2 < line_end ) ) ? std::strchr( field2 + 1, ':' ) : nullptr };
-            if ( field3 && ( field3 < line_end ) )
-            {
-                auto const matches{ v2 ? ( ( field2 + 1 ) == field3 ) : has_cpu_controller( field2 + 1, field3 ) };
-                if ( matches )
-                {
-                    auto const length{ std::min( static_cast<std::size_t>( line_end - field3 - 1 ), size - 1 ) };
-                    std::memcpy( out, field3 + 1, length );
-                    out[ length ] = '\0';
-                    if ( ( length == 1 ) && ( out[ 0 ] == '/' ) ) // the hierarchy root
-                        out[ 0 ] = '\0';
-                    return;
-                }
-            }
-            line = eol ? ( eol + 1 ) : nullptr;
+            std::string_view line{ buffer };
+            auto const complete      { line.ends_with( '\n' ) };
+            auto const is_a_beginning{ std::exchange( starts_a_line, complete ) };
+            if ( !is_a_beginning )
+                continue; // the rest of a line that did not fit
+            if ( complete )
+                line.remove_suffix( 1 );
+            auto const field2{ line.find( ':' ) };
+            auto const field3{ ( field2 != line.npos ) ? line.find( ':', field2 + 1 ) : line.npos };
+            if ( field3 == line.npos )
+                continue;
+            auto const controllers{ line.substr( field2 + 1, field3 - field2 - 1 ) };
+            auto const path       { line.substr( field3 + 1                      ) };
+            found = v2 ? controllers.empty() : has_cpu_controller( controllers );
+            if ( found && ( path != "/" ) && ( path.size() < path_size ) )
+                out[ path.copy( out, path.size() ) ] = '\0';
         }
+        BOOST_VERIFY( std::fclose( file ) == 0 );
+        return found;
     }
 
     // The tightest quota (no_cpu_quota: none), found in the two hierarchies' roots and the process's own cgroup file.
@@ -467,21 +475,17 @@ namespace
         // on any ancestor constrains us too, hence the most restrictive one
         // found wins. Both hierarchies are consulted rather than one being
         // picked up front, since a host can present both.
-        char proc_self[ 1024 ];
-        if ( !read_text( paths.proc_self_cgroup, proc_self, sizeof( proc_self ) ) )
-            proc_self[ 0 ] = '\0';
-
         auto const v2_root_len{ std::strlen( paths.cgroup_v2_root     ) };
         auto const v1_root_len{ std::strlen( paths.cgroup_v1_cpu_root ) };
 
         char relative_path[ path_size ];
-        char dir          [ 2 * path_size ];
+        char dir          [ path_size ];
 
-        self_cgroup( proc_self, true, relative_path, sizeof( relative_path ) );
+        self_cgroup( paths.proc_self_cgroup, true, relative_path );
         std::snprintf( dir, sizeof( dir ), "%s%s", paths.cgroup_v2_root, relative_path );
         auto const v2_limit{ scan_branch( dir, v2_root_len, true ) };
 
-        self_cgroup( proc_self, false, relative_path, sizeof( relative_path ) );
+        self_cgroup( paths.proc_self_cgroup, false, relative_path );
         std::snprintf( dir, sizeof( dir ), "%s%s", paths.cgroup_v1_cpu_root, relative_path );
         auto const v1_limit{ scan_branch( dir, v1_root_len, false ) };
 
@@ -605,13 +609,9 @@ cpu_limits_t read_cpu_limits( [[ maybe_unused ]] cgroup_paths const & paths ) no
 bool own_cgroup_v2_directory( [[ maybe_unused ]] char * const out, [[ maybe_unused ]] std::size_t const size, [[ maybe_unused ]] cgroup_paths const & paths ) noexcept
 {
 #   if PSI_SWEATER_DOCKER_LIMITS
-    char proc_self[ 1024 ];
-    if ( !read_text( paths.proc_self_cgroup, proc_self, sizeof( proc_self ) ) )
-        return false;
-    if ( ( std::strncmp( proc_self, "0::", 3 ) != 0 ) && !std::strstr( proc_self, "\n0::" ) )
-        return false;
     char relative_path[ path_size ];
-    self_cgroup( proc_self, true, relative_path, sizeof( relative_path ) );
+    if ( !self_cgroup( paths.proc_self_cgroup, true, relative_path ) )
+        return false;
     return std::snprintf( out, size, "%s%s", paths.cgroup_v2_root, relative_path ) < static_cast<int>( size );
 #   else
     return false;
