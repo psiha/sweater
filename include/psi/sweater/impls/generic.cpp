@@ -37,11 +37,6 @@
 #   define PSI_SWEATER_X86_CORES 0
 #endif
 //------------------------------------------------------------------------------
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && defined( _WIN32 ) && !defined( _WIN64 )
-struct _IMAGE_DOS_HEADER;
-extern "C" _IMAGE_DOS_HEADER __ImageBase;
-#endif
-//------------------------------------------------------------------------------
 namespace psi::sweater::generic
 {
 //------------------------------------------------------------------------------
@@ -937,60 +932,15 @@ static constexpr std::uint32_t spread_slots_looked_at        {  8 };
 
 auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_worker_index ) noexcept
 {
-    /// \note PSI_SWEATER_EXACT_WORKER_SELECTION requires the worker
-    /// index to be captured by the worker lambda - this makes it larger
-    /// than a void pointer and thus requries the 'synchronized_invocation'
-    /// path in the create thread call. This in turn causes deadlocks when
-    /// shops are created as global variables under
-    /// - Windows in DLLs (as the DLL entry procedure then blocks when it
-    ///   must not do so). As a workaround the worker index and the shop
-    ///   instance pointer are packed together (expecting to never be
-    ///   further apart than 2GB, avoiding the 64bit address canonical
-    ///   form pointer tagging complexities)
-    /// - Emscripten because threads are not created until control is
-    ///   yielded back to JS code (and sweat_shop constructor dead locks
-    ///   waiting for the workers to start - as control is never returned
-    ///   JS).
-    /// https://lwn.net/Articles/718888
-    /// https://source.android.com/devices/tech/debug/tagged-pointers
-    ///                                   (13.08.2020.) (Domagoj Saric)
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && ( defined( _WIN64 ) || defined( __LP64__ ) )
-    static_assert( sizeof( void * ) == 8 );
-    static std::byte /*const - MSVC '& on constant'!?*/ dummy_reference_object{};
-    auto const shop_offset{ reinterpret_cast<std::byte const *>( this ) - &dummy_reference_object };
-#   ifdef BOOST_GCC // narrowing into the bit field, the assertion below checks that nothing is lost
-#       pragma GCC diagnostic push
-#       pragma GCC diagnostic ignored "-Wconversion"
-#   endif
-    struct shop_and_worker_t
-    {
-        std:: int64_t shop_offset  : 48;
-        std::uint64_t worker_index : 16;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic pop
-#   endif
-    static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
-    BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
-#elif PSI_SWEATER_EXACT_WORKER_SELECTION
-    static_assert( sizeof( void * ) == 4 );
-#   ifdef _WIN32
-    using global_offset_t = std::uint32_t;
-    static std::byte const & dummy_reference_object{ reinterpret_cast<std::byte const &>( __ImageBase ) };
-#   else
-    using global_offset_t = std::int32_t;
-    static std::byte const dummy_reference_object{};
-#   endif
-    auto const shop_offset{ static_cast<global_offset_t>( reinterpret_cast<std::byte const *>( this ) - &dummy_reference_object ) };
-    struct shop_and_worker_t
-    {
-        global_offset_t shop_offset  : 27;
-        std::uint32_t   worker_index :  5;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
-    static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
-    BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
+    // The functor holds one pointer, so that the thread gets a copy of it as its
+    // argument (see thrd_lite::thread). One that is larger would have to be
+    // allocated, or the constructor of the shop would have to wait for the new
+    // thread to copy it. It must not wait: a thread that is created while a DLL
+    // is loaded (a global shop in the DLL) starts only after that, and
+    // Emscripten starts threads only when control returns to JavaScript.
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    auto const p_worker{ &pool_[ new_worker_index ] };
+    p_worker->p_parent = this;
 #else
     auto const p_shop{ this };
 #endif // EWS
@@ -999,10 +949,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
         [=]() noexcept
         {
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            // Integer arithmetic: the offset leaves the dummy object, which pointer arithmetic may not do
-            // (and GCC rightly flags as out of bounds).
-            auto & parent{ *reinterpret_cast<shop *>( reinterpret_cast<std::uintptr_t>( &dummy_reference_object ) + static_cast<std::uintptr_t>( static_cast<std::ptrdiff_t>( shop_and_worker.shop_offset ) ) ) };
-            auto const worker_index{ static_cast<hardware_concurrency_t>( shop_and_worker.worker_index ) };
+            auto & parent{ *p_worker->p_parent };
+            auto const worker_index{ static_cast<hardware_concurrency_t>( p_worker - &parent.pool_[ 0 ] ) };
 #       else
             auto & parent{ *p_shop };
             auto const worker_index{ static_cast<hardware_concurrency_t>( -1 ) };

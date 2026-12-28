@@ -811,6 +811,8 @@ private:
 
         bool enqueue( work_t &&, my_queue & ) noexcept;
 
+        shop * p_parent{ nullptr }; // set before the thread starts, which gets a pointer to this object (see worker_loop())
+
         // event_ gets its own cache line: the worker side spins/waits on (and
         // CASes) its words while the producer side takes token_mutex_ and
         // manipulates token_ on every enqueue -- sharing a line makes every
