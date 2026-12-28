@@ -268,6 +268,37 @@ TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
 }
 
+namespace
+{
+    // Counts its copies, to tell when the shop has destroyed the work.
+    struct counted_capture
+    {
+        explicit counted_capture( std::atomic<int> & counter ) noexcept : alive{ &counter } { ++*alive; }
+        counted_capture( counted_capture && other ) noexcept : alive{ other.alive } { ++*alive; }
+        ~counted_capture() noexcept
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) ); // not over at once
+            --*alive;
+        }
+        std::atomic<int> * alive;
+    }; // struct counted_capture
+} // anonymous namespace
+
+TEST( SweaterSmoke, SingleThreadedFiredWorkIsCounted )
+{
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    std::atomic<bool> done { false };
+    std::atomic<int > alive{ 0     };
+    psi::sweater::single_threaded::shop::fire_and_forget( [ &done, capture = counted_capture{ alive } ]() noexcept
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+        done.store( true, std::memory_order_release );
+    } );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    EXPECT_TRUE( done.load( std::memory_order_acquire ) );
+    EXPECT_EQ( alive.load(), 0 );
+}
+
 TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )
 {
     psi::sweater::single_threaded::shop work_shop;

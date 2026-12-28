@@ -16,6 +16,7 @@
 #pragma once
 
 #include "../coroutine_awaiters.hpp"
+#include "../dispatch_tracking.hpp"
 #include "../long_task.hpp"
 #if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
 #include "../detail/long_task_thread.hpp"
@@ -59,13 +60,18 @@ public:
     static constexpr bool submit_raw( void * ) noexcept { return false; }
 
     /// Never refuses the work (the std::true_type is there so that every shop has the same interface).
+    /// Throws when the thread cannot be started.
     template <typename F>
     static std::true_type fire_and_forget( F && work )
     {
+        static_assert( noexcept( std::declval<std::decay_t<F> &>()() ), "Fire and forget work has to be noexcept" );
 #   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
         work();
 #   else
-        std::thread( std::forward<F>( work ) ).detach();
+        // The thread destroys the closure after the call, in reverse order of the
+        // captures: the work is counted until its copy is gone. A closure whose
+        // thread did not start stops counting, too.
+        std::thread( [ counted = in_flight{}, w = std::forward<F>( work ) ]() mutable noexcept { w(); } ).detach();
 #   endif
         return {};
     }
@@ -153,7 +159,20 @@ public:
     }
 
 private:
-#   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
+#   if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
+    // A fired item, counted for wait_until_idle() while this lives.
+    class in_flight
+    {
+    public:
+        in_flight(                          ) noexcept { detail::in_flight_inc(); }
+        in_flight( in_flight && other       ) noexcept : counts_{ std::exchange( other.counts_, false ) } {}
+        in_flight( in_flight const &        ) = delete;
+       ~in_flight(                          ) noexcept { if ( counts_ ) detail::in_flight_dec(); }
+
+    private:
+        bool counts_{ true };
+    }; // class in_flight
+#   else
     // The runner of a long task (see long_task_block) where there are no
     // threads: every start fails.
     struct no_threads_for_long_tasks
