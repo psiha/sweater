@@ -39,6 +39,15 @@ a single operation (latency) take a batch of operations per run and report the m
 batch per operation. Run it on an idle machine, one benchmark at a time, and state the
 machine, the compiler and the load with every figure.
 
+## Several processes at once
+
+`sweater_processes_benchmark` (`benchmark/processes_benchmark.cpp`) is built when
+`PSI_SWEATER_CPU_SHARING` is on. It runs parallel loops in 1, 2, 4 and 8 processes at once,
+each with a pool of its own, without a limit and with CPU sharing. It prints the loops per
+second of all processes together, the CPU time per loop, and how long the slowest loop in a
+hundred takes. It is even more sensitive to other load than the suite: programs that do not
+limit themselves get the CPUs that a limited loop leaves.
+
 ## The cases
 
 | case | what it measures |

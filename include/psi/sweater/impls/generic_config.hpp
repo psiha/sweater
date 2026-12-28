@@ -57,4 +57,16 @@
 #ifndef PSI_SWEATER_EXACT_WORKER_SELECTION
 #   define PSI_SWEATER_EXACT_WORKER_SELECTION true
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
+
+// shop::share_cpus() (cpu_sharing.hpp). Set it with the CMake option of the same
+// name, which also builds cpu_sharing.cpp: it changes the layout of the shop.
+#ifndef PSI_SWEATER_CPU_SHARING
+#   define PSI_SWEATER_CPU_SHARING false
+#endif // PSI_SWEATER_CPU_SHARING
+
+#if defined( _MSC_VER )
+#   define PSI_THRD_LITE_NO_UNIQUE_ADDRESS [[ msvc::no_unique_address ]]
+#else
+#   define PSI_THRD_LITE_NO_UNIQUE_ADDRESS [[ no_unique_address ]]
+#endif
 //------------------------------------------------------------------------------

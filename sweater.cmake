@@ -44,6 +44,15 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     # thread pool's .cpp is excluded from compilation on those platforms.
     set_source_files_properties( ${src_root}/impls/generic.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
+# Off by default, and then nothing of it is compiled: see "Processes that share
+# the CPUs" in README.md. Only the generic pool can limit its spreads this way.
+option( PSI_SWEATER_CPU_SHARING "Build shop::share_cpus(): processes on one machine divide the CPUs between their spreads" OFF )
+if ( PSI_SWEATER_CPU_SHARING )
+    if ( NOT PSI_SWEATER_IMPL STREQUAL "generic" AND ( PSI_SWEATER_IMPL OR WIN32 OR APPLE ) )
+        message( FATAL_ERROR "PSI_SWEATER_CPU_SHARING needs the generic pool (PSI_SWEATER_IMPL=generic)" )
+    endif()
+    list( APPEND sweater_sources ${src_root}/cpu_sharing.cpp ${src_root}/cpu_sharing.hpp )
+endif()
 # The libuv backend's TU compiles only when libuv headers are reachable. A
 # host project that supplies its own libuv headers (e.g. a Node.js embedder
 # using the Node SDK's bundled uv.h) can point PSI_SWEATER_LIBUV_INCLUDE_DIR
@@ -293,6 +302,10 @@ endif()
 # consumers through impls/generic.hpp.
 if ( PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
     target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+endif()
+# PUBLIC: it changes the layout of the shop.
+if ( PSI_SWEATER_CPU_SHARING )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_CPU_SHARING=true )
 endif()
 
 if ( WIN32 )

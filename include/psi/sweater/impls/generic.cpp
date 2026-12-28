@@ -95,6 +95,11 @@ namespace
     // shop::spread_with_helpers()): a worker's spread at depth d uses the
     // worker's d-th slot (see shop::take_slot()).
     constinit thread_local std::uint8_t           this_threads_spread_depth{ 0 };
+#if PSI_SWEATER_CPU_SHARING
+    // The shop of a counted spread that this thread runs alone. Such a spread
+    // has no slot, so spread_slot::running_in does not show it.
+    constinit thread_local shop const *           this_thread_runs_alone_in{ nullptr };
+#endif // PSI_SWEATER_CPU_SHARING
 
     // Out of line: called once per worker thread, and kept out of the code
     // generated for the worker loop.
@@ -1505,13 +1510,30 @@ shop::spread_slot * shop::take_slot( [[ maybe_unused ]] bool const caller_is_wor
     return nullptr;
 }
 
-BOOST_NOINLINE
-bool shop::spread_with_helpers
+#if PSI_SWEATER_CPU_SHARING
+hardware_concurrency_t shop::limit_and_count( hardware_concurrency_t const wanted, bool const awaited, cpu_sharing::open_spread & counted ) const noexcept
+{
+    auto const p_sharing{ p_cpu_sharing_.load( std::memory_order_acquire ) };
+    if ( !p_sharing || !wanted ) [[ likely ]]
+        return wanted;
+    using enum cpu_sharing::spread_kind;
+    auto const p_enclosing      { spread_slot::running_in };
+    auto const caller_is_counted{ ( p_enclosing && ( p_enclosing->p_parent == this ) ) || ( this_thread_runs_alone_in == this ) };
+    return counted.open( *p_sharing, wanted, !caller_is_counted ? outermost : awaited ? nested_awaited : nested );
+}
+#endif // PSI_SWEATER_CPU_SHARING
+
+// What spread_with_helpers() and spread_async_start() begin with. Inlined into
+// both, so that the caller of a spread makes no extra call.
+BOOST_FORCEINLINE
+shop::spread_setup shop::set_up_spread
 (
     spread_work_template_t const &       work_part_template,
     iterations_t                   const iterations,
-    iterations_t                         parallelizable_iterations_count,
-    bool                           const caller_is_worker
+    [[ maybe_unused ]] iterations_t      parallelizable_iterations_count,
+    bool                           const caller_is_worker,
+    bool                           const awaited,
+    [[ maybe_unused ]] spread_count &    counted
 ) noexcept
 {
 #if !PSI_SWEATER_USE_PARALLELIZATION_COST
@@ -1522,20 +1544,48 @@ bool shop::spread_with_helpers
     auto const other_workers { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
     auto const parts         { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
     // No limit on what a spread may leave queued is needed: one ticket per
-    // slot, one invite per idle worker. The seats stay as many as the helpers
-    // asked for until the last piece is claimed: lowering them as pieces are
+    // slot, one invite per idle worker. The number of workers wanted is not
+    // lowered before the last piece is claimed: doing that as pieces are
     // claimed makes small spreads slower (see docs/spread.md).
-    auto const wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+    auto       wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+#if PSI_SWEATER_CPU_SHARING
+    wanted = limit_and_count( wanted, awaited, counted );
+#endif // PSI_SWEATER_CPU_SHARING
 
     static_assert( !work_t::requires_allocation<spread_slot::entry>, "an entry is queued without an allocation" );
-    auto const p_slot{ wanted ? take_slot( caller_is_worker ) : nullptr };
+    auto const p_slot{ wanted ? take_slot( caller_is_worker && !awaited ) : nullptr };
     if ( !p_slot )
     {
         if ( wanted )
             events::spread_without_slot( iterations );
+#if PSI_SWEATER_CPU_SHARING
+        if ( wanted )
+            counted.close(); // none of the workers that it was counted with will join
+        auto const enclosing{ this_thread_runs_alone_in };
+        if ( counted.is_counted() )
+            this_thread_runs_alone_in = this;
+#endif // PSI_SWEATER_CPU_SHARING
         perform_caller_work( iterations, work_part_template );
-        return true;
+#if PSI_SWEATER_CPU_SHARING
+        this_thread_runs_alone_in = enclosing;
+#endif // PSI_SWEATER_CPU_SHARING
     }
+    return { p_slot, wanted };
+}
+
+BOOST_NOINLINE
+bool shop::spread_with_helpers
+(
+    spread_work_template_t const &       work_part_template,
+    iterations_t                   const iterations,
+    iterations_t                   const parallelizable_iterations_count,
+    bool                           const caller_is_worker
+) noexcept
+{
+    spread_count counted; // until the return
+    auto const [ p_slot, wanted ]{ set_up_spread( work_part_template, iterations, parallelizable_iterations_count, caller_is_worker, false, counted ) };
+    if ( !p_slot )
+        return true;
     auto &     slot     { *p_slot };
     auto const is_shared{ p_slot >= &slots_[ slot_count_ - spread_slots_for_other_threads ] };
     ++this_threads_spread_depth;
@@ -1606,25 +1656,10 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     auto const   iterations        { state.iterations };
     events::spread_begin( iterations );
 
-    [[ maybe_unused ]] auto parallelizable_iterations_count{ state.parallelizable_iterations_count };
-#if !PSI_SWEATER_USE_PARALLELIZATION_COST
-    parallelizable_iterations_count = 1;
-#endif // PSI_SWEATER_USE_PARALLELIZATION_COST
-    auto const caller_is_worker{ this_threads_shop == this };
-    auto const worker_threads  { static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
-    auto const other_workers   { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
-    auto const parts           { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
-    auto const wanted          { static_cast<hardware_concurrency_t>( parts - 1 ) };
-
-    auto const p_slot{ wanted ? take_slot( false ) : nullptr };
+    auto const [ p_slot, wanted ]{ set_up_spread( work_part_template, iterations, state.parallelizable_iterations_count, this_threads_shop == this, true, state.counted ) };
     state.p_slot = p_slot;
     if ( !p_slot )
-    {
-        if ( wanted )
-            events::spread_without_slot( iterations );
-        perform_caller_work( iterations, work_part_template );
         return false;
-    }
     auto & slot{ *p_slot };
     auto const & spread{ *new ( &spread_in( state ) ) stack_spread{ work_part_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) } };
     // Not nested in the sense of leapfrog(): the piece that awaits this may
@@ -1649,6 +1684,9 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 {
     if ( !state.iterations )
         return;
+#if PSI_SWEATER_CPU_SHARING
+    state.counted.close();
+#endif // PSI_SWEATER_CPU_SHARING
     if ( !state.p_slot )
     {
         events::spread_end( 0, true );

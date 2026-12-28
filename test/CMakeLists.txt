@@ -92,6 +92,12 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
 endif()
 
+# Processes that share the CPUs (cpu_sharing.hpp), only built with the option.
+if ( PSI_SWEATER_CPU_SHARING )
+    sweater_add_test( sweater_cpu_sharing_test cpu_sharing_test.cpp )
+    set_tests_properties( sweater_cpu_sharing_test PROPERTIES TIMEOUT 300 )
+endif()
+
 # Outcome's coroutine tasks and block_on() on the shop that the build selects
 # (not the libuv one, see outcome_tasks.hpp).
 if ( PSI_SWEATER_WITH_OUTCOME AND NOT PSI_SWEATER_IMPL STREQUAL "libuv" )
