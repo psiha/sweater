@@ -9,7 +9,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
@@ -44,6 +46,41 @@ TEST( Monitor, WaitIsReleasedByChange )
         EXPECT_TRUE( lock.owns_lock() );
     }
     setter.join();
+}
+
+TEST( Monitor, WithLockHoldsTheLockForTheCallAndGivesItsResult )
+{
+    monitor m;
+    int  value{ 7 };
+    auto const locked_elsewhere{ [ & ] { bool free{}; std::thread{ [ & ] { if ( ( free = m.try_lock() ) ) m.unlock(); } }.join(); return !free; } };
+
+    EXPECT_TRUE ( with_lock( m, locked_elsewhere ) );
+    EXPECT_FALSE( locked_elsewhere() );
+
+    int & same{ with_lock( m, [ & ]() -> int & { return value; } ) }; // a reference stays one
+    EXPECT_EQ( &same, &value );
+
+    EXPECT_THROW( with_lock( m, [] { throw 1; } ), int );
+    EXPECT_FALSE( locked_elsewhere() );
+
+    // arguments, a member function and a data member, as std::invoke takes them
+    struct counter
+    {
+        int count{ 0 };
+        int add( int const by ) noexcept { return count += by; }
+    } c;
+    EXPECT_EQ( with_lock( m, []( int const a, int const b ) { return a - b; }, 5, 3 ), 2 );
+    EXPECT_EQ( with_lock( m, &counter::add, c , 4 ), 4 );
+    EXPECT_EQ( with_lock( m, &counter::add, &c, 4 ), 8 );
+    static_assert( std::is_same_v<decltype( with_lock( m, &counter::count, c ) ), int> ); // a copy: read under the lock
+    EXPECT_EQ( with_lock( m, &counter::count, c ), 8 );
+
+    std::recursive_mutex other; // whatever std::scoped_lock takes
+    EXPECT_EQ( with_lock( other, &counter::count, c ), 8 );
+
+    static_assert(  noexcept( with_lock( m, &counter::add, c, 1 ) ) );
+    static_assert(  noexcept( with_lock( m, [] () noexcept {} ) ) );
+    static_assert( !noexcept( with_lock( m, [] {}             ) ) );
 }
 
 TEST( Monitor, WaitRechecksAfterAnUnrelatedNotify )

@@ -94,6 +94,7 @@ set( sources_threading
     ${src_root}/threading/rw_mutex.hpp
     ${src_root}/threading/semaphore.hpp
     ${src_root}/threading/thread.hpp
+    ${src_root}/threading/with_lock.hpp
 )
 if ( PSI_SWEATER_WITH_OUTCOME )
     list( APPEND sources_threading ${src_root}/threading/outcome_future.hpp )
