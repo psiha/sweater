@@ -142,11 +142,8 @@ bool thread_impl::bind_to_cpu( pid_t const thread_id, affinity_mask const mask )
 int thread_impl::create( thread_procedure const start_routine, void * const arg ) noexcept
 {
     auto const error{ pthread_create( &handle_, nullptr, start_routine, arg ) };
-    if ( PSI_UNLIKELY( error ) )
-    {
-        BOOST_ASSUME( error == EAGAIN ); // any other error indicates a programmer error
+    if ( PSI_UNLIKELY( error ) ) // EAGAIN, or for example EPERM in a sandbox
         handle_ = {};
-    }
     return error;
 }
 

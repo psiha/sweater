@@ -22,12 +22,13 @@
 #endif
 //------------------------------------------------------------------------------
 #ifdef SWEATER_TEST_WRAPS_PTHREAD_CREATE
-namespace { std::atomic<bool> refuse_threads{ false }; }
+namespace { std::atomic<int> creation_error{ 0 }; }
 
 extern "C" int __real_pthread_create( pthread_t *, pthread_attr_t const *, void * ( * )( void * ), void * );
 extern "C" int __wrap_pthread_create( pthread_t * const p_thread, pthread_attr_t const * const p_attributes, void * ( * const start )( void * ), void * const argument )
 {
-    return refuse_threads ? EAGAIN : __real_pthread_create( p_thread, p_attributes, start, argument );
+    int const error{ creation_error };
+    return error ? error : __real_pthread_create( p_thread, p_attributes, start, argument );
 }
 #endif
 //------------------------------------------------------------------------------
@@ -136,7 +137,7 @@ TEST( ThreadDeathTest, AThreadThatCannotBeCreatedIsReported )
     (
         {
             ::alarm( 10 );
-            refuse_threads = true;
+            creation_error = EAGAIN;
             auto const succeeded
             {
                 is_reported( std::type_identity<counted<1         >>{} ) &&
@@ -147,6 +148,20 @@ TEST( ThreadDeathTest, AThreadThatCannotBeCreatedIsReported )
         },
         ::testing::ExitedWithCode( 0 ), ""
     );
+}
+
+// The system's own error is reported, also one other than "no more threads".
+TEST( Thread, ReportsTheErrorOfTheSystem )
+{
+    thread t;
+    for ( auto const error : { EAGAIN, EPERM, EINVAL } )
+    {
+        creation_error = error;
+        auto const reported{ t.start_with_error( []() noexcept {} ) };
+        creation_error = 0;
+        EXPECT_EQ( reported, error );
+        EXPECT_FALSE( t.joinable() );
+    }
 }
 #endif // SWEATER_TEST_WRAPS_PTHREAD_CREATE
 
