@@ -225,6 +225,10 @@ sweater_add_test( sweater_condvar_test condvar_test.cpp )
 
 # psi::thrd_lite::monitor (monitor.hpp): a mutex and its condition variable as one object.
 sweater_add_test( sweater_monitor_test monitor_test.cpp )
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test delay the notification
+    target_compile_definitions( sweater_monitor_test PRIVATE SWEATER_TEST_WRAPS_COND_BROADCAST )
+    target_link_options( sweater_monitor_test PRIVATE -Wl,--wrap=pthread_cond_broadcast )
+endif()
 
 # psi::thrd_lite::thread (thread.hpp).
 sweater_add_test( sweater_thread_test thread_test.cpp )
