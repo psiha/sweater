@@ -1282,8 +1282,11 @@ bool shop::bind_worker_to_cpu( hardware_concurrency_t const worker_index, unsign
 }
 
 PSI_COLD
-void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
+void shop::set_max_allowed_threads( hardware_concurrency_t max_threads )
 {
+    max_threads = std::max<hardware_concurrency_t>( 1, max_threads );
+    if ( max_threads == number_of_workers() )
+        return;
     // The tickets of spreads that have already completed may still be queued
     // (see spread_with_helpers()), and so may an invite handed to a worker
     // that has not woken up yet: the workers discard them as they stop.
@@ -1306,10 +1309,7 @@ PSI_COLD
 void shop::create_pool( hardware_concurrency_t const size )
 {
     BOOST_ASSERT_MSG( size <= thrd_lite::get_hardware_concurrency_max(), "Requested parallelism level not offered in hardware." );
-    auto const current_size( pool_.size() );
-    if ( size == current_size )
-        return;
-    stop_and_destroy_pool();
+    BOOST_ASSERT( pool_.empty() );
     brexit_.store( false, std::memory_order_relaxed );
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     open_spread_.store( 0, std::memory_order_relaxed ); // names a slot of the pool that is gone

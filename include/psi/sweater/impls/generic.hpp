@@ -492,6 +492,18 @@ public:
     bool bind_worker       ( hardware_concurrency_t worker_index, cpu_affinity_mask ) noexcept;
     bool bind_worker_to_cpu( hardware_concurrency_t worker_index, unsigned cpu_id   ) noexcept;
 
+    /// Changes how many threads work on a spread, its caller included; 0
+    /// counts as 1. Unless that is already their number, all workers are
+    /// stopped and new ones are started, without the priority and the CPUs that
+    /// set_priority() and bind_worker() gave to the old ones.
+    ///
+    /// The shop must have nothing to do: no spread may run and no item may wait
+    /// or run, and no other thread may use the shop during the call. Work that
+    /// runs on the shop must therefore not call this either.
+    ///
+    /// Throws when a thread cannot be started or there is no memory. The shop
+    /// then has no workers: spreads run on their callers, until a later call
+    /// succeeds.
     void set_max_allowed_threads( hardware_concurrency_t max_threads );
 
     std::uint32_t number_of_items() const noexcept;

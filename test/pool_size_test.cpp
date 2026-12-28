@@ -142,6 +142,27 @@ TEST( PoolSize, AShopThatCannotStartAThreadStaysUsable )
     }
 }
 
+// The threads stay, and with them their priority and their CPUs.
+TEST( PoolSize, TheSameNumberOfThreadsStartsNone )
+{
+    shop work_shop;
+    auto const started{ threads_started.load() };
+    work_shop.set_max_allowed_threads( work_shop.number_of_workers() );
+    EXPECT_EQ( threads_started.load(), started );
+    EXPECT_TRUE( works( work_shop ) );
+}
+
+TEST( PoolSize, NoThreadsCountAsOne )
+{
+    shop work_shop;
+    {
+        allows_threads const a_few{ 4 }; // the number must not wrap
+        EXPECT_NO_THROW( work_shop.set_max_allowed_threads( 0 ) );
+    }
+    EXPECT_EQ( work_shop.number_of_workers(), 1U );
+    EXPECT_TRUE( works( work_shop ) );
+}
+
 //------------------------------------------------------------------------------
 } // namespace psi::sweater::generic
 //------------------------------------------------------------------------------
