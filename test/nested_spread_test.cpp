@@ -1774,7 +1774,7 @@ TEST( NestedSpread, ASpreadThatStartsWhileAnInviteIsQueuedGetsAllFreeWorkers )
 }
 
 // A worker that was busy when a spread started takes the spread's ticket once
-// it is free. While seats are left it puts the ticket back and wakes the next
+// it is free. While more are wanted it puts the ticket back and wakes the next
 // workers before it joins, so the caller never waits for a worker that is
 // waking others. Here the one free worker is busy with a fired item when the
 // spread starts (so the spread has nobody to invite), is let go by the
@@ -1836,12 +1836,12 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesO
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// A spread nested in one that can still seat every idle worker leaves the
+// A spread nested in one that can still use every idle worker leaves the
 // sleepers to the outer spread: it invites nobody at its start. It asks again
 // after each of its chunks, and invites once the outer spread has nothing
 // left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
 // brings workers either way.
-TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheIdleWorkers )
+TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotUseTheIdleWorkers )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 3 )
@@ -1911,14 +1911,14 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
             )
         ) << "round " << round;
         ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of chunks, round " << round;
-        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could seat every idle worker, round " << round;
+        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could use every idle worker, round " << round;
         EXPECT_GT( invites_after_a_chunk, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
 
 // A spread nested in one that is narrower than the idle set invites at its
-// start: the outer spread cannot seat the sleepers, whether or not it is
+// start: the outer spread cannot use the sleepers, whether or not it is
 // still open. The spreads start only once the free workers sleep, and the
 // worker that the outer one wakes is held up as soon as it is awake. It would
 // otherwise wake others (see propagate_spread_wake()), and these more: with few
@@ -2122,10 +2122,10 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerChunks )
 #if SWEATER_TEST_OVERRIDES_EVENTS
 // Only a pool that knows which workers sleep does this.
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
-// On x86, a spread that finds the whole pool asleep wakes every worker it has
-// a seat for itself, so that they arrive together instead of one level of
+// On x86, a spread that finds the whole pool asleep wakes every worker it
+// wants itself, so that they arrive together instead of one level of
 // invites after the other.
-TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
+TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEveryWorkerItWantsAtOnce )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
