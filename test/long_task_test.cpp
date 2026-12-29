@@ -416,7 +416,7 @@ TEST( LongTask, BlockingTasksLeaveTheComputeWorkersFree )
 // them. The Windows thread pool and GCD have a limit on threads for the whole
 // process, which the long tasks share with the short work and the spreads (500
 // threads by the Windows documentation, 512 on macOS by default, see
-// docs/long-tasks.md): there the test stays well below it, with 256 tasks.
+// "Long tasks" in docs/guide.md): there the test stays well below it, with 256 tasks.
 TEST( LongTask, HundredsOfBlockingTasks )
 {
 #ifdef SWEATER_LONG_TASK_TEST_THREAD_PER_TASK
@@ -450,7 +450,7 @@ namespace
 // pool of Windows adds threads for callbacks that block on a shared object
 // only a few per second (it had about 70 of these 256 running after 10 s),
 // unless the callbacks are marked as running long, which the windows shop
-// does (see docs/long-tasks.md). With the mark, or with a thread per task,
+// does. With the mark, or with a thread per task,
 // they all start within milliseconds.
 TEST( LongTask, TasksBlockedOnOneSharedObjectStartPromptly )
 {

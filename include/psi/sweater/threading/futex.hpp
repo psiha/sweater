@@ -38,8 +38,8 @@
 #endif
 
 // PSI_THRD_LITE_HAS_SHARED_FUTEX: does basic_futex<sharing::process_shared>
-// have a backend on this platform? README.md has the table for every
-// primitive.
+// have a backend on this platform? docs/threading.md, "Memory shared between
+// processes", lists the primitives.
 //  - Linux and Android: FUTEX_WAIT and FUTEX_WAKE without FUTEX_PRIVATE_FLAG.
 //    The kernel then identifies the word by the memory object and the offset
 //    behind its address, so processes that map the segment at different
@@ -77,7 +77,7 @@ namespace psi::thrd_lite
 // The sharing policy of the futex and of every primitive built on it.
 //
 // process_private: the threads of one process use the object. This is the
-// default, and its generated code is the same as before the policy existed.
+// default, and it pays nothing for the other one.
 //
 // process_shared: the object lives in memory that several processes map (a
 // shared memory segment or a MAP_SHARED file mapping), and threads of any of
