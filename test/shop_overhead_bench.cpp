@@ -1,5 +1,5 @@
 ////////////////////////////////////////////////////////////////////////////////
-/// Cross-backend sweat_shop overhead microbenchmark.
+/// Shop overhead microbenchmark, for every implementation.
 ///
 /// Measures the pure queuing + dispatch cost of the shop implementations
 /// available on the platform by pushing large numbers of no-op work items
@@ -9,11 +9,11 @@
 ///   - spread: M spread_the_sweat calls over `iters` no-op iterations each
 ///             (per-spread setup/chunking/join cost — the work itself is free)
 ///
-/// Backends: `generic` (sweater's own pool) always; the OS-provided pool where
-/// one exists (Windows thread pool, Apple GCD); `libuv` when built against
-/// libuv (SWEATER_BENCH_HAS_LIBUV, with a live loop thread like production
-/// embedders have). Numbers are wall-clock — run on an idle machine and
-/// compare ratios, not absolutes.
+/// Implementations: `generic` (sweater's own pool) always; the system's pool
+/// where one exists (Windows thread pool, Apple GCD); `libuv` when built
+/// against libuv (SWEATER_BENCH_HAS_LIBUV, with a live loop thread like
+/// production embedders have). Numbers are wall-clock — run on an idle machine
+/// and compare ratios, not absolutes.
 ////////////////////////////////////////////////////////////////////////////////
 #include <psi/sweater/impls/generic.hpp>
 #ifdef _WIN32
@@ -48,9 +48,10 @@ namespace
     }
 
     // `run_in_submit_context` executes the (timed) submission loop wherever the
-    // backend's fire contract requires it — inline for the free-threaded pools,
-    // trampolined onto the loop thread for libuv (whose fire_with_after must run
-    // there; that is also what a real embedder's dispatch context looks like).
+    // implementation's fire contract requires it — inline for the free-threaded
+    // pools, trampolined onto the loop thread for libuv (whose fire_with_after
+    // must run there; that is also what a real embedder's dispatch context
+    // looks like).
     template <typename Shop, typename RunInSubmitContext>
     void bench_fire( Shop & shop, char const * const name, std::uint32_t const n, RunInSubmitContext const & run_in_submit_context )
     {
@@ -147,7 +148,7 @@ namespace
     inline constexpr auto run_inline{ []( auto const & f ) { f(); } };
 
     template <typename Shop, typename RunInSubmitContext = decltype( run_inline ) const &>
-    void bench_backend( Shop & shop, char const * const name, unsigned const workers, RunInSubmitContext const & run_in_submit_context = run_inline )
+    void bench_implementation( Shop & shop, char const * const name, unsigned const workers, RunInSubmitContext const & run_in_submit_context = run_inline )
     {
         std::println( "{} ({} workers):", name, workers );
         bench_fire  ( shop, name, 200'000, run_in_submit_context );
@@ -226,7 +227,7 @@ int main()
     std::setvbuf( stdout, nullptr, _IONBF, 0 ); // a run that gets killed keeps the rows it printed
     {
         psi::sweater::generic::shop shop;
-        bench_backend( shop, "generic", shop.number_of_workers() );
+        bench_implementation( shop, "generic", shop.number_of_workers() );
         // The spread holds every participant: the workers and the thread that
         // spreads. At most 3000 items per worker thread stays below the 4096
         // per worker that a queue with a limit holds, so that revisions with
@@ -238,19 +239,19 @@ int main()
 #ifdef _WIN32
     {
         psi::sweater::windows::shop shop;
-        bench_backend( shop, "windows", shop.number_of_workers() );
+        bench_implementation( shop, "windows", shop.number_of_workers() );
     }
 #endif
 #ifdef __APPLE__
     {
         psi::sweater::apple::shop shop;
-        bench_backend( shop, "apple", shop.number_of_workers() );
+        bench_implementation( shop, "apple", shop.number_of_workers() );
     }
 #endif
 #ifdef SWEATER_BENCH_HAS_LIBUV
     {
         loop_runner runner;
-        bench_backend( runner.shop, "libuv", psi::sweater::libuv::shop::number_of_workers(),
+        bench_implementation( runner.shop, "libuv", psi::sweater::libuv::shop::number_of_workers(),
             [&runner]( auto const & f ) { runner.run_on_loop( f ); } );
     }
 #endif

@@ -283,7 +283,8 @@ if ( PSI_SWEATER_WITH_OUTCOME )
     sweater_add_test( sweater_outcome_future_test outcome_future_test.cpp )
 endif()
 
-# Libuv backend tests — only when libuv headers + library are available.
+# Tests of the libuv implementation — only when libuv headers + library are
+# available.
 find_path( SWEATER_LIBUV_INCLUDE_DIR NAMES uv.h )
 find_library( SWEATER_LIBUV_LIBRARY NAMES uv libuv )
 
@@ -310,10 +311,11 @@ else()
     message( STATUS "sweater: libuv not found — skipping sweater_libuv_test" )
 endif()
 
-# Cross-backend shop-overhead microbenchmark (not a ctest — run manually):
-# generic always; the OS pool where one exists (Windows TP / Apple GCD);
-# libuv when available. On Windows/Apple the library excludes generic.cpp
-# (native impls are the platform default) — compile it into the bench directly.
+# Shop overhead microbenchmark, every implementation (not a ctest — run
+# manually): generic always; the system's pool where one exists (Windows TP /
+# Apple GCD); libuv when available. On Windows/Apple the library excludes
+# generic.cpp (native impls are the platform default) — compile it into the
+# bench directly.
 add_executable( sweater_shop_bench EXCLUDE_FROM_ALL shop_overhead_bench.cpp )
 target_link_libraries( sweater_shop_bench PRIVATE psi::sweater )
 set_target_properties( sweater_shop_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
@@ -366,7 +368,7 @@ endif()
 add_executable( sweater_spread_bench EXCLUDE_FROM_ALL spread_bench.cpp )
 target_link_libraries( sweater_spread_bench PRIVATE psi::sweater )
 set_target_properties( sweater_spread_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
-if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # the library leaves generic.cpp out where a native pool is the default
+if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # the library leaves generic.cpp out where the system's pool is the default
     target_sources( sweater_spread_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
 file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/impls/generic.hpp" sweater_bench_generic_hpp )

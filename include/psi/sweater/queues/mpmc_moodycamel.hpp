@@ -3,8 +3,8 @@
 /// \file mpmc_moodycamel.hpp
 /// -------------------------
 ///
-/// MoodyCamel based implementation of the queue backend for the generic
-/// sweater implementation.
+/// MoodyCamel based implementation of the queue of the generic sweater
+/// implementation.
 ///
 /// Copyright (c) Domagoj Saric 2017 - 2021.
 ///

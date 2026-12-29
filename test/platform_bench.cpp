@@ -12,7 +12,7 @@
 ///   fire         N no-op fire_and_forget items: submit and completion ns/item.
 ///   fire_latency one item fired into an idle pool after a gap (20 us: workers
 ///                may still spin; 3 ms: they sleep): ns from the call to the
-///                item's start, and to the submitter seeing it done.
+///                item's start, and to the calling thread seeing it done.
 ///   spread_noop  no-op spreads of P (= number_of_workers()) and 1024
 ///                iterations, and of 10M: the cost of the spread itself.
 ///   spread_work  W1: P iterations of 20 us; W2: 1024 of 1 us; W3: one spread

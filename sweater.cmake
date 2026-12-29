@@ -67,11 +67,11 @@ endif()
 if ( PSI_SWEATER_CPU_SHARING )
     list( APPEND sweater_sources ${src_root}/cpu_sharing.cpp ${src_root}/cpu_sharing.hpp )
 endif()
-# The libuv backend's TU compiles only when libuv headers are reachable. A
-# host project that supplies its own libuv headers (e.g. a Node.js embedder
+# The libuv implementation's TU compiles only when libuv headers are reachable.
+# A host project that supplies its own libuv headers (e.g. a Node.js embedder
 # using the Node SDK's bundled uv.h) can point PSI_SWEATER_LIBUV_INCLUDE_DIR
 # at them instead of relying on a system install.
-set( PSI_SWEATER_LIBUV_INCLUDE_DIR "" CACHE PATH "Directory containing uv.h for the libuv psi::sweater backend; empty = search system paths" )
+set( PSI_SWEATER_LIBUV_INCLUDE_DIR "" CACHE PATH "Directory containing uv.h for the libuv psi::sweater implementation; empty = search system paths" )
 if ( NOT PSI_SWEATER_LIBUV_INCLUDE_DIR )
     find_path( PSI_SWEATER_LIBUV_INCLUDE_DIR_FOUND NAMES uv.h )
     if ( PSI_SWEATER_LIBUV_INCLUDE_DIR_FOUND )

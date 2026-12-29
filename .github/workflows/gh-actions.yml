@@ -26,11 +26,11 @@ jobs:
           # standalone (non-Boost) Outcome fetch path, since that's the one
           # every other lane here would otherwise never exercise.
           - { os: ubuntu-26.04,        name: Clang-Outcome, cc: clang, cxx: clang++, gen: '-G Ninja', outcome: 'ON' }
-          # The same variant on the OS pools, which have awaiters of their own.
+          # The same variant on the system's pools, which have awaiters of their own.
           - { os: windows-2025-vs2026, name: MSVC-Outcome,        cc: msvc,  cxx: msvc,    gen: '',           outcome: 'ON' }
           - { os: windows-2025-vs2026, name: Clang-CL-Outcome,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', outcome: 'ON' }
           - { os: macos-26,            name: Apple-Clang-Outcome, cc: clang, cxx: clang++, gen: '-G Ninja',   outcome: 'ON' }
-          # The library's own pool on the platforms whose default is the OS pool.
+          # The library's own pool on the platforms whose default is the system's pool.
           - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
           - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }
           # The limits that are off by default (README.md). The counts between
@@ -232,7 +232,7 @@ jobs:
         config:
           - { os: ubuntu-26.04,        name: Clang,    cc: clang, cxx: clang++, gen: '-G Ninja', llvm: true }
           - { os: windows-2025-vs2026, name: Clang-CL, cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
-          # The OS pools, which lack some of the generic pool's interface.
+          # The system's pools, which lack some of the generic pool's interface.
           - { os: windows-2025-vs2026, name: Clang-CL-OS-pool,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL' }
           - { os: windows-2025-vs2026, name: MSVC-OS-pool,        cc: msvc,  cxx: msvc,    gen: ''           }
           - { os: macos-26,            name: Apple-Clang-OS-pool, cc: clang, cxx: clang++, gen: '-G Ninja'   }

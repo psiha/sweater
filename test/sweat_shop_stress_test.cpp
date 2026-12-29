@@ -67,7 +67,7 @@ namespace
 // completes via wait_until_idle() before the shop goes out of scope.
 //
 // This was originally written assuming shop::~shop() itself guarantees a
-// full drain (true for the generic/Linux worker-pool backend, whose
+// full drain (true for the generic implementation, whose
 // worker_loop_impl drains its queue to empty before honoring the shutdown
 // flag) -- but that is NOT a cross-platform guarantee: windows.hpp's and
 // apple.hpp's shop are explicitly *stateless* and submit fire_and_forget
@@ -81,7 +81,7 @@ namespace
 // writing into a reused stack slot). wait_until_idle() is the actual,
 // documented, portable way to know fire_and_forget work has finished; this
 // test now pins that down instead of an implementation detail of one
-// backend.
+// implementation.
 TEST( SweatShopStress, BurstEnqueueThenWaitDrainsAllWork )
 {
     auto constexpr iterations{ 25 };
@@ -155,7 +155,7 @@ TEST( SweatShopStress, ConcurrentProducersOnSharedShop )
         producer.join();
     }
 
-    ASSERT_TRUE( wait_until_idle( stress_deadline ) ) << "sweat_shop work did not drain within the stress deadline";
+    ASSERT_TRUE( wait_until_idle( stress_deadline ) ) << "the shop's work did not drain within the stress deadline";
 
     auto const expected_per_kind{ static_cast<std::size_t>( producer_count ) * ( ops_per_producer / 3 ) };
     EXPECT_EQ( fire_and_forget_count.load(), expected_per_kind );
@@ -193,7 +193,7 @@ TEST( SweatShopStress, InFlightTrackingIsProcessWideNotPerShop )
 
     // idle_shop has no work of its own, yet the process-wide tracker still
     // reports work in flight (busy_shop's blocked task) and a short-timeout
-    // wait_until_idle() must NOT succeed while it's still parked.
+    // wait_until_idle() must NOT succeed while it's still blocked.
     EXPECT_GT( in_flight_count(), 0u );
     EXPECT_FALSE( wait_until_idle( std::chrono::milliseconds{ 200 } ) )
         << "wait_until_idle() returned true while an unrelated shop's task was still in flight";

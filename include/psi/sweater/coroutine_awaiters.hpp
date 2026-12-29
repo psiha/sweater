@@ -9,7 +9,7 @@
 ///
 /// `shop.template submit_raw<fn>( ctx )` queues one call of `fn( ctx )` on the
 /// shop and returns whether it did. `fn` is a template argument (not a runtime
-/// pointer) because the native pools take a bare function and one pointer of
+/// pointer) because the system's pools take a bare function and one pointer of
 /// context: with the function known at compile time, a pointer-sized context
 /// is all that has to travel and nothing is allocated. When it returns false
 /// the call was not queued and `fn` has not run and will not run: the caller

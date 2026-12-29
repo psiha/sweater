@@ -107,7 +107,7 @@ namespace
         switch ( g_level ) { case level::smoke: return smoke; case level::normal: return normal; default: return large; }
     }
 
-    // The OS pools size themselves and have no limit to set. A template, so that
+    // The system's pools size themselves and have no limit to set. A template, so that
     // the call is discarded for a shop that does not have it.
     template <typename Shop>
     void limit_threads( Shop & pool, unsigned const threads ) noexcept
