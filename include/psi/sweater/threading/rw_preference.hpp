@@ -71,6 +71,8 @@ namespace psi::thrd_lite
 // SRWLOCK (rw_mutex and basic_rrw_mutex on Windows) promises no order and gives a
 // writer no guarantee: while reads overlap, it can be kept out for as long as they
 // do (seen on Windows on Arm). Where a writer must get in, take futex_rw_mutex.
+// The pthread_rwlock_t of Android and musl prefers readers, and so do rw_mutex and
+// basic_rrw_mutex there: a writer can wait for as long as the reads overlap.
 struct writer_preferring_t {};
 struct reader_preferring_t {};
 inline constexpr writer_preferring_t writer_preferring{};

@@ -73,8 +73,7 @@ semaphore_stats semaphore_stats_so_far() noexcept;
 // A spinner therefore yields its core now and then, which costs a system call
 // when nothing else waits for the core. On x86 a round lasts 0.07 to 0.3 us
 // (eight pause instructions); on Arm a round lasts a few nanoseconds and the
-// whole spin about as long as one yield, so there the spin does not yield
-// (see docs/spread.md, "Waking a sleeping pool").
+// whole spin about as long as one yield, so there the spin does not yield.
 #if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
 // TODO: the yield is measured on Linux (AMD and Intel servers) only. Beside
 //       busy threads it makes nested spreads 7 to 15% slower and a spinning

@@ -23,13 +23,8 @@
 #   define PSI_SWEATER_USE_CALLER_THREAD true
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
-// There is no option for heterogeneous cores (big.LITTLE, P and E cores).
-// The former PSI_SWEATER_HMP (per-cluster weights supplied by the caller, a
-// weighted split of each spread) was removed: chunks that are claimed first
-// come, first served balance unequal cores without knowing them. What it did,
-// why it went, what the operating systems and other runtimes do (with the links
-// that used to be here), the measurements and how to bring it back are in
-// docs/heterogeneous-cores.md. The old code: git show f589c90:include/psi/sweater/impls/generic.cpp
+// There is no option for unequal cores (big.LITTLE, P and E cores): chunks are
+// claimed, so a slow core claims fewer of them.
 
 #ifndef PSI_SWEATER_USE_PARALLELIZATION_COST
 #   define PSI_SWEATER_USE_PARALLELIZATION_COST true
@@ -40,16 +35,9 @@
 // https://source.android.com/devices/tech/debug/jank_jitter
 // https://www.scylladb.com/2016/06/10/read-latency-and-scylla-jmx-process
 // https://lwn.net/Articles/663879
-// Now on EVERYWHERE (was Android-only): with sticky fire dispatch in place,
-// a BRIEF spin (see shop::worker_spin_count -- the runtime knob; the
-// Android-era 100k-nop count was the pathology, not spinning itself) lets a
-// worker catch the next back-to-back item/spread without a sleep+wake round
-// trip. Measured on Apple Silicon @ 8 workers, sweater_shop_bench: small
-// counts (500-2000 nops) leave fire ops flat-to-better and improve the
-// back-to-back small-spread join ~30-40% (~5 vs ~8 us); large counts
-// (>=10k) regress BOTH (post-join spinners oversubscribe the cores against
-// the producer/caller). Turn fully off with
-// -DPSI_SWEATER_SPIN_BEFORE_SUSPENSION=false, or set worker_spin_count=0.
+// Idle workers and waiting callers spin before they sleep: a worker then catches
+// the next item or spread without a sleep and a wake. How long is set at run time:
+// shop::worker_spin_count and shop::caller_spin_count.
 #ifndef PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 #   define PSI_SWEATER_SPIN_BEFORE_SUSPENSION true
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION

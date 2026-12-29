@@ -56,7 +56,7 @@ namespace psi::sweater::detail
 /// documentation; it stopped at 768 on a 16 core machine with Windows 11).
 /// Long tasks that hold all of them leave no thread for the short work, the
 /// spreads and the next long tasks, which then wait in the pool's queue (see
-/// docs/long-tasks.md). The handle waits for the work object's callback,
+/// "Long tasks" in docs/guide.md). The handle waits for the work object's callback,
 /// which returns only when the pool's thread has left the task's code, so the
 /// module that started the task may be unloaded right after.
 class windows_long_task_work

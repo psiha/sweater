@@ -93,7 +93,7 @@ protected:
 public:
 
     // debugging aid, named consistently with posix/rw_mutex.hpp and futex_rw_mutex.hpp
-    PSI_SWEATER_PURE bool is_locked() const noexcept { return lock_.Ptr != nullptr; }
+    PSI_SWEATER_PURE constexpr bool is_locked() const noexcept { return lock_.Ptr != nullptr; }
 
 public: // std::shared_lock interface
     void   lock() noexcept { acquire_rw(); }

@@ -1,82 +1,46 @@
 # The benchmark suite
 
-`sweater_benchmarks` (`benchmark/sweater_benchmarks.cpp`) holds the cases that thread pools
-are usually compared on, written only with sweater's own API (`spread_the_sweat`,
-`fire_and_forget`, `dispatch`). It measures whichever implementation the build selects
-(`PSI_SWEATER_IMPL`, or the platform's default), so the same binary source runs on the
-generic pool and on the Windows and Apple pools. Read [Measuring the pool](measuring.md)
-before drawing conclusions from its numbers.
-
-## Building and running
+`sweater_benchmarks` has the cases that thread pools are usually compared on, written only with sweater's
+own calls. It measures the implementation that the build selects. Read [Measuring and testing](measuring.md)
+before you draw conclusions from its numbers.
 
 ```
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DSWEATER_BENCHMARKS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSWEATER_BENCHMARKS=ON
 cmake --build build --target sweater_benchmarks
-build/benchmark/sweater_benchmarks                      # the default sizes
-build/benchmark/sweater_benchmarks --size large         # the sizes of the published comparisons
+build/benchmark/sweater_benchmarks                                      # the default sizes
+build/benchmark/sweater_benchmarks --size large                         # the sizes of published comparisons
 build/benchmark/sweater_benchmarks --only fib,fire_roundtrip --runs 15 --threads 8
 build/benchmark/sweater_benchmarks --list
 ```
 
-- `--size smoke` runs tiny sizes and a few runs. It checks that every case runs and computes
-  the right answer (a wrong answer prints `ERROR` and makes the exit status 1), and its times
-  mean nothing. `ctest` runs it as `sweater_benchmarks_smoke` where tests are enabled.
-- `--threads N` limits the pool (where the implementation supports it); the table always
-  shows the size of the pool that ran.
-- Build in Release. The program warns when `NDEBUG` is not defined.
+`--size smoke` runs tiny sizes, checks that every case computes the right answer, and is a test of `ctest`;
+its times mean nothing. `--threads` works on the generic pool only, and with libuv the cases that fire
+items are skipped, because that shop needs a loop for them. Each case runs once unmeasured and then `--runs`
+times. The table has the median, the minimum and the range, `(max - min) / median`; a large range means that
+something else ran on the machine.
 
-The Windows thread pool shop skips `fib`, `skynet`, `nqueens` and `matmul`: its
-`spread_the_sweat` blocks the calling pool thread without running queued work, so deeply
-nested spreads use up the pool's threads and never finish. `-DPSI_SWEATER_IMPL=generic`
-runs every case.
+| Case                                                 | What it measures                                                                                                       |
+|------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|
+| `fib`                                                | a nested spread of two for each call, with almost no work: the cost of a nested spread; n = 30 and 35 (large: also 39) |
+| `skynet`                                             | ten nested spreads for each level, 10^7 leaves (large: 10^8)                                                           |
+| `nqueens`                                            | backtracking: nested spreads of uneven size; 12 queens (large: 14)                                                     |
+| `matmul`                                             | matrix multiplication by halving, with real work in the leaves; 1024 rows (large: also 2048)                           |
+| `tree_coarse`, `tree_empty`                          | trees of 512 leaves of 100 us, and of 4096 empty leaves                                                                |
+| `loop_1us`, `loop_empty`                             | a loop of 1024 iterations of 1 us, and one of an empty iteration for each thread                                       |
+| `loop_triad`                                         | a loop limited by memory (`a = b + 3c`) over 1, 16 and 256 MiB                                                         |
+| `fire_to_start`, `fire_roundtrip`                    | a fired item: the time until it starts, and until the caller sees that it is done                                      |
+| `fire_to_start_cold`, `fire_roundtrip_cold`          | the same after 5 ms without work, when the pool sleeps                                                                 |
+| `dispatch_roundtrip`                                 | `dispatch()` and `get()`                                                                                               |
+| `dispatch_lite_roundtrip`, `dispatch_slot_roundtrip` | the same with `dispatch_lite()`, and with a slot on the caller's stack                                                 |
+| `idle_burst`                                         | 64 items of 1 us fired at a sleeping pool                                                                              |
 
-## Reading the table
-
-Every case is run once unmeasured, then `--runs` times (3 for smoke, 7 by default, 11 for
-large). The columns are the median and the minimum of those runs and the range,
-`(max - min) / median`. A large range means the machine was not quiet. Cases that measure
-a single operation (latency) take a batch of operations per run and report the mean of the
-batch per operation. Run it on an idle machine, one benchmark at a time, and state the
-machine, the compiler and the load with every figure.
+`fib`, `skynet`, `nqueens` and `matmul` are defined as in
+[tzcnt/runtime-benchmarks](https://github.com/tzcnt/runtime-benchmarks), and `skynet` comes from
+[atemerev/skynet](https://github.com/atemerev/skynet). No source is shared with them.
 
 ## Several processes at once
 
-`sweater_processes_benchmark` (`benchmark/processes_benchmark.cpp`) is built when
-`PSI_SWEATER_CPU_SHARING` or `PSI_SWEATER_MACHINE_LOAD_LIMIT` is on. It runs parallel loops
-in 1, 2, 4 and 8 processes at once, each with a pool of its own, without a limit and with
-those that were built. It prints the loops per second of all processes together, the CPU
-time per loop, and how long the slowest loop in a hundred takes. It is even more sensitive
-to other load than the suite: programs that do not limit themselves get the CPUs that a
-limited loop leaves.
-
-## The cases
-
-| case | what it measures |
-|---|---|
-| `fib` | Recursive fork-join: `fib(n)` with a nested two-way spread per call, so almost no work per fork. The cost of a nested spread. n = 30, 35 (large: also 39). |
-| `skynet` | Ten children per level, `10^depth` leaves (default 10^7, large 10^8). Wide fork-join with a trivial leaf. |
-| `nqueens` | Backtracking, one child per legal square of the next row (n = 12, large 14). Irregular fork-join. |
-| `matmul` | Blocked matrix multiplication by halving down to 32 x 32 blocks (1024, large also 2048). Fork-join with real work in the leaves. |
-| `tree_coarse` | A tree of 8^3 = 512 leaves of 100 us each: what a fork costs when the work is worth it. The ideal time is 51 ms divided by the threads. |
-| `tree_empty` | A tree of 16^3 = 4096 empty leaves: the fork and join cost alone, per leaf. |
-| `loop_1us` | A flat parallel loop of 1024 iterations of 1 us. |
-| `loop_empty` | A parallel loop of one empty iteration per thread, back to back: the price of a parallel loop itself (per spread). |
-| `loop_triad` | A memory bound body (STREAM triad, `a = b + 3c`) over 1, 16 and 256 MiB: cache, last level cache and DRAM bound, with the bandwidth. |
-| `fire_to_start` | One `fire_and_forget` task from the calling thread: time until it starts, back to back and after 5 ms idle (a sleeping pool). |
-| `fire_roundtrip` | The same, until the calling thread sees the task done. |
-| `dispatch_roundtrip` | `dispatch()` and `get()` of a future: the single task round trip with a result. |
-| `dispatch_lite_roundtrip` | The same with `dispatch_lite()`: a `thrd_lite::future` and its heap slot. |
-| `dispatch_slot_roundtrip` | The same with `dispatch_lite( slot, work )`: the result goes into a slot on the caller's stack, so nothing is allocated for it. |
-| `idle_burst` | 64 tasks of 1 us fired at once at a pool that has been idle for 5 ms: until all have run (how fast a sleeping pool fans out). |
-
-The definitions of `fib`, `skynet`, `nqueens` and `matmul` are those of
-[tzcnt/runtime-benchmarks](https://github.com/tzcnt/runtime-benchmarks) (released into the
-public domain, Unlicense); the code here is written for sweater's API and shares no source with
-them. `skynet` is the benchmark of <https://github.com/atemerev/skynet>.
-
-## Not in the suite yet
-
-- The hop latency of `co_await shop.schedule()` (one coroutine and 64 concurrent ones) and
-  `interleave<G>()` over array sizes across the cache sizes: they need `shop::schedule()` and
-  `interleave<G>()`, which are not on master yet (pull requests 73 to 75).
-- A loop that hands out one index at a time needs `spread_each` (pull request 72).
+`sweater_processes_benchmark` is built with `PSI_SWEATER_CPU_SHARING` or `PSI_SWEATER_MACHINE_LOAD_LIMIT`.
+It runs loops in 1, 2, 4 and 8 processes at once, without [a limit](tuning.md#processes-that-share-the-cpus)
+and with each that was built. It prints the loops per second of all processes, the CPU time for a loop, and
+the time of the slowest loop in a hundred. Other load on the machine disturbs it even more than the suite.

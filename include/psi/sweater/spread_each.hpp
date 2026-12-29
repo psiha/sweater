@@ -45,8 +45,8 @@ namespace detail::each
 /// every call has returned.
 ///
 /// \details Indices are handed out one at a time, in increasing order, from
-/// one counter that every thread shares (like OpenMP's schedule(dynamic,1) or
-/// oneTBB with a grain of 1). A caller that knows the costs of its items can
+/// one counter that every thread shares (like OpenMP's schedule(dynamic,1)).
+/// A caller that knows the costs of its items can
 /// put the most expensive first, and the cheap ones then fill in around them
 /// at the end. This suits a few items of very different costs. For many cheap
 /// items, spread_the_sweat, which hands out ranges, costs less per item.

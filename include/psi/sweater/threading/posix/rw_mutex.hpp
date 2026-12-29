@@ -152,7 +152,7 @@ inline rw_mutex::rw_mutex( writer_preferring_t ) noexcept
 {
 #ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
     lock_ = PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP;
-#elifdef PTHREAD_RWLOCK_INITIALIZER
+#elif defined( PTHREAD_RWLOCK_INITIALIZER )
     // Best-effort fallback: no NP kind-setting API here, so this is just whatever the
     // OS default is -- not a guarantee of writer preference off Linux (see rrw_mutex.hpp).
     lock_ = PTHREAD_RWLOCK_INITIALIZER;

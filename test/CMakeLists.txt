@@ -37,6 +37,13 @@ sweater_add_test( sweater_spread_each_test  spread_each_test.cpp       )
 sweater_add_test( sweater_schedule_test     schedule_test.cpp          ) # submit_raw(), schedule() and spread_async() on every shop
 set_tests_properties( sweater_schedule_test PROPERTIES TIMEOUT 600 ) # a spread that is never resumed hangs the test
 
+# The C++ samples of README.md and docs/, built with the lowest C++ version that the README promises.
+sweater_add_test( sweater_documentation_samples_test documentation_samples_test.cpp )
+set_target_properties( sweater_documentation_samples_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON )
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" )
+    target_link_libraries( sweater_documentation_samples_test PRIVATE rt ) # shm_open before glibc 2.34
+endif()
+
 # Long tasks (long_task.hpp): blocking work started next to the compute work.
 # The test replaces the aligned operator new and delete to count the
 # allocations of the tasks, and has a main() of its own (it starts copies of

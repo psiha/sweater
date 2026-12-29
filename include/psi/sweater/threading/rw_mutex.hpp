@@ -36,8 +36,8 @@ class PSI_SWEATER_TRIVIAL_ABI basic_ro_lock
 {
 public:
     constexpr basic_ro_lock() noexcept = default;
-    basic_ro_lock( Mutex & mutex ) noexcept( noexcept( mutex.acquire_ro() ) ) : p_mutex_{ &mutex } {                 p_mutex_->acquire_ro(); }
-   ~basic_ro_lock(              ) noexcept                                          { if ( p_mutex_ ) p_mutex_->release_ro(); }
+    basic_ro_lock( Mutex & target ) noexcept( noexcept( target.acquire_ro() ) ) : p_mutex_{ &target } {                 p_mutex_->acquire_ro(); }
+   ~basic_ro_lock(               ) noexcept                                           { if ( p_mutex_ ) p_mutex_->release_ro(); }
     basic_ro_lock( basic_ro_lock const &  ) = delete;
     basic_ro_lock( basic_ro_lock && other ) noexcept : p_mutex_{ std::exchange( other.p_mutex_, nullptr ) } {}
 
@@ -72,8 +72,8 @@ class PSI_SWEATER_TRIVIAL_ABI rw_lock
 {
 public:
     constexpr rw_lock() noexcept = default;
-    rw_lock( rw_mutex & mutex ) noexcept : p_mutex_{ &mutex } {                 p_mutex_->acquire_rw(); }
-   ~rw_lock(                  ) noexcept                      { if ( p_mutex_ ) p_mutex_->release_rw(); }
+    rw_lock( rw_mutex & target ) noexcept : p_mutex_{ &target } {                 p_mutex_->acquire_rw(); }
+   ~rw_lock(                   ) noexcept                       { if ( p_mutex_ ) p_mutex_->release_rw(); }
     rw_lock( rw_lock const &  ) = delete;
     rw_lock( rw_lock && other ) noexcept : p_mutex_{ std::exchange( other.p_mutex_, nullptr ) } {}
 

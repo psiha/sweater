@@ -33,7 +33,7 @@ jobs:
           # The library's own pool on the platforms whose default is the system's pool.
           - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
           - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }
-          # The limits that are off by default (README.md). The counts between
+          # The limits that are off by default (docs/tuning.md). The counts between
           # processes work wherever the library's own pool does, the load of the
           # machine is read on Linux only. The benchmark of several processes
           # needs one of the options, so it is built and tried here.

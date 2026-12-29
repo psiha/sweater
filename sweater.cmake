@@ -42,7 +42,7 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     set_source_files_properties( ${src_root}/impls/generic.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
 # On a Linux server or in a container the pool gets no more threads than the CPU
-# quota of the process allows: see "The number of threads" in README.md.
+# quota of the process allows: see "The number of threads" in docs/tuning.md.
 if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # not on Android, whose name is "Android"
     set( _sweater_docker_limits_default ON  )
 else()
@@ -53,7 +53,7 @@ if ( PSI_SWEATER_DOCKER_LIMITS AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Androi
     message( FATAL_ERROR "PSI_SWEATER_DOCKER_LIMITS reads the control groups of the Linux kernel: Linux and Android only" )
 endif()
 # Off by default, and then nothing of them is compiled: see "Processes that share
-# the CPUs" in README.md. Only the generic pool can limit its spreads this way.
+# the CPUs" in docs/tuning.md. Only the generic pool can limit its spreads this way.
 option( PSI_SWEATER_CPU_SHARING        "Build shop::share_cpus(): processes on one machine divide the CPUs between their spreads" OFF )
 option( PSI_SWEATER_MACHINE_LOAD_LIMIT "Build shop::limit_by_machine_load(): spreads leave CPUs to everything else that runs (Linux)" OFF )
 if ( ( PSI_SWEATER_CPU_SHARING OR PSI_SWEATER_MACHINE_LOAD_LIMIT ) AND NOT PSI_SWEATER_IMPL STREQUAL "generic" AND ( PSI_SWEATER_IMPL OR WIN32 OR APPLE ) )
