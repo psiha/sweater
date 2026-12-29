@@ -45,6 +45,12 @@ jobs:
           - { os: ubuntu-26.04,        name: Clang-libuv,             cc: clang, cxx: clang++, gen: '-G Ninja', impl: libuv }
           - { os: ubuntu-26.04,        name: Clang-Condvar-Semaphore, cc: clang, cxx: clang++, gen: '-G Ninja', condvar_semaphore: 'ON' }
           - { os: ubuntu-26.04,        name: Clang-Module,            cc: clang, cxx: clang++, gen: '-G Ninja', module: 'ON' }
+          # Values of the macros of the generic pool that no other job builds.
+          - { os: ubuntu-26.04, name: Clang-No-Exact-Worker-Selection, cc: clang, cxx: clang++, gen: '-G Ninja', defines: '-DPSI_SWEATER_EXACT_WORKER_SELECTION=0'  }
+          - { os: ubuntu-26.04, name: Clang-Caller-Not-Counted,        cc: clang, cxx: clang++, gen: '-G Ninja', defines: '-DPSI_SWEATER_USE_CALLER_THREAD=0'       }
+          - { os: ubuntu-26.04, name: Clang-No-Spinning,               cc: clang, cxx: clang++, gen: '-G Ninja', defines: '-DPSI_SWEATER_SPIN_BEFORE_SUSPENSION=0'  }
+          - { os: ubuntu-26.04, name: Clang-No-Parallelization-Cost,   cc: clang, cxx: clang++, gen: '-G Ninja', defines: '-DPSI_SWEATER_USE_PARALLELIZATION_COST=0' }
+          - { os: ubuntu-26.04, name: Clang-At-Most-8-CPUs,            cc: clang, cxx: clang++, gen: '-G Ninja', defines: '-DPSI_SWEATER_MAX_HARDWARE_CONCURRENCY=8' }
           # Windows on Arm. The runner also runs ARM64EC binaries natively.
           - { os: windows-11-arm, name: MSVC-ARM64-Generic,    cc: msvc, cxx: msvc, gen: '',                         impl: generic }
           - { os: windows-11-arm, name: Clang-CL-ARM64,        cc: msvc, cxx: msvc, gen: '-T ClangCL'                              }
@@ -97,6 +103,8 @@ jobs:
       # with an HTTP error when many jobs ask at once. A failed download leaves
       # an empty file behind, so a retry starts from an empty build directory.
       shell: bash
+      env:
+        CXXFLAGS: ${{ matrix.config.defines }}
       run: |
         for attempt in 1 2 3 4; do
           cmake -B "${{ steps.strings.outputs.build-output-dir }}" \

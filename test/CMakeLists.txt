@@ -188,7 +188,13 @@ sweater_add_test( sweater_semaphore_test semaphore_test.cpp )
 # condition variable below.
 function( sweater_add_semaphore_test target_name )
     add_executable( ${target_name} semaphore_test.cpp ${sweater_semaphore_sources} )
-    target_compile_definitions( ${target_name} PRIVATE ${ARGN} )
+    # Options, not definitions: they come after CXXFLAGS, which can name another
+    # value for the whole build.
+    list( TRANSFORM ARGN PREPEND -D OUTPUT_VARIABLE definitions )
+    if ( NOT MSVC )
+        target_compile_options( ${target_name} PRIVATE -UPSI_SWEATER_EXACT_WORKER_SELECTION )
+    endif()
+    target_compile_options( ${target_name} PRIVATE ${definitions} )
     target_include_directories( ${target_name} PRIVATE ../include )
     if ( build_SOURCE_DIR )
         target_include_directories( ${target_name} PRIVATE "${build_SOURCE_DIR}/include" )
