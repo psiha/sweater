@@ -24,38 +24,29 @@ namespace psi::thrd_lite
 //------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// EXPERIMENTAL / research prototype -- not wired into `rw_mutex` (posix/rw_mutex.hpp
-// stays pthread_rwlock-backed, windows/rw_mutex.hpp stays SRWLOCK-backed; both are
-// production-proven). This is the answer to "a pointer-sized, SRWLOCK-style
-// writer-favouring rwlock built on a futex, for platforms whose native rwlock
-// primitive is comparatively heavy" (posix pthread_rwlock_t is 200 bytes on OSX --
-// see posix/rw_mutex.hpp). Two variants are defined: futex_rw_mutex itself (writer-
-// preferring, aliased below as writer_preferring_futex_rw_mutex) and
-// reader_preferring_futex_rw_mutex (a subclass reimplementing the read side against
-// the same state word -- see its own doc comment further down).
+// A small, writer preferring read-write lock on top of psi::thrd_lite::futex
+// (futex.hpp), for two uses:
+//  - in memory shared between processes, where neither rw_mutex (pthread_rwlock,
+//    SRWLOCK) nor any other lock of this library with a read side works: the
+//    recommended choice there,
+//  - where the size matters: the lock is one word, pthread_rwlock_t has 56 bytes
+//    with glibc and 200 on macOS.
+// rw_mutex stays the lock of the operating system.
 //
-// Built directly on psi::thrd_lite::futex (futex.hpp), so it is only actually
-// available where that primitive has a real backend: Linux (SYS_futex,
-// linux/futex.cpp), Windows (WaitOnAddress/WakeByAddress, windows/futex.cpp --
-// present for cross-validation/testing only; production Windows code should keep
-// using SRWLOCK directly, which is a first-class OS primitive rather than one
-// layered on WaitOnAddress, and is already what windows/rw_mutex.hpp uses), and
-// Apple -- macOS ONLY (__ulock_wait/__ulock_wake, apple/futex.cpp -- see that
-// file's own design-doc comment; Apple's embedded OSes cannot ship private
-// syscalls at all, so they have no futex backend and none of the futex-backed
-// types -- see futex.hpp's PSI_THRD_LITE_HAS_FUTEX). The Apple backend is
-// PRIVATE API: os_unfair_lock is
-// exclusive-only (no shared/reader side at all), and __ulock_wait/__ulock_wake
-// (the same pair libc++ itself falls back to internally) are undocumented,
-// unversioned Darwin syscalls -- the same category of risk already flagged for
-// Windows SRWLOCK fairness in rrw_mutex.hpp, except there we at least have
-// citations and years of stable empirical behaviour; a private syscall number
-// has neither. Accordingly this whole type stays bleeding-edge/testing-only
-// EVERYWHERE, and on Apple specifically it is not wired into rw_mutex/rrw_mutex
-// at all -- production Apple code should keep using this codebase's existing
-// pthread_rwlock-backed posix/rw_mutex.hpp. If a concrete performance need for
-// Apple ever justifies shipping on __ulock, that is a separate, explicit
-// decision (private-API risk), not a default.
+// There are two variants: futex_rw_mutex prefers writers (also named
+// writer_preferring_futex_rw_mutex), reader_preferring_futex_rw_mutex implements
+// the read side in another way on the same word (see its own comment below).
+//
+// It exists where the futex has an implementation: Linux, Android, Windows
+// (WaitOnAddress; inside one process SRWLOCK, that is rw_mutex, does the same) and
+// macOS. Apple's other systems have only the process shared variant, and only from
+// the versions listed in futex.hpp.
+//
+// WARNING for macOS: the futex uses __ulock_wait() and __ulock_wake() there, private
+// system calls that Apple does not document and can change or remove (see
+// apple/futex.cpp). Do not use the lock in a program that has to run on future
+// versions of macOS unless you accept that risk; inside one process rw_mutex does
+// without them.
 //
 // ---------------------------------------------------------------------------
 // State layout
@@ -144,14 +135,13 @@ namespace psi::thrd_lite
 // writer and a fresh reader parked behind writer_locked_bit alone are eligible.
 //
 // ---------------------------------------------------------------------------
-// Known limitations (research prototype, not yet production-hardened)
+// Known limitations
 // ---------------------------------------------------------------------------
 // - Single writer_waiting_bit (not a count/queue): release_rw wakes ALL parked
 //   writers (bitset-targeted, but still every one of them, not just one), who then
 //   race to re-acquire; only one wins the CAS, the rest re-park. Correct, but not
-//   contention-optimal under sustained multi-writer load -- a real production
-//   version would likely want a proper waiter queue (or at least a waiting-writer
-//   count) to wake exactly one.
+//   contention-optimal under sustained multi-writer load: a queue of the waiting
+//   writers (or at least their count) would be needed to wake exactly one.
 // - No try_acquire timeout / no fairness ticket beyond "writer bit blocks new
 //   readers": a writer that loses the CAS race after being woken goes back to
 //   the tail of the same shared wait set, no strict FIFO ordering guaranteed
@@ -180,12 +170,11 @@ public:
 
     // Mirrors rw_mutex's copy/move ctors (posix/rw_mutex.hpp): futex's std::atomic base
     // has a deleted copy ctor, so without these, any type embedding a futex_rw_mutex
-    // member (e.g. BitmapIndex's PlainRWMutex on Apple) would have its own copy/move
-    // ctors implicitly deleted too. A "copy" here just default-constructs a fresh,
-    // dormant instance -- the same "allow copy so as to enable use of compiler
-    // generated constructors/functions for types that contain rw_mutex members"
-    // rationale, not an actual state copy (there is no valid notion of copying live
-    // lock state).
+    // member would have its own copy/move ctors implicitly deleted too. A "copy" here
+    // just default-constructs a fresh, dormant instance -- the same "allow copy so as
+    // to enable use of compiler generated constructors/functions for types that contain
+    // rw_mutex members" rationale, not an actual state copy (there is no valid notion
+    // of copying live lock state).
     explicit
     basic_futex_rw_mutex( [[ maybe_unused ]] basic_futex_rw_mutex const &  other ) noexcept : basic_futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Copy allowed only for dormant mutexes" ); }
     basic_futex_rw_mutex( [[ maybe_unused ]] basic_futex_rw_mutex       && other ) noexcept : basic_futex_rw_mutex{} { BOOST_ASSERT_MSG( !other.is_locked(), "Relocation allowed only for dormant mutexes" ); }

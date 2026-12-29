@@ -87,6 +87,11 @@ their generated code is the same as before the policy existed.
 | `generic_barrier`, the condition variable `semaphore` | no: built on `mutex` and `condition_variable` | no | no | no | no | no |
 | `promise`, `future`, `thread` | no: they hold pointers and handles of one process | no | no | no | no | no |
 
+`basic_futex_rw_mutex<process_shared>` is the lock to use in shared memory. The exception is
+macOS: its futex uses private system calls (`__ulock_wait()`, `__ulock_wake()`), which a
+future version of the system can change or remove. On Windows do not destroy a shared
+`futex_rw_mutex` while another process may still be inside a release of it.
+
 Timed waits: `basic_futex::wait_if_equal_for` (on every backend, private and
 shared) and `robust_mutex::try_lock_for`. Both measure the timeout on a
 monotonic clock (`robust_mutex` falls back to the realtime clock where the C
@@ -282,8 +287,7 @@ Current test targets (`test/`, GoogleTest):
   used by separate processes (copies of the test executable) that map one segment
   at different addresses, including processes killed while they hold or wait.
 - `sweater_futex_rw_mutex_test` — `futex_rw_mutex`/`reader_preferring_futex_rw_mutex`
-  (bleeding-edge, `__ulock`-based on Apple — see that header's own design-doc comment on
-  why this isn't a production path there).
+  (on macOS they rest on private system calls, see the warning in the header).
 - `sweater_shop_stress_test` — `sweat_shop` dispatch/thread-pool adversarial coverage:
   a burst-enqueue test (fire-and-forget a batch of work, then confirm it all
   completes via `wait_until_idle()` before the shop goes out of scope — see the note
