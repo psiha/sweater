@@ -18,9 +18,6 @@
 #include <boost/assert.hpp>
 #include <limits>
 
-#if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h>
-#endif
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
 {
@@ -53,27 +50,8 @@ namespace detail
     template void underflow_checked_dec( std::atomic<std::uint32_t> &                ) noexcept;
 } // detail
 
-PSI_COLD
-void nop() noexcept // 'minimally-hot' spin nop
-{
-    // TODO http://open-std.org/JTC1/SC22/WG21/docs/papers/2016/p0514r0.pdf
-    // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
-    // Arm gets yield: isb makes a spin step 20 to 27 times longer, and at the
-    // same spin duration it brings no clear gain (see docs/platforms.md).
-#if   defined( __aarch64__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
-    asm volatile( "yield" ::: "memory" );
-#elif defined( __i386__ ) || ( defined( __x86_64__ ) && !defined( _M_ARM64EC ) )
-    asm volatile( "rep; nop" ::: "memory" );
-#elif defined( __GNUC__ )
-    asm volatile( "" ::: "memory" );
-#elif defined( _MSC_VER )
-#   if defined( _M_ARM64 ) || defined( _M_ARM64EC )
-        __yield();
-#   else
-        _mm_pause();
-#   endif
-#endif
-}
+// TODO http://open-std.org/JTC1/SC22/WG21/docs/papers/2016/p0514r0.pdf
+PSI_COLD void nop() noexcept { cpu_relax(); } // 'minimally-hot' spin nop
 
 void nops( std::uint8_t const count ) noexcept { for ( auto i{ 0 }; i < count; ++i ) nop(); }
 

@@ -39,6 +39,7 @@
 /// batch. Run it on an idle machine; the numbers of a loaded one are noise.
 ////////////////////////////////////////////////////////////////////////////////
 #include <psi/sweater/sweater.hpp>
+#include <psi/sweater/threading/cpp/spin_lock.hpp>
 
 #include <algorithm>
 #include <array>
@@ -54,15 +55,13 @@
 #include <thread>
 #include <vector>
 
-#ifdef _MSC_VER
-#   include <intrin.h>
-#endif
 //------------------------------------------------------------------------------
 
 namespace
 {
     using clk = std::chrono::steady_clock;
     using psi::sweater::shop;
+    using psi::thrd_lite::cpu_relax;
     using iterations_t = shop::iterations_t;
 
 #define SWEATER_BENCH_STRINGIZE_( x ) #x
@@ -75,19 +74,6 @@ namespace
     unsigned g_runs  {};
     unsigned g_threads{};
     bool    g_failed {};
-
-    void cpu_relax() noexcept
-    {
-#   if defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
-        _mm_pause();
-#   elif defined( __x86_64__ ) || defined( __i386__ )
-        __builtin_ia32_pause();
-#   elif defined( __aarch64__ ) || defined( _M_ARM64 )
-        __asm__ __volatile__( "yield" );
-#   else
-        std::this_thread::yield();
-#   endif
-    }
 
     // Burns the given time on the calling thread (the stand-in for "work of this long").
     void spin_for( std::chrono::nanoseconds const duration ) noexcept

@@ -13,34 +13,11 @@
 
 #if PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX // Apple's embedded OSes may have only the shared futex (see futex.hpp)
 
-#if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h>
-#endif
+#include "cpp/spin_lock.hpp" // only for cpu_relax(), which is inline: consumers also build this TU without the rest of the library
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
-
-namespace
-{
-    // Spin-wait hint, self-contained on purpose: this TU is also built by consumers
-    // that compile it without the rest of the library.
-    void cpu_relax() noexcept
-    {
-        // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
-#if defined( __aarch64__ ) || defined( __arm__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
-        asm volatile( "yield" ::: "memory" );
-#elif defined( _M_ARM64 ) || defined( _M_ARM64EC )
-        __yield();
-#elif defined( __x86_64__ ) || defined( __i386__ )
-        __builtin_ia32_pause();
-#elif defined( _M_X64 ) || defined( _M_IX86 )
-        _mm_pause();
-#else
-        std::atomic_signal_fence( std::memory_order_seq_cst );
-#endif
-    }
-} // anonymous namespace
 
 // Out-of-line on purpose (hot-path inlining across the header boundary is
 // LTO's job): the header keeps only the trivial wrappers and the design doc.
