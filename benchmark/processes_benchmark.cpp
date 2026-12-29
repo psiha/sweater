@@ -233,10 +233,10 @@ int main( int const argc, char const * const argv[] )
         {
             std::vector<result> results[ std::size( limits ) ];
             for ( auto round{ 0 }; round < rounds; ++round )
-                for ( std::size_t arm{ 0 }; arm < std::size( limits ); ++arm )
-                    results[ arm ].push_back( run( processes, limits[ arm ], shape, duration, pause ) );
-            for ( std::size_t arm{ 0 }; arm < std::size( limits ); ++arm )
-                std::printf( "%-10u %-13s %14.0f %18.0f %22.0f\n", processes, names[ static_cast<int>( limits[ arm ] ) ], median( results[ arm ], &result::loops_per_second ), median( results[ arm ], &result::cpu_per_loop ), median( results[ arm ], &result::slow_loop ) );
+                for ( std::size_t variant{ 0 }; variant < std::size( limits ); ++variant )
+                    results[ variant ].push_back( run( processes, limits[ variant ], shape, duration, pause ) );
+            for ( std::size_t variant{ 0 }; variant < std::size( limits ); ++variant )
+                std::printf( "%-10u %-13s %14.0f %18.0f %22.0f\n", processes, names[ static_cast<int>( limits[ variant ] ) ], median( results[ variant ], &result::loops_per_second ), median( results[ variant ], &result::cpu_per_loop ), median( results[ variant ], &result::slow_loop ) );
         }
         std::puts( "" );
     }

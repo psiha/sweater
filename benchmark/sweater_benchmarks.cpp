@@ -12,7 +12,7 @@
 ///                         worth it, and when there is none
 ///   flat loops            1024 x 1 us, one empty iteration per thread, and a
 ///                         memory bound body (STREAM triad) over three array sizes
-///   dispatch latency      one fired task: time to its start and to the caller
+///   dispatch latency      one fired item: time to its start and to the caller
 ///                         seeing it done; dispatch() with a future, and
 ///                         dispatch_lite() with its heap slot and with a slot
 ///                         of the caller; both again after the pool slept; a
@@ -34,7 +34,7 @@
 /// Exit status: 0, or 1 if any case computed a wrong result.
 ///
 /// Every case is run once unmeasured and then `runs` times; the table gives the
-/// median, the minimum and the spread ((max - min) / median) of those runs. The
+/// median, the minimum and the range ((max - min) / median) of those runs. The
 /// latency cases take a batch of operations per run and report the mean of the
 /// batch. Run it on an idle machine; the numbers of a loaded one are noise.
 ////////////////////////////////////////////////////////////////////////////////
@@ -144,7 +144,7 @@ namespace
 
     void print_header()
     {
-        std::printf( "%-24s %-24s %7s %12s %12s %8s  %s\n", "case", "size", "threads", "median", "min", "spread", "note" );
+        std::printf( "%-24s %-24s %7s %12s %12s %8s  %s\n", "case", "size", "threads", "median", "min", "range", "note" );
     }
 
     void report( char const * const name, std::string const & size, std::vector<double> runs, std::string const & note = {} )
@@ -432,8 +432,9 @@ namespace
 
     enum class until { starts, done };
 
-    // One task fired from the calling thread, which waits (spinning) for it. `gap` is how long the pool is left
-    // alone before each task, so that its workers have gone to sleep when the gap is long.
+    // One item fired from the calling thread, which waits (spinning) for it.
+    // `gap` is how long the pool is left alone before each item, so that its
+    // workers have gone to sleep when the gap is long.
     void bench_fire( char const * const name, until const what, std::chrono::microseconds const gap, unsigned const batch )
     {
         std::atomic<std::int64_t> started_at{ 0 };
@@ -459,7 +460,7 @@ namespace
             }
             return total / batch;
         } ) };
-        report( name, gap.count() ? "after " + std::to_string( gap.count() ) + " us idle" : "back to back", runs, "per task" );
+        report( name, gap.count() ? "after " + std::to_string( gap.count() ) + " us idle" : "back to back", runs, "per item" );
     }
 
     void bench_fire_to_start     () { bench_fire( "fire_to_start"    , until::starts, std::chrono::microseconds{ 0 }   , pick( 50u, 2000u, 20000u ) ); }
@@ -478,7 +479,7 @@ namespace
             check( sum == static_cast<int>( batch ), "dispatch" );
             return seconds_since( t0 ) / batch;
         } ) };
-        report( "dispatch_roundtrip", "dispatch() + get()", runs, "per task, with the future" );
+        report( "dispatch_roundtrip", "dispatch() + get()", runs, "per item, with the future" );
     }
 
     void bench_dispatch_lite()
@@ -492,10 +493,10 @@ namespace
             check( sum == static_cast<int>( batch ), "dispatch_lite" );
             return seconds_since( t0 ) / batch;
         } ) };
-        report( "dispatch_lite_roundtrip", "dispatch_lite() + get()", runs, "per task, with the heap slot" );
+        report( "dispatch_lite_roundtrip", "dispatch_lite() + get()", runs, "per item, with the heap slot" );
     }
 
-    // The result goes into a slot on this stack frame, reused by every task.
+    // The result goes into a slot on this stack frame, reused by every item.
     void bench_dispatch_slot()
     {
         auto const batch{ pick( 50u, 2000u, 20000u ) };
@@ -512,10 +513,11 @@ namespace
             check( sum == static_cast<int>( batch ), "dispatch_slot" );
             return seconds_since( t0 ) / batch;
         } ) };
-        report( "dispatch_slot_roundtrip", "slot + get()", runs, "per task, with the caller's slot" );
+        report( "dispatch_slot_roundtrip", "slot + get()", runs, "per item, with the caller's slot" );
     }
 
-    // `burst` tiny tasks fired at once at a pool that has been idle: the time until all of them have run.
+    // `burst` tiny items fired at once at a pool that has been idle: the time
+    // until all of them have run.
     void bench_idle_burst()
     {
         auto const burst{ pick( 16u, 64u, 64u ) };

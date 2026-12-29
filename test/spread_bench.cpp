@@ -41,7 +41,7 @@
 ///                 The work and ramp rows run twice, on a pool whose workers
 ///                 still spin after the previous repetition (pool=spinning: a
 ///                 loop that spreads again and again) and on one whose workers
-///                 have gone to sleep (pool=parked, --settle-us before each
+///                 have gone to sleep (pool=sleeping, --settle-us before each
 ///                 repetition: how fast workers arrive at a sleeping pool).
 ///   nested_work   N4: depth 2, fan-out = participants, 20 us leaves; N5: depth
 ///                 3, fan-out 8, 100 us leaves; N6: an outer spread of 4, each
@@ -49,7 +49,7 @@
 ///                 pool: the inner ones must use the rest).
 ///   after_short   B2: a 10 us spread, then at once a 10 ms one: what an earlier
 ///                 spread leaves behind must not cost the next one its workers.
-///                 Each repetition starts on a parked pool (--settle-us), so
+///                 Each repetition starts on a sleeping pool (--settle-us), so
 ///                 that the row does not depend on the scenario run before it.
 ///   freed         B3: every thread of the pool held for 5 ms while a 100 ms
 ///                 spread starts: workers that become free must join it.
@@ -110,11 +110,11 @@
 ///   --reps-scale=F multiplies every repetition count
 ///   --seed=S       the order of the scenarios (shuffled; printed in the header)
 ///   --background-load=N  N threads spinning at the default priority (also in a
-///                  run started under SCHED_FIFO) for the whole run: the arm in
-///                  which preemption shows (run the other arm under SCHED_FIFO,
-///                  e.g. chrt -f 50)
-///   --settle-us=N  how long the parked rows sleep before each repetition so
-///                  that the workers go to sleep (default 3000)
+///                  run started under SCHED_FIFO) for the whole run: the
+///                  variant in which preemption shows (run the other variant
+///                  under SCHED_FIFO, e.g. chrt -f 50)
+///   --settle-us=N  how long the rows with a sleeping pool wait before each
+///                  repetition so that the workers go to sleep (default 3000)
 ///   --caller-spin=N  shop::caller_spin_count before the run (where the
 ///                  revision has it): how long a caller that is not a worker
 ///                  spins for the workers
@@ -680,7 +680,8 @@ namespace
                 std::atomic<bool    > go   { false };
                 std::uint64_t a0;
                 {
-                    // Started and parked first: the allocation window covers only the spreads.
+                    // Started and waiting first: the allocation window covers
+                    // only the spreads.
                     std::vector<std::thread> threads;
                     threads.reserve( spreaders );
                     for ( unsigned s{ 0 }; s < spreaders; ++s )
@@ -1006,7 +1007,7 @@ namespace
     //--------------------------------------------------------------------------
     // work (W1, W2): spreads of real work
     //--------------------------------------------------------------------------
-    enum class pool_state { spinning, parked };
+    enum class pool_state { spinning, sleeping };
 
     void bench_work_row( shop_t & shop, options const & opt, char const * const id, iterations_t const iterations, double const ns_per_iteration, std::uint32_t const reps_wanted, pool_state const state )
     {
@@ -1023,8 +1024,9 @@ namespace
         events_seen.join_ns.clear(); events_seen.join_ns.reserve( reps );
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
-            // A settle time lets the workers park: the spread then starts on a sleeping pool.
-            if ( state == pool_state::parked ) std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } );
+            // A settle time lets the workers fall asleep: the spread then
+            // starts on a sleeping pool.
+            if ( state == pool_state::sleeping ) std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } );
             events_seen.time_joins.store( true, std::memory_order_relaxed );
             t.push_back( timed_spread( shop, *a, allocs, iterations, body ) );
             events_seen.time_joins.store( false, std::memory_order_relaxed );
@@ -1033,7 +1035,7 @@ namespace
         auto const serial{ ns_per_iteration * iterations };
         auto const s{ summarize( t ) };
         std::println( "work [{} iterations={} ns_per_iteration={:.0f} reps={} pool={}] {} speedup_p50={:.2f} {} allocs_per_spread={:.3f} {}",
-            id, iterations, ns_per_iteration, reps, ( state == pool_state::parked ) ? std::format( "parked settle_us={}", opt.settle_us ) : std::string{ "spinning" },
+            id, iterations, ns_per_iteration, reps, ( state == pool_state::sleeping ) ? std::format( "sleeping settle_us={}", opt.settle_us ) : std::string{ "spinning" },
             fmt_summary( "ns", s ), serial / s.p50, p.format(), static_cast<double>( allocs ) / reps,
             fmt_summary( "caller_join_ns", summarize( events_seen.join_ns ) ) );
     }
@@ -1041,7 +1043,7 @@ namespace
     void bench_work( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
-        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+        for ( auto const state : { pool_state::spinning, pool_state::sleeping } )
         {
             bench_work_row( shop, opt, "W1", participants, 20'000, 300, state );
             bench_work_row( shop, opt, "W2", 1024        ,  1'000, 300, state );
@@ -1054,7 +1056,7 @@ namespace
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
         struct { char const * id; double total_ns; std::uint32_t reps; } const cases[]{ { "W3_50us", 50e3, 400 }, { "W3_200us", 200e3, 300 }, { "W3_1ms", 1e6, 200 }, { "W3_10ms", 10e6, 40 } };
-        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+        for ( auto const state : { pool_state::spinning, pool_state::sleeping } )
             for ( auto const c : cases )
                 bench_work_row( shop, opt, c.id, participants, c.total_ns / participants, c.reps, state );
     }
@@ -1420,7 +1422,7 @@ namespace
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
             wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 20 } );
-            std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } ); // the workers park
+            std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } ); // the workers fall asleep
             auto const a0{ allocations() };
             shop.spread_the_sweat( participants, [short_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( short_rounds ); } );
             allocs += allocations() - a0;
@@ -1428,7 +1430,7 @@ namespace
             p.add( a->collect( participants / 2 ) );
         }
         auto const s{ summarize( t ) };
-        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={} pool=parked settle_us={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
+        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={} pool=sleeping settle_us={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
             participants, reps, opt.settle_us, fmt_summary( "ns", s ), 10e6 / s.p50, p.format(), static_cast<double>( allocs ) / ( 2.0 * reps ) );
     }
 
@@ -1727,7 +1729,7 @@ namespace
 
     //--------------------------------------------------------------------------
     // Background load: threads that spin at the default priority for the
-    // whole run (the arm in which preemption tails show)
+    // whole run (the variant in which preemption tails show)
     //--------------------------------------------------------------------------
     // A new thread inherits SCHED_FIFO from its creator, and as many such
     // threads as CPUs would never let the run proceed.
