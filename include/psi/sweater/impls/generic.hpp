@@ -38,9 +38,6 @@
 
 #include <boost/core/no_exceptions_support.hpp>
 #include <boost/config_ex.hpp>
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-#include <psi/vm/containers/fc_vector.hpp>
-#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <psi/functionoid/functionoid.hpp>
 
 #include <algorithm>
@@ -54,9 +51,7 @@
 #include <memory>
 #include <new>
 #include <optional>
-#if !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <span>
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -506,7 +501,8 @@ public:
 
     /// Changes how many threads work on a spread, its caller included. With 1,
     /// every spread runs on its caller alone and one worker runs what is fired;
-    /// 0 counts as 1. Unless that is already their number, all workers are
+    /// 0 counts as 1, and more than PSI_SWEATER_MAX_HARDWARE_CONCURRENCY as that
+    /// number, if it is set. Unless that is already their number, all workers are
     /// stopped and new ones are started, without the priority and the CPUs that
     /// set_priority() and bind_worker() gave to the old ones.
     ///
@@ -959,18 +955,7 @@ private:
     // For the last-resort drain of the queue (see stop_and_destroy_pool()).
     my_queue::consumer_token_t consumer_token_;
 
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-#   ifdef __ANDROID__
-#       define NUM_THREAD_CORRECTIONS 0
-#   else
-#       define NUM_THREAD_CORRECTIONS PSI_SWEATER_USE_CALLER_THREAD
-#   endif
-    using pool_threads_t = psi::vm::fc_vector<worker_thread, std::max( 1, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY - NUM_THREAD_CORRECTIONS )>;
-#   undef NUM_THREAD_CORRECTIONS
-#else
-    using pool_threads_t = std::span<worker_thread>;
-#endif
-    pool_threads_t pool_;
+    std::span<worker_thread> pool_;
     // The workers that take part in spreads: all of them, or none when the one
     // worker of the pool is there only for fired work (a parallelism of one).
     hardware_concurrency_t spread_workers_{ 0 };

@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -159,13 +160,14 @@ TEST( PoolSize, AShopThatCannotStartAThreadStaysUsable )
     }
 }
 
-// The caller of a spread may be a thread besides a worker for each CPU.
+// The caller of a spread may be a thread besides a worker for each CPU. A limit set
+// at compile time holds for that too.
 TEST( PoolSize, OneThreadMoreThanTheCpus )
 {
     shop work_shop;
     auto const threads{ static_cast<hardware_concurrency_t>( thrd_lite::get_hardware_concurrency_max() + PSI_SWEATER_USE_CALLER_THREAD ) };
     work_shop.set_max_allowed_threads( threads );
-    EXPECT_EQ( work_shop.number_of_workers(), threads );
+    EXPECT_EQ( work_shop.number_of_workers(), PSI_SWEATER_MAX_HARDWARE_CONCURRENCY ? std::min<hardware_concurrency_t>( threads, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY ) : threads );
     EXPECT_TRUE( works( work_shop ) );
 }
 

@@ -1127,12 +1127,15 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
 
 auto shop::number_of_worker_threads() const noexcept
 {
-    auto const worker_threads{ static_cast<hardware_concurrency_t>( pool_.size() ) };
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    BOOST_ASSUME( worker_threads <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    return worker_threads;
+    return static_cast<hardware_concurrency_t>( pool_.size() );
 }
+
+namespace
+{
+    // The largest number_of_workers(): PSI_SWEATER_MAX_HARDWARE_CONCURRENCY, for
+    // which 0 means no limit.
+    constexpr hardware_concurrency_t most_threads{ PSI_SWEATER_MAX_HARDWARE_CONCURRENCY ? PSI_SWEATER_MAX_HARDWARE_CONCURRENCY : std::numeric_limits<hardware_concurrency_t>::max() };
+} // anonymous namespace
 
 shop::shop()
     :
@@ -1140,27 +1143,14 @@ shop::shop()
 {
     // Not hardware_concurrency_max: a static object of another file may create
     // a shop before that is initialised.
-    hardware_concurrency_t local_hardware_concurrency( thrd_lite::get_hardware_concurrency_max() );
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    /// \note Fail-safe for possible future devices that may overflow
-    /// PSI_SWEATER_MAX_HARDWARE_CONCURRENCY or for cases like running an
-    /// ARMv7 slice on modern ARMv8 hardware.
-    ///                                   (14.12.2021.) (Domagoj Saric)
-    local_hardware_concurrency = std::min<hardware_concurrency_t>( local_hardware_concurrency, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    BOOST_ASSUME( local_hardware_concurrency > 0 );
-    create_pool( local_hardware_concurrency );
+    create_pool( std::min( thrd_lite::get_hardware_concurrency_max(), most_threads ) );
 }
 
 shop::~shop() noexcept { stop_and_destroy_pool(); }
 
 hardware_concurrency_t shop::number_of_workers() const noexcept
 {
-    auto const actual_number_of_workers{ spread_workers_ + PSI_SWEATER_USE_CALLER_THREAD };
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    BOOST_ASSUME( actual_number_of_workers <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    return static_cast<hardware_concurrency_t>( actual_number_of_workers );
+    return static_cast<hardware_concurrency_t>( spread_workers_ + PSI_SWEATER_USE_CALLER_THREAD );
 }
 
 // https://web.archive.org/web/20161026022836/http://www.route32.net/2016/09/ticks-scheduling-and-confighz-overview.html
@@ -1283,7 +1273,7 @@ bool shop::bind_worker_to_cpu( hardware_concurrency_t const worker_index, unsign
 PSI_COLD
 void shop::set_max_allowed_threads( hardware_concurrency_t max_threads )
 {
-    max_threads = std::max<hardware_concurrency_t>( 1, max_threads );
+    max_threads = std::clamp<hardware_concurrency_t>( max_threads, 1, most_threads );
     if ( ( max_threads == number_of_workers() ) && !pool_.empty() )
         return;
     // The tickets of spreads that have already completed may still be queued
@@ -1315,11 +1305,7 @@ void shop::create_pool( hardware_concurrency_t const max_threads )
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     open_spread_.store( 0, std::memory_order_relaxed ); // names a slot of the pool that is gone
 #endif
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    pool_.resize( size );
-#else
     pool_ = { new worker_thread[ size ], size };
-#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
     BOOST_TRY
     {
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -1375,12 +1361,8 @@ void shop::stop_and_destroy_pool() noexcept
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     idle_.reset();
 #endif
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    pool_.clear();
-#else
     delete[] pool_.data();
     pool_ = {};
-#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 }
 
 BOOST_NOINLINE
