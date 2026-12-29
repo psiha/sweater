@@ -18,6 +18,10 @@
 //       type, glibc-only for reader_preferring_rw_mutex (see rrw_mutex.hpp:
 //       everywhere else that name is basic_rrw_mutex, which is "still
 //       writer-preferring underneath").
+//   - OverlappingReaders      : all of the above and basic_rrw_mutex
+//       Readers that never leave the lock free: a waiting writer gets in where
+//       it keeps new readers out, and only there. SRWLOCK promises neither
+//       (mutex_test_traits.hpp).
 //   - GuardContract           : rw_mutex, reader_preferring_rw_mutex
 //       RAII guards / std::shared_lock interop -- these two are the only
 //       types rw_lock/basic_ro_lock bind to (futex_rw_mutex and
@@ -83,6 +87,8 @@ namespace
             if constexpr ( std::is_same_v<T, reader_preferring_rw_mutex> ) { return "reader_preferring_rw_mutex"; }
             else
             if constexpr ( std::is_same_v<T, reader_preferring_futex_rw_mutex> ) { return "reader_preferring_futex_rw_mutex"; }
+            else
+            if constexpr ( std::is_same_v<T, basic_rrw_mutex<std::vector<detail::read_hold>>> ) { return "basic_rrw_mutex"; }
             else
             { return "unknown_mutex_type"; }
         }
@@ -452,6 +458,133 @@ TYPED_TEST( ReaderPreferringContract, NewReaderAdmittedDespiteQueuedWriter )
         EXPECT_TRUE( writer_done.load() );
         EXPECT_FALSE( m.is_locked() );
     }
+}
+
+//==============================================================================
+// OverlappingReaders
+//==============================================================================
+
+// Every reader keeps its lock until another one has got it too, so the lock is
+// never free of readers. A writer can then only get in if new readers wait for it:
+// the reader before them gives up after `longest_read` without a successor.
+// Where writer starvation is unspecified, the writer may get in or not while the
+// readers overlap. With every lock it has to get in once they stop.
+template <class Mutex>
+struct OverlappingReaders : ::testing::Test
+{
+    static constexpr bool writers_wait_for_all_readers  = test::mutex_traits<Mutex>::admits_reader_with_writer_queued;
+    static constexpr bool writer_starvation_unspecified = test::mutex_traits<Mutex>::writer_starvation_unspecified;
+
+    static constexpr int  reader_threads = 3;
+    static constexpr auto longest_read   = std::chrono::milliseconds{ 10 };
+
+    OverlappingReaders()
+    {
+        for ( auto & reader : readers ) { reader = std::thread{ [ this ] { read(); } }; }
+        wait_for_reads( 100 );
+    }
+    ~OverlappingReaders() override
+    {
+        stop = true;
+        for ( auto & reader : readers ) { reader.join(); }
+    }
+
+    void read()
+    {
+        while ( !stop )
+        {
+            m.acquire_ro();
+            auto const last_read{ ++reads };
+            auto const start    { std::chrono::steady_clock::now() };
+            while ( reads == last_read && !stop )
+            {
+                if ( !writers_wait_for_all_readers && ( std::chrono::steady_clock::now() - start ) > longest_read )
+                {
+                    break;
+                }
+                std::this_thread::yield();
+            }
+            m.release_ro();
+        }
+    }
+
+    void wait_for_reads( unsigned const more ) const
+    {
+        auto const enough{ reads + more };
+        while ( reads < enough && !stop ) { std::this_thread::yield(); }
+    }
+
+    Mutex                 m;
+    std::atomic<bool    > stop { false };
+    std::atomic<unsigned> reads{ 0     };
+    std::thread           readers[ reader_threads ];
+}; // struct OverlappingReaders
+
+using OverlappingReadersTypes = ::testing::Types
+<
+    rw_mutex,
+    futex_rw_mutex,
+    reader_preferring_rw_mutex,
+    reader_preferring_futex_rw_mutex
+#ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP // elsewhere it is reader_preferring_rw_mutex
+    , basic_rrw_mutex<std::vector<detail::read_hold>>
+#endif
+>;
+TYPED_TEST_SUITE( OverlappingReaders, OverlappingReadersTypes, TypeNames );
+
+TYPED_TEST( OverlappingReaders, WriterGetsInOnlyWhereNewReadersWaitForIt )
+{
+    static constexpr int writes_wanted{ TestFixture::writers_wait_for_all_readers ? 1 : 20 };
+
+    std::atomic<int > writes     { 0     };
+    std::atomic<bool> writer_done{ false };
+    std::thread writer{ [ & ]
+    {
+        while ( writes != writes_wanted && !this->stop )
+        {
+            this->m.acquire_rw();
+            auto const in_time{ !this->stop };
+            this->m.release_rw();
+            if ( in_time )
+            {
+                ++writes;
+                this->wait_for_reads( 10 ); // the readers are back
+            }
+        }
+        while ( !this->stop ) { std::this_thread::yield(); }
+        this->m.acquire_rw(); // the readers leave
+        this->m.release_rw();
+        writer_done = true;
+    } };
+
+    auto const happens_within
+    {
+        []( std::chrono::seconds const time_limit, auto const condition )
+        {
+            auto const deadline{ std::chrono::steady_clock::now() + time_limit };
+            while ( !condition() && std::chrono::steady_clock::now() < deadline )
+            {
+                std::this_thread::sleep_for( std::chrono::milliseconds{ 1 } );
+            }
+            return condition();
+        }
+    };
+    using std::chrono::seconds;
+    static constexpr bool must_get_in{ !TestFixture::writers_wait_for_all_readers && !TestFixture::writer_starvation_unspecified };
+    // Only a writer that has to get in is worth a long wait.
+    auto const got_in      { happens_within( seconds{ must_get_in ? 60 : 1 }, [ & ] { return writes == writes_wanted; } ) };
+    auto const reads_so_far{ this->reads.load() };
+    auto const still_read  { happens_within( seconds{ 60 }, [ & ] { return this->reads != reads_so_far; } ) };
+    this->stop = true;
+    auto const got_in_alone{ happens_within( seconds{ 10 }, [ & ] { return writer_done.load(); } ) };
+    writer.join();
+
+    if constexpr ( !TestFixture::writer_starvation_unspecified )
+    {
+        EXPECT_EQ( got_in, must_get_in ) << writes << " writes";
+    }
+    EXPECT_TRUE( still_read   ) << "the readers do not get in either";
+    EXPECT_TRUE( got_in_alone ) << "the writer does not get in after the readers stopped";
 }
 
 //==============================================================================
