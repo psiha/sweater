@@ -18,12 +18,8 @@
 ///                         of the caller; both again after the pool slept; a
 ///                         burst fired at a sleeping pool
 ///
-/// TODO (cases that need what is not on master yet):
-///   - the hop latency of `co_await shop.schedule()`, one coroutine and 64
-///     concurrent ones, needs shop::schedule() (psiha/sweater PR 73)
-///   - `interleave<G>()` over array sizes from the L1 to beyond the last level
-///     cache needs interleave<G>() (PR 75)
-///   - a loop that hands out one index at a time needs spread_each (PR 72)
+/// Not covered: the hop latency of `co_await shop.schedule()`, spread_each(),
+/// and interleave<G>() (sweater_interleave_bench in test/ measures that one).
 ///
 /// Usage:  sweater_benchmarks [--size smoke|default|large] [--runs N]
 ///                            [--threads N] [--only name,name,...] [--list]
@@ -531,31 +527,26 @@ namespace
 
     //--------------------------------------------------------------------------
 
-    // The spread of the Windows thread pool shop blocks its thread until the other
-    // chunks are done and does not run queued ones meanwhile. Deep nesting uses
-    // up the threads of the pool and never finishes.
-    constexpr bool spread_blocks_pool_thread{ std::string_view{ SWEATER_BENCH_STRINGIZE( PSI_SWEATER_IMPL ) } == "windows" };
-
-    struct bench_case { char const * name; void (*run)(); bool nests_deeply{ false }; bool fires{ false }; };
+    struct bench_case { char const * name; void (*run)(); bool fires{ false }; };
     constexpr bench_case cases[]
     {
-        { "fib"                    , &bench_fib                 , true },
-        { "skynet"                 , &bench_skynet              , true },
-        { "nqueens"                , &bench_nqueens             , true },
-        { "matmul"                 , &bench_matmul              , true },
+        { "fib"                    , &bench_fib                 },
+        { "skynet"                 , &bench_skynet              },
+        { "nqueens"                , &bench_nqueens             },
+        { "matmul"                 , &bench_matmul              },
         { "tree_coarse"            , &bench_tree_coarse         },
         { "tree_empty"             , &bench_tree_empty          },
         { "loop_1us"               , &bench_loop_1us            },
         { "loop_empty"             , &bench_loop_empty          },
         { "loop_triad"             , &bench_loop_triad          },
-        { "fire_to_start"          , &bench_fire_to_start       , false, true },
-        { "fire_roundtrip"         , &bench_fire_roundtrip      , false, true },
-        { "fire_to_start_cold"     , &bench_fire_cold_to_start  , false, true },
-        { "fire_roundtrip_cold"    , &bench_fire_cold_roundtrip , false, true },
-        { "dispatch_roundtrip"     , &bench_dispatch            , false, true },
-        { "dispatch_lite_roundtrip", &bench_dispatch_lite       , false, true },
-        { "dispatch_slot_roundtrip", &bench_dispatch_slot       , false, true },
-        { "idle_burst"             , &bench_idle_burst          , false, true },
+        { "fire_to_start"          , &bench_fire_to_start       , true },
+        { "fire_roundtrip"         , &bench_fire_roundtrip      , true },
+        { "fire_to_start_cold"     , &bench_fire_cold_to_start  , true },
+        { "fire_roundtrip_cold"    , &bench_fire_cold_roundtrip , true },
+        { "dispatch_roundtrip"     , &bench_dispatch            , true },
+        { "dispatch_lite_roundtrip", &bench_dispatch_lite       , true },
+        { "dispatch_slot_roundtrip", &bench_dispatch_slot       , true },
+        { "idle_burst"             , &bench_idle_burst          , true },
     };
 
     bool selected( std::string_view const only, std::string_view const name )
@@ -624,7 +615,6 @@ int main( int argc, char * argv[] )
     {
         if ( !selected( only, c.name ) ) { continue; }
         if ( c.fires && !takes_fired_items ) { std::printf( "%-24s skipped: this pool takes no fired items without a loop\n", c.name ); continue; }
-        if ( spread_blocks_pool_thread && c.nests_deeply ) { std::printf( "%-24s skipped: deeply nested spreads do not finish on this pool\n", c.name ); continue; }
         c.run();
     }
     return g_failed ? 1 : 0;
