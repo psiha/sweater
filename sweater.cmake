@@ -69,9 +69,13 @@ if ( NOT PSI_SWEATER_LIBUV_INCLUDE_DIR )
     find_path( PSI_SWEATER_LIBUV_INCLUDE_DIR_FOUND NAMES uv.h )
     if ( PSI_SWEATER_LIBUV_INCLUDE_DIR_FOUND )
         set( PSI_SWEATER_LIBUV_INCLUDE_DIR "${PSI_SWEATER_LIBUV_INCLUDE_DIR_FOUND}" )
+        set( _sweater_installed_libuv ON )
     endif()
 endif()
 if ( NOT PSI_SWEATER_LIBUV_INCLUDE_DIR )
+    if ( PSI_SWEATER_IMPL STREQUAL "libuv" )
+        message( FATAL_ERROR "PSI_SWEATER_IMPL=libuv needs libuv: uv.h was not found. Install it or set PSI_SWEATER_LIBUV_INCLUDE_DIR." )
+    endif()
     set_source_files_properties( ${src_root}/impls/libuv.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
 
@@ -260,6 +264,9 @@ endif()
 add_library( psi_sweater STATIC ${sweater_sources} )
 add_library( psi::sweater ALIAS psi_sweater )
 
+# The headers need C++20. A consumer that sets a later standard keeps it.
+target_compile_features( psi_sweater PUBLIC cxx_std_20 )
+
 # Strict warnings, warnings as errors. A warning in a sweater header shows up in
 # the build of every project that includes it, so the library's own build, tests
 # included, is the first place that must reject one. On by default only when
@@ -296,7 +303,18 @@ if ( err_SOURCE_DIR AND EXISTS "${err_SOURCE_DIR}/include/psi/err/fallible_resul
 elseif ( EXISTS "${_sweater_err_sibling}/psi/err/fallible_result.hpp" )
     target_include_directories( psi_sweater PUBLIC "${_sweater_err_sibling}" )
 endif()
-if ( PSI_SWEATER_LIBUV_INCLUDE_DIR )
+if ( PSI_SWEATER_IMPL STREQUAL "libuv" )
+    # sweater.hpp then includes uv.h. A host that supplies the headers also links its
+    # libuv itself; otherwise the installed one comes with this target.
+    target_include_directories( psi_sweater PUBLIC "${PSI_SWEATER_LIBUV_INCLUDE_DIR}" )
+    if ( _sweater_installed_libuv )
+        find_library( PSI_SWEATER_LIBUV_LIBRARY NAMES uv libuv )
+        if ( NOT PSI_SWEATER_LIBUV_LIBRARY )
+            message( FATAL_ERROR "PSI_SWEATER_IMPL=libuv needs libuv: uv.h was found in ${PSI_SWEATER_LIBUV_INCLUDE_DIR}, but no library." )
+        endif()
+        target_link_libraries( psi_sweater PUBLIC "${PSI_SWEATER_LIBUV_LIBRARY}" )
+    endif()
+elseif ( PSI_SWEATER_LIBUV_INCLUDE_DIR )
     target_include_directories( psi_sweater PRIVATE "${PSI_SWEATER_LIBUV_INCLUDE_DIR}" )
 endif()
 
@@ -416,10 +434,11 @@ else()
         include( FetchContent )
         FetchContent_Declare( functionoid
             GIT_REPOSITORY https://github.com/psiha/functionoid.git
-            GIT_TAG        master
+            GIT_TAG        9dca576b11adfad1eb582033be2cd0f8e4f724f6
+            SYSTEM
         )
         FetchContent_MakeAvailable( functionoid )
-        target_include_directories( psi_sweater PUBLIC "${functionoid_SOURCE_DIR}/include" )
+        target_link_libraries( psi_sweater PUBLIC Psi::Functionoid )
     endif()
 endif()
 
@@ -427,7 +446,12 @@ endif()
 # <concurrentqueue/concurrentqueue.h> (the installed-package layout), so the
 # populated dir is named `concurrentqueue` and its PARENT is put on the
 # include path (moodycamel's own target exposes the un-prefixed header).
-if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
+# A project that has the queue already keeps its own copy, because two versions in
+# one program would violate the one definition rule. Its target has to offer that
+# layout, too (mpmc_moodycamel.hpp checks it).
+if ( TARGET concurrentqueue )
+    target_link_libraries( psi_sweater PUBLIC concurrentqueue )
+else()
     include( FetchContent )
     FetchContent_Declare( concurrentqueue
         GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
@@ -436,5 +460,5 @@ if ( NOT TARGET concurrentqueue AND NOT concurrentqueue_POPULATED )
         SOURCE_DIR     ${CMAKE_BINARY_DIR}/_deps/cq/concurrentqueue
     )
     FetchContent_MakeAvailable( concurrentqueue )
+    target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )
 endif()
-target_include_directories( psi_sweater PUBLIC ${CMAKE_BINARY_DIR}/_deps/cq )

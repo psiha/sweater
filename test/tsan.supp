@@ -6,10 +6,11 @@
 # relaxed loads and then issues std::atomic_thread_fence( acquire ) before it
 # reuses the block (Block::is_empty() in concurrentqueue.h). That fence orders
 # the two accesses, but ThreadSanitizer does not model stand-alone fences, so
-# it reports the consumer's move-out and the producer's move-in as a race. Every report
-# of the tests on master was of this one kind: the write in
-# ExplicitProducer::enqueue against the earlier read or write in
-# ExplicitProducer::dequeue, on a block of the queue.
-# The pattern is matched against the frames of both accesses, so it also
-# hides a real race inside the move of an item while it is being enqueued.
+# it reports the consumer's move-out and the producer's move-in as a race. The
+# next consumer of the slot is reported against the first one, too: two moves in
+# ExplicitProducer::dequeue. With acquire loads in place of the relaxed ones and
+# the fence neither kind of report appears.
+# The patterns are matched against the frames of both accesses, so they also
+# hide a real race inside the move of an item into or out of the queue.
 race:moodycamel::ConcurrentQueue*::ExplicitProducer::enqueue
+race:moodycamel::ConcurrentQueue*::ExplicitProducer::dequeue

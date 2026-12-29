@@ -58,13 +58,13 @@ if ( PSI_SWEATER_MODULE )
         # choose the right one, exactly as it already does outside of modules.
         list( FILTER psi_sweater_module_headers EXCLUDE REGEX "impls/" )
 
-        # threading/outcome_future.hpp #errors outright unless PSI_SWEATER_HAS_OUTCOME is defined
+        # threading/outcome_future.hpp (and outcome_tasks.hpp, which includes it) #errors outright unless PSI_SWEATER_HAS_OUTCOME is defined
         # (set only when the OFF-by-default PSI_SWEATER_WITH_OUTCOME is turned on) - the same
         # optional-dependency shape as psiha/vm's jemalloc/tcmalloc/mimalloc allocator adapters.
         # A consumer building with Outcome enabled still includes it directly after importing
         # psi.sweater, same as today.
         if ( NOT PSI_SWEATER_WITH_OUTCOME )
-            list( FILTER psi_sweater_module_headers EXCLUDE REGEX "threading/outcome_future\\.hpp$" )
+            list( FILTER psi_sweater_module_headers EXCLUDE REGEX "(threading/outcome_future|outcome_tasks)\\.hpp$" )
         endif()
         # Not compiled without their options either.
         if ( NOT PSI_SWEATER_CPU_SHARING )
@@ -127,21 +127,9 @@ export extern \"C++\"
         # worker loop, the futex/semaphore/barrier backends, ...) links psi::sweater alongside
         # psi::sweater_module explicitly, same split as psiha/vm's own module (see its
         # feat/module-support module.cmake for why this isn't a plain PUBLIC link to psi_sweater).
-        target_include_directories( psi_sweater_module PUBLIC
-            "${CMAKE_CURRENT_LIST_DIR}/include"
-            "${build_SOURCE_DIR}/include"
-        )
-        if ( TARGET Boost::boost )
-            target_link_libraries( psi_sweater_module PUBLIC Boost::boost )
-        endif()
-        if ( TARGET Psi::Functionoid )
-            target_link_libraries( psi_sweater_module PUBLIC Psi::Functionoid )
-        endif()
-        if ( TARGET concurrentqueue )
-            target_include_directories( psi_sweater_module PUBLIC "${CMAKE_BINARY_DIR}/_deps/cq" )
-        endif()
-        # The options that change the layout of the shop: the importer has to see
-        # the one that psi_sweater was built with.
+        # The headers are the library's, so they need its include directories and definitions:
+        # with others they would not compile, or describe other types than the library has.
+        target_include_directories( psi_sweater_module PUBLIC $<TARGET_PROPERTY:psi_sweater,INTERFACE_INCLUDE_DIRECTORIES> )
         target_compile_definitions( psi_sweater_module PUBLIC $<TARGET_PROPERTY:psi_sweater,INTERFACE_COMPILE_DEFINITIONS> )
         target_compile_options( psi_sweater_module PRIVATE
             $<$<CXX_COMPILER_FRONTEND_VARIANT:MSVC>:/clang:-std=gnu++2c /clang:-Wno-include-angled-in-module-purview /clang:-Wno-reserved-module-identifier>

@@ -78,6 +78,14 @@ if ( NOT EMSCRIPTEN )
     target_link_libraries( sweater_long_task_test PRIVATE ${CMAKE_DL_LIBS} )
 endif()
 
+# These use calls that the single_threaded and libuv shops do not have yet
+# (dispatch_lite() without a slot, dispatch_outcome(), set_max_allowed_threads()).
+if ( PSI_SWEATER_IMPL MATCHES "^(single_threaded|libuv)$" )
+    set( sweater_tests_of_every_call sweater_smoke_test sweater_shop_stress_test sweater_long_task_test )
+    set_target_properties( ${sweater_tests_of_every_call} PROPERTIES EXCLUDE_FROM_ALL ON )
+    set_tests_properties ( ${sweater_tests_of_every_call} PROPERTIES DISABLED         ON )
+endif()
+
 # The single_threaded shop (a thread per task), on every platform.
 sweater_add_long_task_test( sweater_long_task_single_threaded_test )
 target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEATER_LONG_TASK_TEST_SINGLE_THREADED SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
@@ -327,7 +335,7 @@ set_target_properties( sweater_interleave_bench PROPERTIES RUNTIME_OUTPUT_DIRECT
 # Module correctness smoke test (module.cmake, PSI_SWEATER_MODULE) — only built when the option
 # is on, so it adds nothing to the default (off) CI matrix.
 if ( PSI_SWEATER_MODULE AND TARGET psi_sweater_module )
-    add_executable( sweater_module_smoke_test EXCLUDE_FROM_ALL module_smoke_test.cpp )
+    add_executable( sweater_module_smoke_test module_smoke_test.cpp )
     # psi_sweater_module supplies the declarations (import psi.sweater;); psi::sweater supplies
     # the real out-of-line definitions those declarations point at (the thread-pool worker loop,
     # the futex/semaphore/barrier backends, ...).

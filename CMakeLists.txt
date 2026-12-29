@@ -6,12 +6,15 @@ project( sweater CXX )
 ## Deps
 ###################
 
+# Every dependency is pinned, so that an old version still builds.
+
 # Download CPM.cmake
 
 file(
   DOWNLOAD
-  https://github.com/cpm-cmake/CPM.cmake/releases/latest/download/get_cpm.cmake
+  https://github.com/cpm-cmake/CPM.cmake/releases/download/v0.43.2/get_cpm.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/cmake/get_cpm.cmake
+  EXPECTED_HASH SHA256=ffeb85103e3b9567dd2b2d815176cf5bfb9d1de8affb7033d848a0899247ca46
 )
 set( CPM_SOURCE_CACHE "${CMAKE_CURRENT_BINARY_DIR}/deps" )
 
@@ -44,13 +47,13 @@ endif()
 
 # Unofficial psiha Boost bits.
 # Fetched explicitly (not just left to functionoid's transitive pull) and
-# BEFORE functionoid below so PSI_COLD's include dir gets wired regardless
-# of functionoid's own dependency graph - CPM dedupes by package name on
-# first-request-wins, so whichever request comes first controls the source.
-CPMAddPackage( "gh:psiha/build#master" ) # PSI_COLD
-CPMAddPackage( "gh:psiha/config_ex#master"   ) # BOOST_ASSUME / BOOST_NOINLINE / ...
-CPMAddPackage( "gh:psiha/err#master"       ) # fallible_result (start_long_task)
-CPMAddPackage( "gh:psiha/functionoid#9dca576b11adfad1eb582033be2cd0f8e4f724f6" ) # generic-impl work_t backend (sweater.cmake picks up functionoid_SOURCE_DIR)
+# BEFORE functionoid (which sweater.cmake fetches) so PSI_COLD's include dir
+# gets wired regardless of functionoid's own dependency graph - CPM dedupes by
+# package name on first-request-wins, so whichever request comes first controls
+# the source.
+CPMAddPackage( "gh:psiha/build#1fb9a946dd88c6ab1bdcdd1daeb5ecb103442a85"     ) # PSI_COLD
+CPMAddPackage( "gh:psiha/config_ex#f7211b7ef9098714cd39bc983d61891421d143c8" ) # BOOST_ASSUME / BOOST_NOINLINE / ...
+CPMAddPackage( "gh:psiha/err#b0755d7178bcf9013f0eac01762885176a4f3be5"       ) # fallible_result (start_long_task)
 
 # An aggregate Boost::boost INTERFACE target so sweater.cmake's `if ( TARGET
 # Boost::boost )` linkage resolves the same way it does inside the rama host.
