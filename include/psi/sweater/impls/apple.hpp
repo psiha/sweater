@@ -137,8 +137,7 @@ public:
         // ...so we make it 4 (to be turned into a parameter if needed later)
         // but not larger (or simply <VAR>iterations</VAR>) to also mitigate
         // GCD (internal dispatch_apply loop) overheads.
-        // The index of a chunk has the type of a CPU count.
-        iterations_t const number_of_chunks{ thrd_lite::to_hardware_concurrency( 4U * number_of_workers() ) };
+        iterations_t const number_of_chunks{ 4U * number_of_workers() };
         auto /*const*/ worker
         {
             [
@@ -147,10 +146,8 @@ public:
             ]
             ( std::size_t const chunk ) noexcept
             {
-
-                auto const chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( chunk ) };
-                auto const range      { setup.chunk_range( chunk_index ) };
-                work( range.first, range.second );
+                auto const [ start, end ]{ setup.chunk_range( static_cast<iterations_t>( chunk ) ) };
+                work( start, end );
             }
         };
         /// \note dispatch_apply delegates to dispatch_apply_f so we avoid the

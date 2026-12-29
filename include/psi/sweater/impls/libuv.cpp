@@ -14,7 +14,6 @@
 #include <cstddef>
 #include <cstdlib>
 #include <latch>
-#include <limits>
 #include <mutex>
 #include <type_traits>
 //------------------------------------------------------------------------------
@@ -247,15 +246,7 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
         return;
     }
 
-    auto const num_workers{ number_of_workers() };
-    // chunked_spread (and its chunk_range indices) are hardware_concurrency_t
-    // sized — clamp the chunk count to the type's range as well (the 4x
-    // oversubdivision would overflow it for pool sizes near the type max).
-    auto const num_chunks { static_cast<iterations_t>( std::min({
-        iterations,
-        static_cast<iterations_t>( 4 * num_workers ),
-        static_cast<iterations_t>( std::numeric_limits<hardware_concurrency_t>::max() )
-    }) ) };
+    auto const num_chunks{ std::min( iterations, iterations_t{ 4U } * number_of_workers() ) };
 
     if ( num_chunks <= 1 ) [[ unlikely ]]
     {
@@ -278,7 +269,7 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
 
     for ( iterations_t i{ 0 }; i < queued_chunks; ++i )
     {
-        auto const [start, end]{ setup.chunk_range( static_cast<hardware_concurrency_t>( i ) ) };
+        auto const [start, end]{ setup.chunk_range( i ) };
         auto & bundle{ node->bundles[ i ] };
         bundle.p_work  = p_work;
         bundle.start   = start;
@@ -304,7 +295,7 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
     }
 
     {   // Caller participation: run the tail chunk inline.
-        auto const [start, end]{ setup.chunk_range( static_cast<hardware_concurrency_t>( queued_chunks ) ) };
+        auto const [start, end]{ setup.chunk_range( queued_chunks ) };
         invoke( p_work, start, end );
         sync.count_down();
     }

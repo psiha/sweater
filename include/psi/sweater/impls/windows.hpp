@@ -169,7 +169,7 @@ public:
             {
                 for ( auto chunk{ next.fetch_add( 1, std::memory_order_relaxed ) }; chunk < count; chunk = next.fetch_add( 1, std::memory_order_relaxed ) )
                 {
-                    auto const [start, end]{ setup.chunk_range( static_cast<hardware_concurrency_t>( chunk ) ) };
+                    auto const [start, end]{ setup.chunk_range( chunk ) };
                     work( start, end );
                 }
             }

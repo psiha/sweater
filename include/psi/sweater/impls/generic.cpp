@@ -314,9 +314,7 @@ struct shop::stack_spread
     static constexpr std::chrono::nanoseconds alone_short_chunk { 5000 };
     void run_chunks( spread_slot & slot, hardware_concurrency_t participant, spread_slot const * enclosing_to_yield_to = nullptr, bool alone_on_a_busy_pool = false ) const noexcept;
 
-    // A round's chunks are size iterations long, the first longer_ones of
-    // them one more.
-    struct round_t { std::uint32_t first_chunk; iterations_t start, size, longer_ones; };
+    struct round_t { std::uint32_t first_chunk; iterations_t start; chunked_spread chunks; };
 
     spread_work_template_t const & work  ;
     std::uint32_t                  chunks;
@@ -703,7 +701,7 @@ shop::stack_spread::stack_spread( spread_work_template_t const & work_template, 
         auto const last  { round == halving_rounds };
         auto const length{ last ? ( iterations - start ) : ( ( iterations - start ) / 2 ) };
         auto const cut_in{ std::min<iterations_t>( std::uint32_t{ participants } * ( last ? 2U : 1U ), length ) }; // no empty chunks
-        rounds[ round ] = { .first_chunk = first, .start = start, .size = cut_in ? length / cut_in : 0, .longer_ones = cut_in ? length % cut_in : 0 };
+        rounds[ round ] = { .first_chunk = first, .start = start, .chunks = cut_in ? chunked_spread{ length, cut_in } : chunked_spread{} };
         start += length;
         first += cut_in;
     }
@@ -732,11 +730,9 @@ std::uint8_t shop::stack_spread::round_of( cursor_t const index ) const noexcept
 
 shop::stack_spread::range shop::stack_spread::chunk_range( cursor_t const index ) const noexcept
 {
-    auto const & round { rounds[ round_of( index ) ] };
-    auto const   nth   { static_cast<iterations_t>( index - round.first_chunk ) };
-    auto const   longer{ nth < round.longer_ones };
-    auto const   start { round.start + nth * round.size + ( longer ? nth : round.longer_ones ) };
-    return { start, start + round.size + longer };
+    auto const & round{ rounds[ round_of( index ) ] };
+    auto const [ start, end ]{ round.chunks.chunk_range( static_cast<iterations_t>( index - round.first_chunk ) ) };
+    return { round.start + start, round.start + end };
 }
 
 void shop::stack_spread::run_chunks( spread_slot & slot, hardware_concurrency_t const participant, spread_slot const * enclosing_to_yield_to, bool alone_on_a_busy_pool ) const noexcept

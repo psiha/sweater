@@ -24,20 +24,33 @@ namespace psi::sweater
 
 using iterations_t = std::uint32_t;
 
+/// Iterations cut into a number of chunks that are as long as each other, or for
+/// the first ones one iteration longer. With at least as many iterations as
+/// chunks no chunk is empty.
 class chunked_spread
 {
 public:
-    chunked_spread( iterations_t iterations, iterations_t number_of_chunks ) noexcept;
+    constexpr chunked_spread() noexcept = default;
+    constexpr chunked_spread( iterations_t const iterations, iterations_t const number_of_chunks ) noexcept
+        :
+        size_       { iterations / number_of_chunks },
+        longer_ones_{ iterations % number_of_chunks }
+    {}
 
-    std::pair<iterations_t, iterations_t> chunk_range( thrd_lite::hardware_concurrency_t chunk_index ) const noexcept;
+    constexpr iterations_t start_of( iterations_t const chunk ) const noexcept { return chunk * size_ + std::min( chunk, longer_ones_ ); }
+
+    constexpr std::pair<iterations_t, iterations_t> chunk_range( iterations_t const chunk ) const noexcept
+    {
+        auto const start{ start_of( chunk )                         };
+        auto const end  { start + size_ + ( chunk < longer_ones_ ) };
+        BOOST_ASSERT_MSG( start < end, "an empty chunk" );
+        return { start, end };
+    }
 
 private:
-    iterations_t                      const iterations_per_chunk;
-    thrd_lite::hardware_concurrency_t const extra_iterations;
-#ifndef NDEBUG
-    iterations_t                      const iterations;
-#endif
-}; // struct chunked_spread
+    iterations_t size_       { 0 };
+    iterations_t longer_ones_{ 0 };
+}; // class chunked_spread
 
 
 /// For spreads that require limiting the number of work invocations to hardware_concurrency_max.
@@ -51,25 +64,12 @@ void spread_chunked( Shop & shop, F && work, iterations_t const iterations ) noe
             &work,
             setup = chunked_spread{ iterations, number_of_chunks }
         ]
-        ( iterations_t const start_iteration, iterations_t const end_iteration ) noexcept
+        ( iterations_t const first_chunk, iterations_t const end_chunk ) noexcept
         {
-            auto const chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( start_iteration ) };
-            auto       range      { setup.chunk_range( chunk_index ) };
-            //...mrmlj...hack to handle the generic impl falling back to performing everything on the caller thread
-            if ( end_iteration != start_iteration + 1 ) [[ unlikely ]]
-            {
-                auto const last_chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( end_iteration - 1 ) };
-                auto const last_chunk_range{ setup.chunk_range( last_chunk_index ) };
-                range.second = last_chunk_range.second;
-            }
-            work( range.first, range.second );
+            work( setup.start_of( first_chunk ), setup.start_of( end_chunk ) ); // several chunks when the spread runs on its caller alone
         }
     };
-    /// \note The chunk_range logic does not fully cover the cases where the
-    /// number of iterations is less than the number of workers (resulting
-    /// in work being called with start_iteration > stop_iteration) so we
-    /// have to additionally clamp the iterations parameter).
-    ///                                       (12.01.2017.) (Domagoj Saric)
+    // The chunks after the last iteration are empty: none of them is started.
     shop.spread_the_sweat( std::min<iterations_t>( number_of_chunks, iterations ), worker );
 }
 

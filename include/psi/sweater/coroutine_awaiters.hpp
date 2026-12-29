@@ -26,6 +26,8 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include "spread_chunked.hpp"
+
 #include <boost/config.hpp>
 #include <boost/core/no_exceptions_support.hpp>
 
@@ -169,15 +171,14 @@ private:
 
     void run_chunks() noexcept
     {
-        auto const per_chunk{ iterations_ / chunks_ };
-        auto const longer   { iterations_ % chunks_ }; // the first chunks take one iteration more
+        chunked_spread const chunks{ iterations_, chunks_ };
         for ( ;; )
         {
             auto const chunk{ next_chunk_.fetch_add( 1, std::memory_order_relaxed ) };
             if ( chunk >= chunks_ )
                 return;
-            auto const begin{ chunk * per_chunk + std::min( chunk, longer ) };
-            work_( begin, static_cast<iterations_t>( begin + per_chunk + ( chunk < longer ) ) );
+            auto const [ begin, end ]{ chunks.chunk_range( chunk ) };
+            work_( begin, end );
         }
     }
 
