@@ -1,7 +1,7 @@
 //==============================================================================
 // Fired work that the generic pool's queue has no memory for: the caller is told,
-// and the work is destroyed. (Linux only: --wrap makes malloc fail for the thread
-// that asks for it. The queues use it, operator new does not go through it.)
+// and the work is destroyed. (Linux only: --wrap makes the nothrow operator
+// new, which only the queues use, fail for the thread that asks for it.)
 //==============================================================================
 
 #include <psi/sweater/sweater.hpp>
@@ -14,7 +14,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
 #include <new>
 #include <thread>
@@ -25,8 +24,9 @@ namespace
     thread_local bool refuse_memory{ false };
 } // anonymous namespace
 
-extern "C" void * __real_malloc( std::size_t );
-extern "C" void * __wrap_malloc( std::size_t const size ) { return refuse_memory ? nullptr : __real_malloc( size ); }
+// operator new( std::size_t, std::nothrow_t const & )
+extern "C" void * __real__ZnwmRKSt9nothrow_t( std::size_t, std::nothrow_t const & ) noexcept;
+extern "C" void * __wrap__ZnwmRKSt9nothrow_t( std::size_t const size, std::nothrow_t const & nothrow ) noexcept { return refuse_memory ? nullptr : __real__ZnwmRKSt9nothrow_t( size, nothrow ); }
 
 namespace psi::sweater
 {

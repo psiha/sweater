@@ -14,11 +14,6 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
-// https://svn.boost.org/trac/boost/ticket/12880
-#if defined( _WIN64 ) || defined( __APPLE__ ) || defined( __aarch64__ ) || defined( __LP64__ )
-#   define PSI_SWEATER_AUX_ALIGNED_MALLOC
-#endif
-
 #ifdef _MSC_VER
 #    pragma warning( push )
 #    pragma warning( disable : 4127 ) // Conditional expression is constant @ concurrentqueue.h 775
@@ -31,12 +26,9 @@
 #   pragma warning( pop )
 #endif // _MSC_VER
 
-#ifndef PSI_SWEATER_AUX_ALIGNED_MALLOC
-#include <boost/align/aligned_alloc.hpp>
-#endif // PSI_SWEATER_AUX_ALIGNED_MALLOC
-
 #include <boost/config.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <new>
@@ -73,10 +65,10 @@ private:
         static constexpr size_t MAX_SUBQUEUE_SIZE = 4096;
 #   endif
 
-#   ifndef PSI_SWEATER_AUX_ALIGNED_MALLOC
-        static void * malloc( std::size_t   const size ) noexcept { return boost::alignment::aligned_alloc( 16, size ); }
-        static void   free  ( void        * const ptr  ) noexcept { return boost::alignment::aligned_free ( ptr      ); }
-#   endif // PSI_SWEATER_AUX_ALIGNED_MALLOC
+        // The allocator of the program, on every platform. The queue itself takes
+        // care of a Work that needs a larger alignment.
+        static void * malloc( std::size_t const size ) noexcept { return ::operator new( size, std::nothrow ); }
+        static void   free  ( void *      const ptr  ) noexcept { ::operator delete( ptr ); }
     }; // struct queue_traits
 
     using work_queue = moodycamel::ConcurrentQueue<Work, queue_traits>;
@@ -118,6 +110,4 @@ private:
 //------------------------------------------------------------------------------
 } // namespace psi::sweater::queues
 //------------------------------------------------------------------------------
-
-#undef PSI_SWEATER_AUX_ALIGNED_MALLOC
 
