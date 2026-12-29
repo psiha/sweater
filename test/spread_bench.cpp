@@ -962,7 +962,7 @@ namespace
         std::uint32_t       reached_half{ 0 };
         unsigned            half_of{ 0 };
 
-        explicit participation( unsigned const half ) : half_of{ half } {}
+        explicit participation( unsigned const half_of_them ) : half_of{ half_of_them } {}
 
         void add( arrivals::result const r )
         {
