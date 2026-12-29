@@ -102,7 +102,7 @@ namespace
     // fire_and_forget while every worker is busy: the items can only queue up,
     // so this is the submit cost of a saturated pool (finding that nobody can
     // take the item right away, and that nobody is worth waking). The workers
-    // are occupied by a spread whose parts block, started from a thread of its
+    // are occupied by a spread whose chunks block, started from a thread of its
     // own (fired blockers cannot be used: before a pool finds an idle worker
     // for work fired behind a busy one, they would just queue up behind each
     // other).
@@ -122,8 +122,8 @@ namespace
                 while ( !release.load( std::memory_order_acquire ) ) { std::this_thread::sleep_for( std::chrono::microseconds{ 50 } ); } // not spinning: the pool is busy, not the machine
             } );
         } };
-        // (A pool that does not give each part its own worker leaves some blocked
-        // parts unstarted: the measurement then runs with the workers that it got.)
+        // (A pool that does not give each chunk its own worker leaves some blocked
+        // chunks unstarted: the measurement then runs with the workers that it got.)
         auto const give_up{ clk::now() + std::chrono::milliseconds{ 500 } };
         while ( started.load( std::memory_order_acquire ) != participants && clk::now() < give_up ) { std::this_thread::yield(); }
         auto const held{ started.load( std::memory_order_acquire ) };

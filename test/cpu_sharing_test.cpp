@@ -454,7 +454,7 @@ TEST_F( CpuSharingShop, AnAwaitedSpreadIsCountedUntilItsLastWorkerLeaves )
         std::atomic<bool>          worker_in{ false }, release{ false }, done{ false };
         std::uint64_t              after    { 0     };
         auto const                 caller   { std::this_thread::get_id() };
-        auto const piece
+        auto const work
         {
             [ & ]( iterations_t, iterations_t ) noexcept
             {
@@ -474,7 +474,7 @@ TEST_F( CpuSharingShop, AnAwaitedSpreadIsCountedUntilItsLastWorkerLeaves )
         {
             [ & ]() -> detached
             {
-                auto spread{ pool.spread_async( 256, piece ) }; // still there when the spread has ended
+                auto spread{ pool.spread_async( 256, work ) }; // still there when the spread has ended
                 co_await spread;
                 after = word;
                 done  = true;
@@ -522,7 +522,7 @@ TEST_F( CpuSharingShop, SpreadsInsideOneThatRunsAloneAreNotCountedAsSpreads )
     {
         [ & ]( auto const & self, std::uint32_t const level, std::uint32_t const awaited ) -> void
         {
-            auto const piece
+            auto const work
             {
                 [ &, level, awaited ]( iterations_t const start, iterations_t ) noexcept
                 {
@@ -535,10 +535,10 @@ TEST_F( CpuSharingShop, SpreadsInsideOneThatRunsAloneAreNotCountedAsSpreads )
             for ( auto spread{ 0 }; spread < ( ( level % 7 ) ? 1 : 3 ); ++spread )
             {
                 if ( awaited & 1 )
-                    [ & ]() -> detached { co_await pool.spread_async( 2, piece ); ++ended; }();
+                    [ & ]() -> detached { co_await pool.spread_async( 2, work ); ++ended; }();
                 else
                 {
-                    pool.spread_the_sweat( 2, piece );
+                    pool.spread_the_sweat( 2, work );
                     ++ended;
                 }
             }
@@ -555,7 +555,7 @@ TEST_F( CpuSharingShop, SpreadsInsideOneThatRunsAloneAreNotCountedAsSpreads )
 }
 
 // An awaited spread can still run when the one around it has ended.
-TEST_F( CpuSharingShop, AnAwaitedSpreadInsideAPieceIsASpreadOfItsOwn )
+TEST_F( CpuSharingShop, AnAwaitedSpreadInsideAChunkIsASpreadOfItsOwn )
 {
     cpu_sharing const many_cpus{ word, 1000, test_clock }; // so that it gets the worker that it wants
     pool.share_cpus( &many_cpus );

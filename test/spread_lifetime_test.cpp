@@ -265,9 +265,9 @@ TEST( SpreadLifetime, WorkersSpreadingAtEveryDepthNeverLeadToAStackThatWasLeft )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// A worker that spreads from inside a piece of its own spread uses a slot of
-// its own for the inner spread: the inner spread returns while a worker of the
-// outer one is still inside a piece (here: one that waits for the inner spread
+// A worker that spreads from inside a chunk of its own spread uses a slot of
+// its own for the inner spread: the inner spread returns while another worker of
+// the outer one is still inside a chunk (here: one that waits for the inner spread
 // to return), and the outer spread stays open to workers afterwards.
 TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheSpreadAroundIt )
 {
@@ -291,7 +291,7 @@ TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheSprea
                 if ( std::this_thread::get_id() == caller )
                 {
                     if ( inner_done.load( std::memory_order_acquire ) )
-                        return; // the caller's second piece: no other worker turned up
+                        return; // the caller's second chunk: no other worker turned up
                     if ( wait_for( [ & ] { return worker_started.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 500 } ) )
                         work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
                     inner_done.store( true, std::memory_order_release );
@@ -306,7 +306,7 @@ TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheSprea
             done.store( true, std::memory_order_release );
         } );
         ASSERT_TRUE( wait_for( [ & ] { return done.load( std::memory_order_acquire ); } ) ) << "round " << round;
-        ASSERT_FALSE( worker_waited_in_vain.load() ) << "the inner spread did not return while a worker of the outer one was in a piece, round " << round;
+        ASSERT_FALSE( worker_waited_in_vain.load() ) << "the inner spread did not return while a worker of the outer one was in a chunk, round " << round;
         tested += worker_started.load();
     }
     EXPECT_GT( tested, 0u ) << "no round had another worker in the outer spread: the test did not test what it says";

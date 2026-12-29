@@ -341,7 +341,7 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
     sync.wait();
     spread_node::release( node );
 
-    // The pieces that ran on pool workers may have called submit_raw(): their
+    // The chunks that ran on pool workers may have called submit_raw(): their
     // calls reach the pool now, without waiting for the loop to turn. (A spread
     // from a pool worker leaves them to the work that it is part of.)
     if ( uv_thread_equal( &self_thread, &loop_thread_ ) )

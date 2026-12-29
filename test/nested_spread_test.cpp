@@ -58,7 +58,7 @@ namespace test_events
     // while alone.
     constinit thread_local bool larger_claims_decided{ false };
     constinit thread_local bool larger_claims        { false };
-    // Pieces of nested spreads that a waiting caller joined, on this thread.
+    // Chunks of nested spreads that a waiting caller joined, on this thread.
     constinit thread_local std::uint64_t leapfrogs{ 0 };
     // Workers that found nothing to do and wait for a signal.
     std::atomic<int> asleep{ 0 };
@@ -185,7 +185,7 @@ namespace
     // of the pool, and lets go once both are done.
     //
     // The outer spread does not promise a thread per iteration (a worker may
-    // go back to sleep while a part it could have taken is still queued behind
+    // go back to sleep while a chunk it could have taken is still queued behind
     // a held one), so an attempt that does not get every thread is given up
     // and repeated.
     enum class attempt { done, pool_not_taken, failed };
@@ -390,7 +390,7 @@ TEST( NestedSpread, FreeWorkersJoinASpreadStartedFromAWorker )
                 work_shop.spread_the_sweat( iterations, [&]( std::uint32_t const start, std::uint32_t const end ) noexcept
                 {
                     threads.add_current();
-                    // Hold the first pieces until somebody else turned up, so
+                    // Hold the first chunks until somebody else turned up, so
                     // that the calling worker cannot simply be done before the
                     // others had a chance to wake.
                     wait_for( [&] { return threads.size() > 1; }, std::chrono::seconds{ 2 } );
@@ -607,12 +607,12 @@ TEST( NestedSpread, SpreadsNestedSeveralLevelsDeepRunEveryLeafOnce )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// Workers that wait for the pieces of their nested spreads, which other workers
+// Workers that wait for the chunks of their nested spreads, which other workers
 // are running, are busy: work fired meanwhile has to find the one that is not.
 TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
 {
     std::atomic<bool    > release    { false };
-    std::atomic<unsigned> held       { 0     }; // pieces held on a worker other than the spreading one
+    std::atomic<unsigned> held       { 0     }; // chunks held on a worker other than the spreading one
     std::atomic<unsigned> probed     { 0     };
     shop                  work_shop;
     test::releases_on_exit const guard{ release };
@@ -621,8 +621,8 @@ TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
     if ( workers < 3 )
         GTEST_SKIP() << "needs at least three worker threads";
 
-    // Each spreader holds two workers: itself, waiting for the piece that a
-    // other worker holds.
+    // Each spreader holds two workers: itself, waiting for the chunk that
+    // another worker holds.
     auto const spreaders{ ( workers - 1 ) / 2 };
     for ( auto spreader{ 0u }; spreader < spreaders; ++spreader )
     {
@@ -640,7 +640,7 @@ TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
                 }
                 else
                 {
-                    // Takes one piece and leaves the other to another worker (if none turns up it runs it too).
+                    // Takes one chunk and leaves the other to another worker (if none turns up it runs it too).
                     wait_for( [ & ] { return joined.load( std::memory_order_acquire ); }, std::chrono::seconds{ 2 } );
                 }
             } );
@@ -655,7 +655,7 @@ TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
 }
 
 // Spreads from a thread outside the pool run while work on the pool keeps
-// spreading: whoever ends up running whose pieces, every spread runs each of
+// spreading: whoever ends up running whose chunks, every spread runs each of
 // its iterations exactly once.
 TEST( NestedSpread, SpreadsFromOutsideAndFromWorkersMix )
 {
@@ -757,8 +757,8 @@ TEST( NestedSpread, SpreadingOverAndOverOnABusyPoolLeavesNothingBehind )
 // the same caller, from the same stack frame, is in the middle of later spreads.
 // The state of a spread is on its caller's stack (see stack_spread in
 // generic.cpp), at the same address every time round the loop here, and the
-// stack is overwritten after every return: no piece may run after its spread
-// returned, and no spread may return while one of its pieces still runs.
+// stack is overwritten after every return: no chunk may run after its spread
+// returned, and no spread may return while one of its chunks still runs.
 TEST( NestedSpread, NoWorkerTouchesTheStateOfASpreadThatReturned )
 {
     shop work_shop;
@@ -810,8 +810,8 @@ TEST( NestedSpread, NoWorkerTouchesTheStateOfASpreadThatReturned )
     if ( caller.joinable() )
         caller.join();
     ASSERT_TRUE( pool_was_taken );
-    EXPECT_EQ  ( after_return   .load(), 0u ) << "pieces ran after their spread had returned";
-    EXPECT_EQ  ( wrong_when_done.load(), 0u ) << "spreads returned before all their pieces had run";
+    EXPECT_EQ  ( after_return   .load(), 0u ) << "chunks ran after their spread had returned";
+    EXPECT_EQ  ( wrong_when_done.load(), 0u ) << "spreads returned before all their chunks had run";
     std::uint32_t wrong_in_the_end{ 0 };
     for ( std::uint32_t spread{ 0 }; spread < spreads; ++spread )
         wrong_in_the_end += ( records[ spread ].ran.load( std::memory_order_relaxed ) != iterations );
@@ -1084,7 +1084,7 @@ TEST( NestedSpread, SpreadingThreadsLeaveAtMostOneTicketEachOnABusyPool )
         )
     );
     EXPECT_EQ  ( ran.load(), std::uint64_t{ spreaders } * spreads * 64 );
-    // While it runs its own pieces each spreading thread counts as an item of
+    // While it runs its own chunks each spreading thread counts as an item of
     // the shop, beside the ticket it may have queued, and a worker can hold at
     // most one invite.
     EXPECT_LE  ( peak_above_baseline, 2 * spreaders + workers ) << "entries piled up while the workers were held";
@@ -1122,8 +1122,8 @@ TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsWorkers )
 }
 
 // Workers that are busy when a spread starts join it as they become free,
-// although every thread that already took part is stuck inside a piece (the
-// pieces wait for more threads to take part) and so cannot pass anything on:
+// although every thread that already took part is stuck inside a chunk (the
+// chunks wait for more threads to take part) and so cannot pass anything on:
 // a worker that runs out of work finds the spread by its ticket, and puts the
 // ticket back for the next one. Before that the same caller spreads once on
 // an idle pool, which leaves its ticket for a worker to discard: the ticket
@@ -1143,7 +1143,7 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
         work_shop.spread_the_sweat( everyone, []( std::uint32_t, std::uint32_t ) noexcept {} );
         ASSERT_TRUE( settles( work_shop ) );
 
-        // Every thread of the pool held by a piece of its own, each until it
+        // Every thread of the pool held by a chunk of its own, each until it
         // is let go, one at a time in the order they arrived.
         std::atomic<std::uint32_t> arrived     { 0     };
         std::atomic<std::uint32_t> let_go      { 0     };
@@ -1178,7 +1178,7 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
             holder.join();
             continue;
         }
-        auto const hold_caller_id{ hold_caller }; // written before the holder's own piece arrived
+        auto const hold_caller_id{ hold_caller }; // written before the holder's own chunk arrived
 
         thread_set  threads;
         std::thread releaser
@@ -1209,9 +1209,10 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
 }
 
 // The workers of a spread arrive while its caller is still in its first
-// piece: the caller wakes one worker and every worker that joins wakes more, so how many
-// threads take part does not depend on the caller ever getting past a piece.
-TEST( NestedSpread, WorkersArriveWhileTheCallerIsInItsFirstPiece )
+// chunk: the caller wakes one worker and every worker that joins wakes more, so
+// how many threads take part does not depend on the caller ever getting past a
+// chunk.
+TEST( NestedSpread, WorkersArriveWhileTheCallerIsInItsFirstChunk )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 7 )
@@ -1233,11 +1234,11 @@ TEST( NestedSpread, WorkersArriveWhileTheCallerIsInItsFirstPiece )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// A spread's pieces shrink as it drains: the first ones are half a
+// A spread's chunks shrink as it drains: the first ones are half a
 // participant's share, the last ones a sixteenth of it, so that the
-// participants run out of pieces close together. The pieces cover every
+// participants run out of chunks close together. The chunks cover every
 // iteration exactly once, whatever the number of iterations.
-TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
+TEST( NestedSpread, TheLastChunksOfASpreadAreSmallerThanItsFirst )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 1 )
@@ -1252,15 +1253,15 @@ TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
         // finds nobody to invite and runs this one alone in larger claims.
         ASSERT_TRUE( settles( work_shop ) );
         std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } );
-        std::mutex                                         pieces_mutex;
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> pieces;
+        std::mutex                                         chunks_mutex;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> chunks;
         std::set<std::thread::id>                          threads;
         std::unique_ptr<std::atomic<std::uint32_t>[]>      ran{ new std::atomic<std::uint32_t>[ iterations ]{} };
         work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
         {
             {
-                std::scoped_lock const lock{ pieces_mutex };
-                pieces.emplace_back( start, end );
+                std::scoped_lock const lock{ chunks_mutex };
+                chunks.emplace_back( start, end );
                 threads.insert( std::this_thread::get_id() );
             }
             for ( auto i{ start }; i < end; ++i )
@@ -1271,20 +1272,20 @@ TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
             wrong += ( ran[ i ].load( std::memory_order_relaxed ) != 1 );
         EXPECT_EQ( wrong, 0U ) << iterations << " iterations";
 
-        std::ranges::sort( pieces );
-        ASSERT_FALSE( pieces.empty() );
-        EXPECT_EQ( pieces.front().first, 0U );
-        EXPECT_EQ( pieces.back ().second, iterations );
-        for ( std::size_t i{ 1 }; i < pieces.size(); ++i )
-            EXPECT_EQ( pieces[ i - 1 ].second, pieces[ i ].first ) << iterations << " iterations, piece " << i;
+        std::ranges::sort( chunks );
+        ASSERT_FALSE( chunks.empty() );
+        EXPECT_EQ( chunks.front().first, 0U );
+        EXPECT_EQ( chunks.back ().second, iterations );
+        for ( std::size_t i{ 1 }; i < chunks.size(); ++i )
+            EXPECT_EQ( chunks[ i - 1 ].second, chunks[ i ].first ) << iterations << " iterations, chunk " << i;
 
         // A spread that ran on its caller alone (no shared slot free, or no
-        // worker in time) is one piece; otherwise the first piece is half a
+        // worker in time) is one chunk; otherwise the first chunk is half a
         // share and the last one about a sixteenth.
-        if ( ( iterations >= 16 * participants ) && ( pieces.size() > 1 ) && ( threads.size() > 1 ) )
+        if ( ( iterations >= 16 * participants ) && ( chunks.size() > 1 ) && ( threads.size() > 1 ) )
         {
-            auto const first{ pieces.front().second - pieces.front().first };
-            auto const last { pieces.back ().second - pieces.back ().first };
+            auto const first{ chunks.front().second - chunks.front().first };
+            auto const last { chunks.back ().second - chunks.back ().first };
             EXPECT_GE( first, iterations / 2 / participants     ) << iterations << " iterations";
             EXPECT_LE( first, iterations / 2 / participants + 1 ) << iterations << " iterations";
             EXPECT_LE( last, iterations / ( 16 * participants ) + 1 ) << iterations << " iterations";
@@ -1295,15 +1296,15 @@ TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
 }
 
 // A thread that spreads over the same range again and again finds the
-// participants on the same parts of it: each piece of the rounds that halve
-// the range has an owner, who takes it first. Pieces claimed in the order the
+// participants on the same chunks of it: each chunk of the rounds that halve
+// the range has an owner, who takes it first. Chunks claimed in the order the
 // participants come would put a different thread on most of them every time,
 // and the data a thread worked on before would be in another core's cache.
-// The test looks at the pieces of the first round. It uses at most 8 threads:
-// a worker that is kept off its core loses its pieces to the others, as it
+// The test looks at the chunks of the first round. It uses at most 8 threads:
+// a worker that is kept off its core loses its chunks to the others, as it
 // should, and on a machine whose cores are busy with other work a pool of
 // every hardware thread would measure that load.
-TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
+TEST( NestedSpread, ARepeatedSpreadRunsItsFirstChunksOnTheSameThreads )
 {
     shop work_shop;
     work_shop.set_max_allowed_threads( std::min<hardware_concurrency_t>( work_shop.number_of_workers(), 8 ) );
@@ -1312,12 +1313,12 @@ TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
 
     auto const participants{ worker_threads( work_shop ) + 1 };
     auto const iterations  { participants * 64 };
-    auto const share       { iterations / 2 / participants }; // the size of a piece of the first round
+    auto const share       { iterations / 2 / participants }; // the size of a chunk of the first round
     std::unique_ptr<std::atomic<std::thread::id>[]> ran_by  { new std::atomic<std::thread::id>[ participants ]{} };
     std::vector<std::thread::id>                    previous( participants );
-    // Pieces that stay on their threads by chance: one in `participants`. A pool that
-    // hands the pieces out in the order the threads arrive stays at that, whatever
-    // the load. A thread that was kept off its core loses its pieces to the
+    // Chunks that stay on their threads by chance: one in `participants`. A pool that
+    // hands the chunks out in the order the threads arrive stays at that, whatever
+    // the load. A thread that was kept off its core loses its chunks to the
     // others, so a busy machine lowers the share too: the test passes if one of
     // a few runs stays clearly above chance (one and a half times it).
     double best_share{ 0 };
@@ -1333,25 +1334,25 @@ TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
                 auto const until{ steady::now() + std::chrono::microseconds{ 20 } * ( end - start ) };
                 while ( steady::now() < until ) {}
             } );
-            for ( unsigned piece{ 0 }; piece < participants; ++piece )
+            for ( unsigned chunk{ 0 }; chunk < participants; ++chunk )
             {
-                auto const by{ ran_by[ piece ].load( std::memory_order_relaxed ) };
-                if ( round > 0 ) { same += ( by == previous[ piece ] ); ++compared; }
-                previous[ piece ] = by;
+                auto const by{ ran_by[ chunk ].load( std::memory_order_relaxed ) };
+                if ( round > 0 ) { same += ( by == previous[ chunk ] ); ++compared; }
+                previous[ chunk ] = by;
             }
         }
         best_share = std::max( best_share, static_cast<double>( same ) / compared );
     }
     if ( !test::thread_sanitizer ) // which keeps the workers off their cores for too long: races only
     {
-        EXPECT_GE( best_share * participants, 1.5 ) << "at best " << best_share << " of the pieces of the first round ran on the thread that ran them the time before, with " << participants << " threads";
+        EXPECT_GE( best_share * participants, 1.5 ) << "at best " << best_share << " of the chunks of the first round ran on the thread that ran them the time before, with " << participants << " threads";
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
 
 // Spreads nested in an outer spread that has every thread of the pool inside
-// one of its pieces cannot get another worker, and they leave nothing to pile up:
-// one ticket per thread, reused by each of its next spreads.
+// one of its chunks cannot get another worker, and they leave nothing to pile
+// up: one ticket per thread, reused by each of its next spreads.
 TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
 {
     shop work_shop;
@@ -1402,11 +1403,11 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION // otherwise the pool does not know that no worker is idle
 // A spread nested in an outer spread that has every thread of the pool inside
-// one of its pieces cannot get another worker and is run by its caller alone,
-// which then takes several pieces with each claim instead of one: as many
-// pieces as a share of the participants, not the five claims of every
+// one of its chunks cannot get another worker and is run by its caller alone,
+// which then takes several chunks with each claim instead of one: as many
+// chunks as a share of the participants, not the five claims of every
 // participant.
-TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
+TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerChunks )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
@@ -1423,7 +1424,7 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
         std::atomic<std::uint32_t> finished      { 0     };
         std::atomic<bool         > shared        { false };
         std::atomic<std::uint32_t> alone_spreads { 0     };
-        std::atomic<std::uint32_t> alone_pieces  { 0     };
+        std::atomic<std::uint32_t> alone_chunks  { 0     };
         work_shop.spread_the_sweat( everyone, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
         {
             if ( ( end - start ) != 1 )
@@ -1436,19 +1437,19 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
             }
             for ( std::uint32_t inner{ 0 }; inner < inner_spreads; ++inner )
             {
-                std::atomic<std::uint32_t> pieces      { 0     };
+                std::atomic<std::uint32_t> chunks      { 0     };
                 std::atomic<bool         > other_thread{ false };
                 auto const                 caller      { std::this_thread::get_id() };
                 work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t, std::uint32_t ) noexcept
                 {
                     if ( std::this_thread::get_id() != caller )
                         other_thread.store( true, std::memory_order_relaxed );
-                    pieces.fetch_add( 1, std::memory_order_relaxed );
+                    chunks.fetch_add( 1, std::memory_order_relaxed );
                 } );
                 if ( !other_thread.load( std::memory_order_relaxed ) )
                 {
                     alone_spreads.fetch_add( 1, std::memory_order_relaxed );
-                    alone_pieces .fetch_add( pieces.load( std::memory_order_relaxed ), std::memory_order_relaxed );
+                    alone_chunks .fetch_add( chunks.load( std::memory_order_relaxed ), std::memory_order_relaxed );
                 }
             }
             finished.fetch_add( 1, std::memory_order_acq_rel );
@@ -1458,7 +1459,7 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
             continue;
         if ( alone_spreads.load() )
         {
-            EXPECT_LE( alone_pieces.load(), alone_spreads.load() * ( 2 * everyone + 7 ) ) << "the callers claimed piece by piece although nobody could join them";
+            EXPECT_LE( alone_chunks.load(), alone_spreads.load() * ( 2 * everyone + 7 ) ) << "the callers claimed chunk by chunk although nobody could join them";
         }
         break;
     }
@@ -1469,9 +1470,9 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
 // A spread nested in an outer spread that is narrower than the pool (here two
 // iterations, one worker besides the caller) gets the idle workers that the
 // outer one leaves: the first inner spread starts, as a rule, before the outer
-// one has its other worker, its pieces wait until three threads took part in
+// one has its other worker, its chunks wait until three threads took part in
 // it, and the other outer iteration waits for that too, so its caller never
-// gets to a second piece and nobody else runs out of work: only workers that it
+// gets to a second chunk and nobody else runs out of work: only workers that it
 // invites at its start can make it.
 TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
 {
@@ -1514,8 +1515,8 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
         EXPECT_GE( first_inner .size(), wanted ) << "round " << round;
         EXPECT_GE( second_inner.size(), wanted ) << "round " << round;
         // A spread that invited nobody at its start gets its workers only after
-        // its caller gave up waiting in the first piece.
-        EXPECT_FALSE( timed_out.load() ) << "a piece waited in vain for three threads, round " << round;
+        // its caller gave up waiting in the first chunk.
+        EXPECT_FALSE( timed_out.load() ) << "a chunk waited in vain for three threads, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
@@ -1596,7 +1597,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatIsWakingOthers )
 // leaves the spreads after it in its slot to that worker: they invite nobody
 // while its invite and the ticket are queued. Here the invited worker is held
 // up while it passes the wake on, before it takes its invite, and the first
-// spread waits in its pieces until it is.
+// spread waits in its chunks until it is.
 TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueued )
 {
     workers_do_not_spin const no_spin{};
@@ -1777,7 +1778,7 @@ TEST( NestedSpread, ASpreadThatStartsWhileAnInviteIsQueuedGetsAllFreeWorkers )
 // workers before it joins, so the caller never waits for a worker that is
 // waking others. Here the one free worker is busy with a fired item when the
 // spread starts (so the spread has nobody to invite), is let go by the
-// spread's first piece, and is held up while it passes the wake on: had it
+// spread's first chunk, and is held up while it passes the wake on: had it
 // joined first, the caller would wait as long at the end of its spread.
 TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesOthers )
 {
@@ -1837,7 +1838,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesO
 
 // A spread nested in one that can still seat every idle worker leaves the
 // sleepers to the outer spread: it invites nobody at its start. It asks again
-// after each of its pieces, and invites once the outer spread has nothing
+// after each of its chunks, and invites once the outer spread has nothing
 // left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
 // brings workers either way.
 TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheIdleWorkers )
@@ -1849,7 +1850,7 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
     for ( auto round{ 0 }; round < 5; ++round )
     {
         std::uint64_t invites_at_start      { 0     };
-        std::uint64_t invites_after_a_piece { 0     };
+        std::uint64_t invites_after_a_chunk { 0     };
         bool          outer_ran_out         { false };
         ASSERT_TRUE
         (
@@ -1858,9 +1859,9 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                 work_shop, 1,
                 [&]() noexcept
                 {
-                    // On a held worker, inside a piece of the spread that holds
+                    // On a held worker, inside a chunk of the spread that holds
                     // the pool: an outer spread, with the one free worker as
-                    // its other worker, and in its caller's first piece a nested one.
+                    // its other worker, and in its caller's first chunk a nested one.
                     constexpr std::uint32_t    outer_iterations{ 1024 };
                     std::atomic<std::uint32_t> outer_ran       { 0     };
                     std::atomic<bool         > inner_started   { false };
@@ -1879,13 +1880,13 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                         nested = true;
                         auto const own   { end - start };
                         auto const before{ test_events::invites_sent };
-                        auto       after_first_piece{ before };
+                        auto       after_first_chunk{ before };
                         bool       first { true };
                         work_shop.spread_the_sweat( 256, [ & ]( std::uint32_t, std::uint32_t ) noexcept
                         {
                             if ( std::this_thread::get_id() != caller )
                             {
-                                // Not only until the caller's first piece ends: this
+                                // Not only until the caller's first chunk ends: this
                                 // thread could then take all the others before the
                                 // caller asks again.
                                 wait_for( [ & ] { return asked_again.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
@@ -1898,20 +1899,20 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                             }
                             invites_at_start = test_events::invites_sent - before;
                             inner_started.store( true, std::memory_order_release );
-                            // The outer spread runs out of pieces: the free worker takes the rest.
+                            // The outer spread runs out of chunks: the free worker takes the rest.
                             outer_ran_out = wait_for( [ & ] { return outer_ran.load( std::memory_order_acquire ) == outer_iterations - own; }, std::chrono::seconds{ 5 } );
-                            after_first_piece = test_events::invites_sent;
+                            after_first_chunk = test_events::invites_sent;
                         } );
-                        invites_after_a_piece = test_events::invites_sent - after_first_piece;
+                        invites_after_a_chunk = test_events::invites_sent - after_first_chunk;
                         outer_ran.fetch_add( own, std::memory_order_release );
                     } );
                 },
                 []() noexcept {}
             )
         ) << "round " << round;
-        ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of pieces, round " << round;
+        ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of chunks, round " << round;
         EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could seat every idle worker, round " << round;
-        EXPECT_GT( invites_after_a_piece, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
+        EXPECT_GT( invites_after_a_chunk, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
@@ -1945,7 +1946,7 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
                     all_asleep = stay_asleep( free_workers );
                     test_events::hold_woken.store( true, std::memory_order_release );
                     bool nested{ false };
-                    // The caller runs every piece: no other worker gets that far.
+                    // The caller runs every chunk: no other worker gets that far.
                     work_shop.spread_the_sweat( 3, [ & ]( std::uint32_t, std::uint32_t ) noexcept
                     {
                         if ( std::exchange( nested, true ) )
@@ -2014,15 +2015,15 @@ TEST( NestedSpread, AnOutsideCallerDoesNotWaitForABusyPool )
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 // A caller that finds every worker busy claims more iterations at a time while
-// nobody joins it, up to the shares of four participants (16 pieces): a spread
+// nobody joins it, up to the shares of four participants (16 chunks): a spread
 // of 64 iterations per participant then takes about one claim for every four
 // participants instead of four claims per participant.
-// The caller decides on that after its first piece, from how long it has been
+// The caller decides on that after its first chunk, from how long it has been
 // alone (a preemption counts), so each spread is judged by what the caller
 // itself decided: every spread in which it chose the larger claims must stay
 // within the limit, and the spreads where it did not (a slowed down one) say
 // nothing and are not counted.
-TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
+TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerChunks )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 1 )
@@ -2030,26 +2031,26 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
 
     auto const participants{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
     auto const iterations  { participants * 64 };
-    // Piece by piece the spread has 5 pieces per participant (three halving
+    // Chunk by chunk the spread has 5 chunks per participant (three halving
     // rounds and a last one of twice as many). Alone the caller takes its own
-    // piece of each halving round and then the rest of that round in
+    // chunk of each halving round and then the rest of that round in
     // growing claims, so it makes at least two claims in each of those rounds
     // and one in the last: 7 however few participants there are.
     constexpr std::uint32_t claims_in_the_smallest_spread{ 7 };
     auto const              claims_allowed{ 2 * participants + claims_in_the_smallest_spread };
     if ( 5 * participants <= claims_allowed )
-        GTEST_SKIP() << "with so few participants the claims cannot be told from piece by piece";
+        GTEST_SKIP() << "with so few participants the claims cannot be told from chunk by chunk";
     constexpr unsigned wanted_spreads{ 10 }, least_spreads{ 3 }, most_attempts{ 300 };
 #if !SWEATER_TEST_OVERRIDES_EVENTS
     // Without the shop's event the decision cannot be read: a spread whose
-    // first piece, from the call, took under half of the 5 us that the caller
+    // first chunk, from the call, took under half of the 5 us that the caller
     // allows itself surely was one in which it chose the larger claims.
     constexpr std::int64_t surely_short_ns{ 2500 };
 #endif
     std::atomic<unsigned> judged         { 0 }; // spreads in which the caller took the larger claims
     std::atomic<unsigned> attempts_made  { 0 };
     std::atomic<unsigned> over_the_limit { 0 };
-    std::atomic<unsigned> most_pieces    { 0 };
+    std::atomic<unsigned> most_chunks    { 0 };
     std::atomic<unsigned> wrong_runs     { 0 };
     std::thread           caller;
     ASSERT_TRUE( settles( work_shop ) );
@@ -2069,9 +2070,9 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
                         for ( auto attempt{ 0u }; ( attempt < most_attempts ) && ( judged.load() < wanted_spreads ); ++attempt )
                         {
                             iteration_counts           counts{ iterations };
-                            std::atomic<std::uint32_t> pieces{ 0 };
+                            std::atomic<std::uint32_t> chunks{ 0 };
                             std::atomic<bool>          alone { true };
-                            std::atomic<std::int64_t>  first_piece_end_ns{ 0 };
+                            std::atomic<std::int64_t>  first_chunk_end_ns{ 0 };
                             auto const                 called{ std::chrono::steady_clock::now() };
 #if SWEATER_TEST_OVERRIDES_EVENTS
                             test_events::larger_claims_decided = false;
@@ -2080,24 +2081,24 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
                             {
                                 if ( std::this_thread::get_id() != caller_id )
                                     alone.store( false, std::memory_order_relaxed );
-                                auto const first{ pieces.fetch_add( 1, std::memory_order_relaxed ) == 0 };
+                                auto const first{ chunks.fetch_add( 1, std::memory_order_relaxed ) == 0 };
                                 counts.ran( start, end );
                                 if ( first )
-                                    first_piece_end_ns.store( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - called ).count(), std::memory_order_relaxed );
+                                    first_chunk_end_ns.store( std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - called ).count(), std::memory_order_relaxed );
                             } );
                             attempts_made.fetch_add( 1, std::memory_order_relaxed );
                             wrong_runs.fetch_add( counts.not_run_exactly_once() != 0, std::memory_order_relaxed );
 #if SWEATER_TEST_OVERRIDES_EVENTS
                             auto const took_larger_claims{ test_events::larger_claims_decided && test_events::larger_claims };
 #else
-                            auto const took_larger_claims{ first_piece_end_ns.load() < surely_short_ns };
+                            auto const took_larger_claims{ first_chunk_end_ns.load() < surely_short_ns };
 #endif
                             if ( !alone.load() || !took_larger_claims ) // a worker that became free in the meantime may have joined
                                 continue;
                             judged.fetch_add( 1, std::memory_order_relaxed );
-                            auto const made{ pieces.load() };
-                            if ( made > most_pieces.load( std::memory_order_relaxed ) )
-                                most_pieces.store( made, std::memory_order_relaxed );
+                            auto const made{ chunks.load() };
+                            if ( made > most_chunks.load( std::memory_order_relaxed ) )
+                                most_chunks.store( made, std::memory_order_relaxed );
                             over_the_limit.fetch_add( made > claims_allowed, std::memory_order_relaxed );
                         }
                     }
@@ -2108,9 +2109,9 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
     };
     ASSERT_TRUE( pool_was_taken );
     EXPECT_EQ( wrong_runs.load(), 0u ) << "an iteration did not run exactly once";
-    EXPECT_EQ( over_the_limit.load(), 0u ) << "the caller claimed piece by piece although it decided on larger claims and nobody could join it; most pieces: " << most_pieces.load() << ", limit " << claims_allowed;
+    EXPECT_EQ( over_the_limit.load(), 0u ) << "the caller claimed chunk by chunk although it decided on larger claims and nobody could join it; most chunks: " << most_chunks.load() << ", limit " << claims_allowed;
     RecordProperty( "spreads_judged", static_cast<int>( judged.load() ) );
-    std::fprintf( stderr, "[   INFO   ] %u of %u spreads were alone with larger claims chosen (most pieces %u, limit %u)\n", judged.load(), attempts_made.load(), most_pieces.load(), claims_allowed );
+    std::fprintf( stderr, "[   INFO   ] %u of %u spreads were alone with larger claims chosen (most chunks %u, limit %u)\n", judged.load(), attempts_made.load(), most_chunks.load(), claims_allowed );
     EXPECT_TRUE( settles( work_shop ) );
     if ( judged.load() < least_spreads )
         GTEST_SKIP() << "only " << judged.load() << " of " << attempts_made.load() << " spreads were run alone with larger claims chosen: the machine is too busy to tell";
@@ -2200,10 +2201,10 @@ TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// A caller whose own pieces are done while the other workers still run theirs,
-// each of which spreads again, runs pieces of those nested spreads instead of
+// A caller whose own chunks are done while the other workers still run theirs,
+// each of which spreads again, runs chunks of those nested spreads instead of
 // only waiting (leapfrogging), and every leaf still runs once.
-TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
+TEST( NestedSpread, ACallerThatWaitsRunsChunksOfSpreadsNestedInItsOwn )
 {
 #if !SWEATER_TEST_OVERRIDES_EVENTS || !PSI_SWEATER_EXACT_WORKER_SELECTION
     GTEST_SKIP() << "needs the shop's events and exact worker selection";
@@ -2224,11 +2225,11 @@ TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
         {
             for ( auto i{ start }; i < end; ++i )
             {
-                if ( std::this_thread::get_id() == caller ) // the caller's own pieces end as soon as another worker has taken one
+                if ( std::this_thread::get_id() == caller ) // the caller's own chunks end as soon as another worker has taken one
                 {
                     // A caller that is quicker than the wake-up of the others
                     // runs the whole spread alone and has nothing to leapfrog
-                    // into: wait for a worker before ending the piece.
+                    // into: wait for a worker before ending the chunk.
                     wait_for( [ & ] { return worker_began.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 200 } );
                     counts.ran( i * inner, ( i + 1 ) * inner );
                     continue;
@@ -2248,7 +2249,7 @@ TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
         ASSERT_EQ( counts.not_run_exactly_once(), 0u ) << "round " << round;
         joined = test_events::leapfrogs > before;
     }
-    EXPECT_TRUE( joined ) << "the waiting caller never ran a piece of a nested spread";
+    EXPECT_TRUE( joined ) << "the waiting caller never ran a chunk of a nested spread";
     EXPECT_TRUE( settles( work_shop ) );
 #endif
 }

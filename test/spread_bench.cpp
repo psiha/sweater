@@ -23,7 +23,7 @@
 ///                 latency of that item and as the peak of number_of_items();
 ///                 the time of the burst, and from its start to the start of
 ///                 the fired item, show what the burst itself cost.
-///   busy          every participant is held by a spread whose parts block; one
+///   busy          every participant is held by a spread whose chunks block; one
 ///                 (and then four concurrent) external threads spread meanwhile.
 ///                 Reports the spread latency while held, the peak number of
 ///                 stale entries, and the latency/completion of work fired
@@ -58,7 +58,7 @@
 ///                 the time of each spread, the spreads completed per ms by
 ///                 all callers together, and the threads that ran each one;
 ///                 the CPU time of the process per spread, how long the callers
-///                 waited for the workers after their own last piece (mean,
+///                 waited for the workers after their own last chunk (mean,
 ///                 and per 1000 spreads how often for more than 50 us, where
 ///                 the shop's events can be overridden), and how long a caller
 ///                 was off its core: the spreads that ran alone, and the share
@@ -88,7 +88,7 @@
 /// iteration: mean, p10, min) and when the 2nd, the half-th and the last of
 /// them ran their first iteration (ns after the call, p50/p99/max), and, where
 /// the shop's events can be overridden, how long the caller waited for its
-/// workers after its own last piece (caller_join_ns).
+/// workers after its own last chunk (caller_join_ns).
 /// Work is spin_work() calibrated at start-up to the stated ns per iteration.
 /// The speedup columns divide that nominal one-thread time of the work by the
 /// measured time. The work is a dependent multiply chain, which both hardware
@@ -127,7 +127,7 @@
 /// the revisions and give every revision of a round the same --seed.
 /// Measure both with SCHED_FIFO and with --background-load: a SCHED_FIFO thread
 /// is never preempted, so only the background load shows what a caller loses
-/// when a thread that holds a part of its spread is taken off its core.
+/// when a thread that holds a chunk of its spread is taken off its core.
 /// Under SCHED_FIFO with more spinning threads than cores, the thread that runs
 /// the harness itself can wait for a core behind spreading threads that never
 /// sleep (fire_busy, whose spreaders only yield between spreads), so a run can
@@ -180,10 +180,10 @@
 #   define SWEATER_BENCH_REVISION "unknown"
 #endif
 // Set by test/CMakeLists.txt from the library sources (older revisions lack
-// them): 0 = a spread queues its parts on workers and waits on a barrier,
+// them): 0 = a spread queues its chunks on workers and waits on a barrier,
 // 1 = like 0 while workers are free; a spread from a busy pool shares its
 // iterations through a heap object and queues pointer-only invitations,
-// 2 = every spread's iterations are claimed piece by piece that way,
+// 2 = every spread's iterations are claimed chunk by chunk that way,
 // 3 = the state is on the caller's stack, invitations name its slot,
 // 4 = one queue entry per spread, put back while it can use workers,
 // 5 = workers look for spreads on a board of the active ones,
@@ -497,7 +497,7 @@ namespace
         // A counter per thread (one cache line each): an add to one shared
         // counter costs more than a 35 ns leaf as soon as a few threads run
         // leaves at once, and the row would time that counter instead of the
-        // spreads. A piece can be a single leaf, so counting per piece does
+        // spreads. A chunk can be a single leaf, so counting per chunk does
         // not help.
         struct alignas( 64 ) leaf_count { std::atomic<std::uint64_t> n{ 0 }; };
         static constexpr unsigned counters{ 256 };
@@ -506,7 +506,7 @@ namespace
         unsigned                        fanout;
         std::unique_ptr<leaf_count[]>   leaf_counts{ std::make_unique<leaf_count[]>( counters ) };
         // Every spread adds one: apart from the members above, which every
-        // piece reads.
+        // chunk reads.
         alignas( 64 ) std::atomic<std::uint64_t> spreads{ 0 };
 
         static unsigned counter_of_this_thread() noexcept
@@ -651,7 +651,7 @@ namespace
                     } );
                 } };
                 if ( !wait_until( [&] { return started.load( std::memory_order_acquire ) == participants; }, std::chrono::milliseconds{ 500 } ) )
-                    ++short_holds; // the mechanism did not give every part its own thread: measured with what it got
+                    ++short_holds; // the mechanism did not give every chunk its own thread: measured with what it got
                 auto const baseline{ items( shop ) };
 
                 // The cap: a revision whose spread waits for a busy worker would otherwise wait forever.
@@ -1555,7 +1555,7 @@ namespace
         std::uint64_t         const id   { next_id.fetch_add( 1, std::memory_order_relaxed ) };
         std::atomic<unsigned>       count{ 0 };
 
-        // Counts each thread once per spread (a thread that runs pieces of
+        // Counts each thread once per spread (a thread that runs chunks of
         // two spreads in turn and returns to this one counts twice: rare).
         void note() noexcept
         {
@@ -1801,7 +1801,7 @@ int main( int const argc, char const * const * const argv )
     calibrate();
     background_load const load{ opt.background };
 
-    constexpr char const * mechanisms[]{ "barrier-parts", "parts-or-shared-when-busy", "shared-spread", "stack-slots-invitations", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
+    constexpr char const * mechanisms[]{ "barrier-chunks", "chunks-or-shared-when-busy", "shared-spread", "stack-slots-invitations", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
     std::println( "sweater_spread_bench revision={} mechanism={} participants={} hardware_threads={} quick={} seed={} background_load={} spin_ns_per_round={:.4f} spin_20us_measured_ns={:.0f} events={} semaphore_counts={}",
         SWEATER_BENCH_REVISION, mechanisms[ SWEATER_BENCH_SPREAD_MECHANISM ], participants, std::thread::hardware_concurrency(), opt.quick, opt.seed, opt.background, g_ns_per_round, check_20us(), events_seen.available, bool{ SWEATER_BENCH_SLEEPS } );
 

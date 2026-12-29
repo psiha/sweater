@@ -155,7 +155,7 @@ namespace
         // Every worker sleeps, and the next spread looks at the file.
         static void let_them_sleep() { std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); }
 
-        // Counts the threads that run pieces of a spread. The pieces take long
+        // Counts the threads that run chunks of a spread. The chunks take long
         // enough for all that are expected, and any that must not come.
         class participants
         {
@@ -183,10 +183,10 @@ namespace
 
         std::uint32_t workers_in_a_spread( std::uint32_t const expected )
         {
-            participants pieces{ expected };
-            // one piece for each thread that could take part
-            pool.spread_the_sweat( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { pieces( begin, end ); } );
-            return pieces.workers();
+            participants work{ expected };
+            // one chunk for each thread that could take part
+            pool.spread_the_sweat( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { work( begin, end ); } );
+            return work.workers();
         }
 
         // By the rule, with a minimum of one thread.
@@ -221,19 +221,19 @@ TEST_F( MachineLoadShop, AnAwaitedSpreadLeavesCpusToOtherThreads )
     {
         let_them_sleep();
         file.set( others + 1 );
-        participants      pieces{ expected( others, 1 ) };
+        participants      work  { expected( others, 1 ) };
         std::atomic<bool> done  { false };
         auto const        await_spread
         {
             [ & ]() -> detached
             {
-                co_await pool.spread_async( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { pieces( begin, end ); } );
+                co_await pool.spread_async( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { work( begin, end ); } );
                 done = true;
             }
         };
         await_spread();
         ASSERT_TRUE( spin_for( [ & ] { return done.load(); } ) );
-        EXPECT_EQ( pieces.workers(), expected( others, 1 ) ) << others << " others";
+        EXPECT_EQ( work.workers(), expected( others, 1 ) ) << others << " others";
     }
 }
 
@@ -254,14 +254,14 @@ TEST_F( MachineLoadShop, BusyWorkersAreNotOthers )
 }
 
 // The pool has all the CPUs, and its workers are busy only until the spread that
-// opened this one runs out of pieces.
+// opened this one runs out of chunks.
 TEST_F( MachineLoadShop, BusyWorkersDoNotLimitASpreadWhenNothingElseRuns )
 {
     let_them_sleep();
     file.set( 1 );
     std::atomic<std::uint32_t> in    { 0       };
     std::atomic<bool>          inner { false   };
-    participants               pieces{ workers };
+    participants               work  { workers };
     auto const                 caller{ std::this_thread::get_id() };
     pool.spread_the_sweat( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t, iterations_t ) noexcept
     {
@@ -274,9 +274,9 @@ TEST_F( MachineLoadShop, BusyWorkersDoNotLimitASpreadWhenNothingElseRuns )
         }
         file.set( workers + 1 ); // all of the pool, and the caller
         std::this_thread::sleep_for( std::chrono::milliseconds{ 1 } ); // until the next look is due
-        pool.spread_the_sweat( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { inner = true; pieces( begin, end ); } );
+        pool.spread_the_sweat( static_cast<iterations_t>( workers + 1 ), [ & ]( iterations_t const begin, iterations_t const end ) noexcept { inner = true; work( begin, end ); } );
     } );
-    EXPECT_EQ( pieces.workers(), workers );
+    EXPECT_EQ( work.workers(), workers );
 }
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION

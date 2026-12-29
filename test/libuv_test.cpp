@@ -312,10 +312,10 @@ TEST( SweaterLibuv, Schedule_FromWorkThatThePoolIsRunning )
     EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
 }
 
-// The calls that pieces of a spread hand over from pool workers are on the pool
+// The calls that chunks of a spread hand over from pool workers are on the pool
 // once the spread returns to the loop thread: they run although the loop does not
 // turn.
-TEST( SweaterLibuv, SubmitRaw_FromAPieceOfASpreadOfTheLoopThread )
+TEST( SweaterLibuv, SubmitRaw_FromAChunkOfASpreadOfTheLoopThread )
 {
     loop_guard runner;
     ASSERT_TRUE( runner.ok );
@@ -323,20 +323,20 @@ TEST( SweaterLibuv, SubmitRaw_FromAPieceOfASpreadOfTheLoopThread )
     auto & shop{ bound.shop };
 
     auto const loop_thread{ std::this_thread::get_id() };
-    std::atomic<bool>          worker_has_a_piece{ false };
+    std::atomic<bool>          worker_has_a_chunk{ false };
     std::atomic<std::uint32_t> calls{ 0 };
     bool queued{ false };
     shop.spread_the_sweat( 2, [&]( auto, auto ) noexcept
     {
         if ( std::this_thread::get_id() == loop_thread )
         {
-            worker_has_a_piece.wait( false );
+            worker_has_a_chunk.wait( false );
         }
         else
         {
             queued = shop.submit_raw<&count_the_call>( &calls );
-            worker_has_a_piece.store( true );
-            worker_has_a_piece.notify_all();
+            worker_has_a_chunk.store( true );
+            worker_has_a_chunk.notify_all();
         }
     } );
 
@@ -398,7 +398,7 @@ TEST( SweaterLibuv, SpreadAsync_FromTheLoopThread )
     EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
 }
 
-// Spreads awaited from pool workers (the work of a fired call and the pieces of
+// Spreads awaited from pool workers (the work of a fired call and the chunks of
 // a blocking spread) reach the pool through the loop thread.
 TEST( SweaterLibuv, SpreadAsync_FromPoolWorkers )
 {

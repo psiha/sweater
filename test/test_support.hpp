@@ -81,7 +81,7 @@ template <typename Shop>
     return ::testing::AssertionFailure() << work_shop.number_of_items() << " items left in the shop";
 }
 
-// The threads of the pool that run fired work and the pieces of spreads (the
+// The threads of the pool that run fired work and the chunks of spreads (the
 // generic pool counts the calling thread of a spread as a worker, where it
 // takes part). None for a generic pool with a parallelism of one, whose one
 // worker only runs what is fired.

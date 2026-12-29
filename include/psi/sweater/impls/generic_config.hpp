@@ -25,7 +25,7 @@
 
 // There is no option for heterogeneous cores (big.LITTLE, P and E cores).
 // The former PSI_SWEATER_HMP (per-cluster weights supplied by the caller, a
-// weighted split of each spread) was removed: pieces that are claimed first
+// weighted split of each spread) was removed: chunks that are claimed first
 // come, first served balance unequal cores without knowing them. What it did,
 // why it went, what the operating systems and other runtimes do (with the links
 // that used to be here), the measurements and how to bring it back are in

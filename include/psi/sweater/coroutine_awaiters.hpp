@@ -247,7 +247,7 @@ namespace coroutines
         explicit when_all_children( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
             : children_( std::forward<F>( children ) ... ) {}
 
-        // The piece of the spread: runs the children with the indices in [begin, end).
+        // The chunk of the spread: runs the children with the indices in [begin, end).
         void operator()( std::uint32_t const begin, std::uint32_t const end ) noexcept
         {
             for ( auto child{ begin }; child < end; ++child )

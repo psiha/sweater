@@ -125,7 +125,7 @@ namespace
             ASSERT_EQ( hit.load(), 1u );
     }
 
-    // The awaiting thread's piece waits until another thread has one, and that
+    // The awaiting thread's chunk waits until another thread has one, and that
     // one waits until the awaiting thread is out of the coroutine: this ends
     // only if the awaiting thread does not wait for the spread.
     struct held_spread
@@ -435,7 +435,7 @@ TYPED_TEST( ShopCoroutines, SpreadAsyncDoesNotHoldTheAwaitingThread )
     wait_for_zero( probe.calls );
     held_spread held;
     await_held_spread( shop, held );
-    EXPECT_EQ( held.remaining.load(), 1u ) << "the other thread is still inside its piece";
+    EXPECT_EQ( held.remaining.load(), 1u ) << "the other thread is still inside its chunk";
     held.caller_left.store( true );
     held.caller_left.notify_all();
     wait_for_zero( held.remaining );
