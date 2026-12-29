@@ -634,6 +634,20 @@ TEST( SweatShopStress, ManyThreadsFireAtOneWorker )
     EXPECT_TRUE( wait_until_idle( stress_deadline ) );
     EXPECT_EQ( completed.load(), firing_threads * items_per_thread );
 }
+
+#ifdef NDEBUG // else the pool asserts that there are as many CPUs
+// The most workers that a CPU count of 8 bits can hold (ARM, Apple). With
+// PSI_SWEATER_USE_CALLER_THREAD=0 the spread then has 256 participants.
+TEST( SweatShopStress, ASpreadWith255WorkersRunsEveryIteration )
+{
+    constexpr std::uint32_t iterations{ 10000 };
+    std::atomic<std::uint32_t> ran{ 0 };
+    shop work_shop;
+    work_shop.set_max_allowed_threads( 255 );
+    work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const begin, std::uint32_t const end ) noexcept { ran.fetch_add( end - begin, std::memory_order_relaxed ); } );
+    EXPECT_EQ( ran.load( std::memory_order_relaxed ), iterations );
+}
+#endif // NDEBUG
 #endif // the generic pool
 
 #if SWEATER_TEST_HOOKS_WORKERS

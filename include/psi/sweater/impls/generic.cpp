@@ -232,7 +232,7 @@ struct shop::stack_spread
     // https://doi.org/10.1145/135226.135232
     static constexpr std::uint8_t halving_rounds{ 3 };
 
-    stack_spread( spread_work_template_t const & work_template, iterations_t iterations, hardware_concurrency_t participants ) noexcept;
+    stack_spread( spread_work_template_t const & work_template, iterations_t iterations, std::uint32_t participants ) noexcept;
 
     // Every chunk of the rounds that halve what is left has an owner, the
     // participant with its number in the round (the caller is 0, a worker its
@@ -691,7 +691,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
 
 constinit thread_local shop::spread_slot const * shop::spread_slot::running_in{ nullptr };
 
-shop::stack_spread::stack_spread( spread_work_template_t const & work_template, iterations_t const iterations, hardware_concurrency_t const participants ) noexcept
+shop::stack_spread::stack_spread( spread_work_template_t const & work_template, iterations_t const iterations, std::uint32_t const participants ) noexcept
     : work{ work_template }
 {
     iterations_t  start{ 0 };
@@ -700,7 +700,7 @@ shop::stack_spread::stack_spread( spread_work_template_t const & work_template, 
     {
         auto const last  { round == halving_rounds };
         auto const length{ last ? ( iterations - start ) : ( ( iterations - start ) / 2 ) };
-        auto const cut_in{ std::min<iterations_t>( std::uint32_t{ participants } * ( last ? 2U : 1U ), length ) }; // no empty chunks
+        auto const cut_in{ std::min<iterations_t>( participants * ( last ? 2U : 1U ), length ) }; // no empty chunks
         rounds[ round ] = { .first_chunk = first, .start = start, .chunks = cut_in ? chunked_spread{ length, cut_in } : chunked_spread{} };
         start += length;
         first += cut_in;
@@ -1572,7 +1572,7 @@ bool shop::spread_with_workers
     auto const is_shared{ p_slot >= &slots_[ slot_count_ - spread_slots_for_other_threads ] };
     ++this_threads_spread_depth;
 
-    stack_spread const spread{ work_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) };
+    stack_spread const spread{ work_template, iterations, wanted + 1U };
     auto const p_enclosing{ spread_slot::running_in };
     auto const nested_bit { ( caller_is_worker && p_enclosing && ( p_enclosing->p_parent == this ) ) ? ( std::uint64_t{ 1 } << ( this_threads_worker % 64 ) ) : 0 };
     open_and_run( slot, spread, iterations, wanted, nested_bit );
@@ -1620,7 +1620,7 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     if ( !p_slot )
         return false;
     auto & slot{ *p_slot };
-    auto const & spread{ *new ( &spread_in( state ) ) stack_spread{ work_template, iterations, static_cast<hardware_concurrency_t>( wanted + 1 ) } };
+    auto const & spread{ *new ( &spread_in( state ) ) stack_spread{ work_template, iterations, wanted + 1U } };
     // Not nested in the sense of leapfrog(): the chunk that awaits this may
     // return before it ends.
     open_and_run( slot, spread, iterations, wanted, 0 );
