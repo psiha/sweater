@@ -216,6 +216,82 @@ TEST( Monitor, TimedWaitersExpireWhileUntimedWaitersKeepWaiting )
     EXPECT_EQ( released , 4 );
 }
 
+TEST( Monitor, TheLongestLimitsWait )
+{
+    // now() + the limit does not fit the clock.
+    auto const waits{ []( auto const limit )
+    {
+        monitor m;
+        bool done{ false };
+        std::thread setter{ [ & ] { std::this_thread::sleep_for( 50ms ); m.change( [ & ] { done = true; } ); } };
+        bool result;
+        {
+            monitor::lock_t lock{ m };
+            result = m.wait_for( lock, limit, [ & ] { return done; } );
+            m.wait( lock, [ & ] { return done; } );
+        }
+        setter.join();
+        return result;
+    } };
+    EXPECT_TRUE( waits( std::chrono::nanoseconds::max() ) );
+    EXPECT_TRUE( waits( std::chrono::seconds    ::max() ) );
+    EXPECT_TRUE( waits( std::chrono::hours      ::max() ) );
+    EXPECT_TRUE( waits( std::chrono::duration<double>{ 1e300 } ) );
+
+    monitor m;
+    monitor::lock_t lock{ m };
+    EXPECT_FALSE( m.wait_for( lock, std::chrono::nanoseconds::min(), [] { return false; } ) );
+    EXPECT_FALSE( m.wait_for( lock, std::chrono::hours      ::min(), [] { return false; } ) );
+}
+
+#ifdef SWEATER_TEST_WRAPS_COND_BROADCAST
+namespace
+{
+    std::atomic<std::atomic<bool> const *> p_freed            { nullptr };
+    std::atomic<bool>                      notified_when_freed{ false   };
+} // anonymous namespace
+
+extern "C" int __real_pthread_cond_broadcast( pthread_cond_t * );
+extern "C" int __wrap_pthread_cond_broadcast( pthread_cond_t * const p_condition )
+{
+    if ( auto const * const freed{ p_freed.load() } )
+    {
+        std::this_thread::sleep_for( 100ms ); // the notifying thread is preempted here
+        if ( freed->load() )
+        {
+            notified_when_freed = true;
+            return 0;
+        }
+    }
+    return __real_pthread_cond_broadcast( p_condition );
+}
+
+// The waiter may free the monitor as soon as it sees the change, so change() must
+// not touch the monitor once the waiter can see it.
+TEST( Monitor, AWaiterMayFreeTheMonitorAfterTheChange )
+{
+    struct job
+    {
+        monitor m;
+        bool    done{ false };
+    };
+    std::atomic<bool> freed{ false };
+    p_freed = &freed;
+    auto * const p_job{ new job };
+    std::thread changer{ [ p_job ] { p_job->m.change( [ p_job ] { p_job->done = true; } ); } };
+    std::this_thread::sleep_for( 30ms ); // the changer is in its notification
+    {
+        monitor::lock_t lock{ p_job->m };
+        p_job->m.wait( lock, [ p_job ] { return p_job->done; } );
+    }
+    delete p_job;
+    freed = true;
+    changer.join();
+    p_freed = nullptr;
+    EXPECT_FALSE( notified_when_freed );
+}
+#endif // SWEATER_TEST_WRAPS_COND_BROADCAST
+
 TEST( Monitor, LocksLikeAMutex )
 {
     monitor m;

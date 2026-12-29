@@ -90,6 +90,10 @@ if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
+    if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test refuse memory to the pool's queues
+        sweater_add_test( sweater_refused_work_test refused_work_test.cpp )
+        target_link_options( sweater_refused_work_test PRIVATE -Wl,--wrap=malloc )
+    endif()
 endif()
 
 # Spreads that leave CPUs to others (cpu_sharing.hpp, machine_load.hpp), only built with the options.
@@ -166,6 +170,39 @@ endif()
 # psi::thrd_lite::semaphore: a token count that holds many more tokens than threads.
 sweater_add_test( sweater_semaphore_test semaphore_test.cpp )
 
+# The same tests with the options that select other code in the semaphores: exact worker
+# selection, and the implementation with a condition variable. The sources are compiled
+# straight into the executables (the library is deliberately not linked), as for the
+# condition variable below.
+function( sweater_add_semaphore_test target_name )
+    add_executable( ${target_name} semaphore_test.cpp ${sweater_semaphore_sources} )
+    target_compile_definitions( ${target_name} PRIVATE ${ARGN} )
+    target_include_directories( ${target_name} PRIVATE ../include )
+    if ( build_SOURCE_DIR )
+        target_include_directories( ${target_name} PRIVATE "${build_SOURCE_DIR}/include" )
+    endif()
+    find_package( Threads REQUIRED )
+    target_link_libraries( ${target_name} PRIVATE GTest::gtest_main Boost::boost Threads::Threads )
+    if ( WIN32 )
+        target_link_libraries( ${target_name} PRIVATE Synchronization bcrypt )
+    endif()
+    set_target_properties( ${target_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
+    add_test( NAME ${target_name} COMMAND ${target_name} )
+endfunction()
+set( sweater_semaphore_sources
+    ../include/psi/sweater/threading/futex_semaphore.cpp
+    ../include/psi/sweater/threading/generic_semaphore.cpp
+    ../include/psi/sweater/threading/cpp/spin_lock.cpp
+    ${sweater_counted_futex_backend}
+)
+if ( WIN32 )
+    list( APPEND sweater_semaphore_sources ../include/psi/sweater/threading/windows/condvar.cpp )
+else()
+    list( APPEND sweater_semaphore_sources ../include/psi/sweater/threading/posix/condvar.cpp )
+endif()
+sweater_add_semaphore_test( sweater_semaphore_exact_selection_test PSI_SWEATER_EXACT_WORKER_SELECTION=true                                     )
+sweater_add_semaphore_test( sweater_semaphore_condvar_test         PSI_SWEATER_EXACT_WORKER_SELECTION=true PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+
 # Pool sizing: follows the process's affinity mask (the test re-launches itself restricted).
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
@@ -192,6 +229,17 @@ sweater_add_test( sweater_condvar_test condvar_test.cpp )
 
 # psi::thrd_lite::monitor (monitor.hpp): a mutex and its condition variable as one object.
 sweater_add_test( sweater_monitor_test monitor_test.cpp )
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test delay the notification
+    target_compile_definitions( sweater_monitor_test PRIVATE SWEATER_TEST_WRAPS_COND_BROADCAST )
+    target_link_options( sweater_monitor_test PRIVATE -Wl,--wrap=pthread_cond_broadcast )
+endif()
+
+# psi::thrd_lite::thread (thread.hpp).
+sweater_add_test( sweater_thread_test thread_test.cpp )
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test refuse threads
+    target_compile_definitions( sweater_thread_test PRIVATE SWEATER_TEST_WRAPS_PTHREAD_CREATE )
+    target_link_options( sweater_thread_test PRIVATE -Wl,--wrap=pthread_create )
+endif()
 
 # The same tests against the condattr (CLOCK_MONOTONIC + pthread_cond_init) fallback
 # implementation, which the stock Apple/glibc builds never select (and Apple cannot build). The condvar .cpp is
@@ -229,6 +277,11 @@ if ( SWEATER_LIBUV_INCLUDE_DIR AND SWEATER_LIBUV_LIBRARY )
     target_link_libraries( sweater_libuv_test PRIVATE GTest::gtest_main psi::sweater "${SWEATER_LIBUV_LIBRARY}" )
     set_target_properties( sweater_libuv_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test" )
     add_test( NAME sweater_libuv_test COMMAND sweater_libuv_test )
+    # libuv reads the size of its pool once per process.
+    foreach( size 0 7 )
+        add_test( NAME sweater_libuv_pool_size_${size}_test COMMAND sweater_libuv_test --gtest_filter=SweaterLibuv.NumberOfWorkers* )
+        set_tests_properties( sweater_libuv_pool_size_${size}_test PROPERTIES ENVIRONMENT UV_THREADPOOL_SIZE=${size} )
+    endforeach()
 
     # Long tasks of the libuv shop (a thread per task).
     sweater_add_long_task_test( sweater_long_task_libuv_test )

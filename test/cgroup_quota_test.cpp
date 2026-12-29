@@ -191,6 +191,43 @@ TEST( CpuLimits, TheTighterOfBothHierarchiesWins )
     EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, m( 3000 ) );
 }
 
+// The file has a line with the whole path for every cgroup v1 hierarchy, and a
+// path can be as long as the system's longest.
+TEST( CpuLimits, LongPathsAndManyHierarchies )
+{
+    fake_cgroups const cgroups;
+    std::string const other_lines{ [] {
+        std::string lines;
+        for ( int hierarchy{ 13 }; hierarchy > 1; --hierarchy )
+            lines += std::to_string( hierarchy ) + ":controller" + std::to_string( hierarchy ) + ":/" + std::string( 200, 'x' ) + '\n';
+        return lines;
+    }() };
+    char directory[ 4096 ];
+
+    cgroups.own( other_lines + "0::/pod/ctr\n" );
+    cgroups.v2( "pod/ctr/cpu.max", "200000 100000\n" );
+    EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, m( 2000 ) );
+    ASSERT_TRUE( own_cgroup_v2_directory( directory, sizeof( directory ), cgroups.paths() ) );
+    EXPECT_EQ( std::string_view{ directory }, cgroups.v2_root + "/pod/ctr" );
+
+    cgroups.own( other_lines + "1:cpu,cpuacct:/pod/ctr\n" );
+    cgroups.v1( "pod/ctr/cpu.cfs_quota_us" , "150000\n" );
+    cgroups.v1( "pod/ctr/cpu.cfs_period_us", "100000\n" );
+    EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, m( 1500 ) );
+
+    std::string deep{ "pod" };
+    while ( deep.size() < 900 )
+        deep += '/' + std::string( 50, 'p' );
+    cgroups.own( "0::/" + deep + '\n' );
+    cgroups.v2( deep + "/cpu.max", "50000 100000\n" );
+    EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, m( 500 ) );
+
+    cgroups.own( "1:cpu:/" + deep + '\n' );
+    cgroups.v1( deep + "/cpu.cfs_quota_us" , "25000\n"  );
+    cgroups.v1( deep + "/cpu.cfs_period_us", "100000\n" );
+    EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, m( 250 ) );
+}
+
 TEST( CpuLimits, NoQuotaFilesMeanNoQuota )
 {
     fake_cgroups const cgroups;

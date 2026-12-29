@@ -22,7 +22,6 @@
 #endif
 
 #include <psi/sweater/detail/config.hpp>
-#include <memory>
 #include <utility>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
@@ -48,8 +47,9 @@ public:
 
     basic_ro_lock & operator=( basic_ro_lock && other ) noexcept
     {
-        std::destroy_at( this );
-        return *std::construct_at( this, std::move( other ) );
+        basic_ro_lock moved{ std::move( other ) }; // releases the lock held so far
+        std::swap( p_mutex_, moved.p_mutex_ );
+        return *this;
     }
 
 private:
@@ -79,6 +79,13 @@ public:
    ~rw_lock(                  ) noexcept                      { if ( p_mutex_ ) p_mutex_->release_rw(); }
     rw_lock( rw_lock const &  ) = delete;
     rw_lock( rw_lock && other ) noexcept : p_mutex_{ std::exchange( other.p_mutex_, nullptr ) } {}
+
+    rw_lock & operator=( rw_lock && other ) noexcept
+    {
+        rw_lock moved{ std::move( other ) }; // releases the lock held so far
+        std::swap( p_mutex_, moved.p_mutex_ );
+        return *this;
+    }
 
 private:
     rw_mutex * p_mutex_{};

@@ -37,16 +37,20 @@ namespace
             case EOWNERDEAD     : return lock_status::owner_died;
             case ENOTRECOVERABLE: return lock_status::not_recoverable;
             default:
-                BOOST_ASSERT_MSG( result == EBUSY || result == ETIMEDOUT, "unexpected pthread_mutex error" );
+                // EDEADLK: the calling thread already holds it (an error checking mutex reports that, other mutexes say EBUSY).
+                BOOST_ASSERT_MSG( result == EBUSY || result == ETIMEDOUT || result == EDEADLK, "unexpected pthread_mutex error" );
                 return lock_status::busy;
         }
     }
 
+    // At most the last time that nanoseconds count (see steady_deadline.hpp, which knows one clock only).
     timespec deadline( clockid_t const clock, std::chrono::nanoseconds const timeout ) noexcept
     {
-        timespec now;
-        ::clock_gettime( clock, &now );
-        auto const total{ std::chrono::seconds{ now.tv_sec } + std::chrono::nanoseconds{ now.tv_nsec } + std::max( timeout, std::chrono::nanoseconds::zero() ) };
+        using std::chrono::nanoseconds;
+        timespec time;
+        ::clock_gettime( clock, &time );
+        auto const now    { std::chrono::seconds{ time.tv_sec } + nanoseconds{ time.tv_nsec } };
+        auto const total  { now + std::clamp( timeout, nanoseconds::zero(), nanoseconds::max() - now ) };
         auto const seconds{ std::chrono::duration_cast<std::chrono::seconds>( total ) };
         return { static_cast<decltype( timespec::tv_sec )>( seconds.count() ), static_cast<decltype( timespec::tv_nsec )>( ( total - seconds ).count() ) };
     }
@@ -67,7 +71,12 @@ robust_mutex::robust_mutex() noexcept
 
 robust_mutex::~robust_mutex() noexcept { BOOST_VERIFY( ::pthread_mutex_destroy( &mutex_ ) == 0 ); }
 
-lock_status robust_mutex::lock    () noexcept { return status( ::pthread_mutex_lock   ( &mutex_ ) ); }
+lock_status robust_mutex::lock() noexcept
+{
+    auto const result{ ::pthread_mutex_lock( &mutex_ ) };
+    BOOST_ASSERT_MSG( result != EDEADLK, "lock of a robust_mutex that the calling thread already holds" );
+    return status( result );
+}
 lock_status robust_mutex::try_lock() noexcept { return status( ::pthread_mutex_trylock( &mutex_ ) ); }
 
 lock_status robust_mutex::try_lock_for( std::chrono::nanoseconds const timeout ) noexcept

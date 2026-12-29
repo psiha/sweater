@@ -1,4 +1,5 @@
 #include <psi/sweater/bulk_scheduler.hpp>
+#include <psi/sweater/spread_chunked.hpp>
 #include <psi/sweater/sweater.hpp>
 #include <psi/sweater/impls/single_threaded.hpp>
 
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <new>
 #include <set>
 #include <stdexcept>
@@ -45,6 +47,7 @@ namespace psi::sweater::generic { class shop; } // to tell whether it is the imp
 namespace
 {
     std::atomic<std::uint64_t> allocations{ 0 };
+    [[ maybe_unused ]] thread_local bool refuse_allocations{ false }; // the calling thread runs out of memory
 } // anonymous namespace
 
 #if SWEATER_TEST_COUNTS_ALLOCATIONS
@@ -58,7 +61,7 @@ namespace
 void * operator new( std::size_t const size )
 {
     allocations.fetch_add( 1, std::memory_order_relaxed );
-    if ( auto const p{ std::malloc( size ? size : 1 ) } )
+    if ( auto const p{ refuse_allocations ? nullptr : std::malloc( size ? size : 1 ) } )
     {
         return p;
     }
@@ -67,7 +70,7 @@ void * operator new( std::size_t const size )
 void * operator new( std::size_t const size, std::nothrow_t const & ) noexcept
 {
     allocations.fetch_add( 1, std::memory_order_relaxed );
-    return std::malloc( size ? size : 1 );
+    return refuse_allocations ? nullptr : std::malloc( size ? size : 1 );
 }
 void operator delete( void * const p                       ) noexcept { std::free( p ); }
 void operator delete( void * const p, std::size_t          ) noexcept { std::free( p ); }
@@ -138,6 +141,21 @@ TEST( SweaterSmoke, DispatchLiteVoidResult )
     psi::sweater::shop work_shop;
     auto future{ work_shop.dispatch_lite( []() noexcept {} ) };
     future.get(); // must not throw
+}
+
+// "For ever": now() + the timeout does not fit the clock.
+TEST( SweaterSmoke, WaitUntilIdleTakesTheLongestTimeout )
+{
+    psi::sweater::shop work_shop;
+    std::atomic<bool> done{ false };
+    ASSERT_TRUE( work_shop.fire_and_forget( [ &done ]() noexcept
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        done.store( true, std::memory_order_release );
+    } ) );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::steady_clock::duration::max() ) );
+    EXPECT_TRUE( done.load( std::memory_order_acquire ) );
+    EXPECT_TRUE( psi::sweater::test::wait_for( [ &done ] { return done.load( std::memory_order_acquire ); } ) );
 }
 
 TEST( SweaterSmoke, DispatchLiteIntoASlot )
@@ -218,24 +236,23 @@ namespace
     constexpr bool fires_with_after_noexcept{ noexcept( std::declval<Shop &>().fire_with_after( std::declval<Work>(), std::declval<After>() ) ) };
 
     template <typename Shop>
-    bool check_failure_to_fire( Shop & work_shop )
+    void check_failure_to_fire( Shop & work_shop )
     {
-        if constexpr ( std::is_same_v<Shop, psi::sweater::generic::shop> )
-        {
-            static_assert(  fires_noexcept<Shop, small_work       > );
-            static_assert( !fires_noexcept<Shop, large_work<true >> ); // allocates
-            static_assert( !fires_noexcept<Shop, large_work<false>> );
-            static_assert(  fires_with_after_noexcept<Shop, small_work       , small_work       > );
-            static_assert( !fires_with_after_noexcept<Shop, large_work<true >, small_work       > );
-            static_assert( !fires_with_after_noexcept<Shop, small_work       , large_work<false>> );
+        // The generic pool reports a large item that gets no memory with an
+        // exception, the others return false.
+        constexpr bool throws_without_memory{ std::is_same_v<Shop, psi::sweater::generic::shop> };
 
-            EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{}               ), std::runtime_error );
-            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
-            return true;
-        }
-        else
+        static_assert( fires_noexcept<Shop, small_work       >                           );
+        static_assert( fires_noexcept<Shop, large_work<true >> != throws_without_memory );
+        static_assert( !fires_noexcept<Shop, large_work<false>>                          );
+        EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{} ), std::runtime_error );
+
+        if constexpr ( requires { work_shop.fire_with_after( small_work{}, small_work{} ); } ) // not on every shop
         {
-            return false;
+            static_assert( fires_with_after_noexcept<Shop, small_work       , small_work       >                           );
+            static_assert( fires_with_after_noexcept<Shop, large_work<true >, small_work       > != throws_without_memory );
+            static_assert( !fires_with_after_noexcept<Shop, small_work      , large_work<false>>                           );
+            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
         }
     }
 } // anonymous namespace
@@ -246,11 +263,172 @@ TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
 {
     psi::sweater::shop work_shop;
     ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending on detached threads
-    if ( !check_failure_to_fire( work_shop ) )
-        GTEST_SKIP() << "only the generic pool passes the exception on";
+    check_failure_to_fire( work_shop );
     EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
     EXPECT_TRUE( work_shop.fire_and_forget( large_work<true>{} ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+}
+
+// Without memory for the item the caller is told, the work is destroyed and the
+// program goes on.
+TEST( SweaterSmoke, FiringWorkWithoutMemoryFails )
+{
+    if ( !SWEATER_TEST_COUNTS_ALLOCATIONS )
+        GTEST_SKIP() << "allocations are not replaced under a sanitizer";
+
+    struct refuses_allocations
+    {
+         refuses_allocations() noexcept { refuse_allocations = true ; }
+        ~refuses_allocations() noexcept { refuse_allocations = false; }
+    };
+    psi::sweater::shop work_shop;
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    auto const captured{ std::make_shared<int>( 1 ) };
+    {
+        bool fired;
+        try
+        {
+            refuses_allocations const no_memory;
+            fired = work_shop.fire_and_forget( [ captured, large = large_work<true>{} ]() noexcept { large(); } );
+        }
+        catch ( std::bad_alloc const & ) // the generic pool
+        {
+            fired = false;
+        }
+        EXPECT_FALSE( fired );
+    }
+    EXPECT_EQ( captured.use_count(), 1 );
+    EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
+
+    psi::thrd_lite::result_slot<int> number;
+    {
+        refuses_allocations const no_memory;
+        work_shop.dispatch_lite( number, [ captured, large = large_work<true>{} ]() noexcept { large(); return 1; } );
+    }
+    EXPECT_THROW( number.get(), std::bad_alloc );
+    EXPECT_EQ( captured.use_count(), 1 );
+}
+
+namespace
+{
+    template <typename Shop>
+    void check_every_kind_of_work( Shop & work_shop )
+    {
+        // Work that changes its own state.
+        std::atomic<unsigned> calls{ 0 };
+        work_shop.spread_the_sweat( 1, [ &calls, own = 0U ]( auto, auto ) mutable noexcept { ++own; calls += own; } );
+        EXPECT_EQ( calls.load(), 1U );
+
+        // Work that returns a reference.
+        int referred{ 1 };
+        psi::thrd_lite::result_slot<int &> slot;
+        work_shop.dispatch_lite( slot, [ &referred ]() noexcept -> int & { return referred; } );
+        slot.get() = 2;
+        EXPECT_EQ( referred, 2 );
+        if constexpr ( requires { work_shop.dispatch_lite( []() noexcept { return 1; } ); } )
+        {
+            auto future{ work_shop.dispatch_lite( [ &referred ]() noexcept -> int & { return referred; } ) };
+            future.get() = 3;
+            EXPECT_EQ( referred, 3 );
+        }
+    }
+} // anonymous namespace
+
+TEST( SweaterSmoke, TakesEveryKindOfWork )
+{
+    psi::sweater::shop                  work_shop;
+    psi::sweater::single_threaded::shop single_threaded_shop;
+    check_every_kind_of_work( work_shop            );
+    check_every_kind_of_work( single_threaded_shop );
+}
+
+namespace
+{
+    // Counts its copies, to tell when the shop has destroyed the work.
+    struct counted_capture
+    {
+        explicit counted_capture( std::atomic<int> & counter ) noexcept : alive{ &counter } { ++*alive; }
+        counted_capture( counted_capture && other ) noexcept : alive{ other.alive } { ++*alive; }
+        ~counted_capture() noexcept
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) ); // not over at once
+            --*alive;
+        }
+        std::atomic<int> * alive;
+    }; // struct counted_capture
+} // anonymous namespace
+
+TEST( SweaterSmoke, SingleThreadedFiredWorkIsCounted )
+{
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    std::atomic<bool> done { false };
+    std::atomic<int > alive{ 0     };
+    psi::sweater::single_threaded::shop::fire_and_forget( [ &done, capture = counted_capture{ alive } ]() noexcept
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+        done.store( true, std::memory_order_release );
+    } );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    EXPECT_TRUE( done.load( std::memory_order_acquire ) );
+    EXPECT_EQ( alive.load(), 0 );
+}
+
+namespace
+{
+    // A shop used by the constructor of a static object, before main() and maybe
+    // before the library's own static objects are initialised.
+    template <typename Shop>
+    unsigned spread_and_count()
+    {
+        Shop work_shop;
+        std::atomic<unsigned> sum{ 0 };
+        work_shop.spread_the_sweat( 1000, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); } );
+        psi::sweater::spread_chunked( work_shop, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); }, 1000 );
+        return sum;
+    }
+    // The generic pool still reads hardware_concurrency_max in its constructor.
+    constexpr bool works_before_main{ !std::is_same_v<psi::sweater::shop, psi::sweater::generic::shop> };
+
+    unsigned const spread_before_main{ spread_and_count<std::conditional_t<works_before_main, psi::sweater::shop, psi::sweater::single_threaded::shop>>() };
+} // anonymous namespace
+
+TEST( SweaterSmoke, SpreadsBeforeMain )
+{
+    EXPECT_EQ( spread_before_main, 2000U );
+    if ( !works_before_main )
+        GTEST_SKIP() << "tried with the single-threaded shop only";
+}
+
+// The caller takes part in a spread, so one completes when the pool has no thread
+// left for it: here every thread is held by fired work, which waits for the end of
+// the test. (More items than any pool has threads.)
+TEST( SweaterSmoke, ASpreadCompletesWhileFiredWorkHoldsEveryThread )
+{
+    constexpr int items{ 1000 };
+    psi::sweater::shop work_shop;
+    std::atomic<bool> release{ false };
+    std::atomic<bool> spread { false };
+    std::atomic<int > sum    { 0     };
+    {
+        psi::sweater::test::releases_on_exit const releases{ release };
+        for ( int i{ 0 }; i < items; ++i )
+            ASSERT_TRUE( work_shop.fire_and_forget( [ &release ]() noexcept { release.wait( false, std::memory_order_acquire ); } ) );
+
+        std::thread spreader
+        {
+            [ & ]() noexcept
+            {
+                work_shop.spread_the_sweat( 1000, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<int>( end - begin ); } );
+                spread = true;
+            }
+        };
+        EXPECT_TRUE( psi::sweater::test::wait_for( [ &spread ] { return spread.load(); }, std::chrono::seconds( 10 ) ) );
+        release = true;
+        release.notify_all();
+        spreader.join();
+    }
+    EXPECT_EQ( sum.load(), 1000 );
+    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 60 ) ) );
 }
 
 TEST( SweaterSmoke, SingleThreadedDispatchLiteIntoASlot )

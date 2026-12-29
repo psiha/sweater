@@ -643,6 +643,22 @@ TEST( SharedMemory, RobustMutexNotRecoverable )
     EXPECT_EQ( f.state.robust.try_lock(), lock_status::not_recoverable );
 }
 
+// Not recursive: the owner that tries again is told that the lock is taken, as any
+// other thread, and one unlock() is enough.
+TEST( SharedMemory, RobustMutexIsNotRecursive )
+{
+    fixture f;
+    auto & robust{ f.state.robust };
+    ASSERT_EQ( robust.lock    (       ), lock_status::acquired );
+    EXPECT_EQ( robust.try_lock(       ), lock_status::busy     );
+    robust.unlock();
+    std::thread{ [ &robust ]
+    {
+        EXPECT_EQ( robust.try_lock(), lock_status::acquired );
+        robust.unlock();
+    } }.join();
+}
+
 TEST( SharedMemory, RobustMutexTimedLock )
 {
     fixture f;
@@ -661,6 +677,24 @@ TEST( SharedMemory, RobustMutexTimedLock )
         EXPECT_EQ( f.state.robust.try_lock_for( 50ms ), lock_status::acquired );
         f.state.robust.unlock();
     } }.join();
+}
+
+// "For ever": now + the timeout does not fit the clock.
+TEST( SharedMemory, RobustMutexTakesTheLongestTimeout )
+{
+    fixture f;
+    auto & robust{ f.state.robust };
+    ASSERT_EQ( robust.lock(), lock_status::acquired );
+    std::thread contender{ [ &robust ]
+    {
+        auto const status{ robust.try_lock_for( std::chrono::nanoseconds::max() ) };
+        EXPECT_EQ( status, lock_status::acquired );
+        if ( status == lock_status::acquired )
+            robust.unlock();
+    } };
+    std::this_thread::sleep_for( 50ms );
+    robust.unlock();
+    contender.join();
 }
 #endif // PSI_THRD_LITE_HAS_ROBUST_MUTEX
 

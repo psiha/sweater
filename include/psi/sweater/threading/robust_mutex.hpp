@@ -55,7 +55,8 @@ enum class lock_status : std::uint8_t
     owner_died,      // the caller holds the lock, but the previous owner died while it held it, so the data it protects may be half updated:
                      // repair it and call make_consistent() before unlock(), or the lock becomes not_recoverable for everybody
     not_recoverable, // the caller does not hold the lock: an earlier owner_died holder unlocked without make_consistent()
-    busy             // try_lock or try_lock_for: the caller does not hold the lock, somebody else held it for the whole timeout
+    busy             // try_lock or try_lock_for: the caller did not get the lock, because somebody else held it for the whole timeout or
+                     // the calling thread holds it already (the lock is not recursive)
 };
 
 #if PSI_THRD_LITE_HAS_ROBUST_MUTEX
@@ -101,6 +102,7 @@ private:
     std::uint64_t              name_        ; // names the kernel mutex (windows/kernel_object_name.hpp)
     std::uint64_t              owner_handle_; // the owner's handle of the kernel mutex: meaningful only to the owner, inside its own process
     std::atomic<std::uint32_t> state_       ; // held, inconsistent and not recoverable bits (windows/robust_mutex.cpp)
+    std::atomic<std::uint32_t> owner_thread_; // the system wide id of the owner's thread
 #else
     pthread_mutex_t mutex_;
 #endif

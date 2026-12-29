@@ -20,6 +20,7 @@
 
 #include "condvar.hpp"
 #include "mutex.hpp"
+#include "steady_deadline.hpp"
 #include "with_lock.hpp"
 
 #include <boost/assert.hpp>
@@ -37,7 +38,9 @@ namespace psi::thrd_lite
 /// on the guarded state; the condition is checked with the lock held, at once
 /// and again after every wake-up (a wake-up can be spurious). Whoever changes
 /// that state does so under the lock and then calls notify_all(), or does both
-/// with change().
+/// with change(). A waiter that destroys the monitor once it has seen the change
+/// needs the notification under the lock, too, as change() does it: after the
+/// unlock it could come when the monitor is gone.
 ///
 /// Built on thrd_lite::mutex and thrd_lite::condition_variable, so it works
 /// on every backend they do. Nothing here throws: a wait is noexcept when its
@@ -75,7 +78,7 @@ public:
     template <typename Rep, typename Period, typename Done>
     bool wait_for( lock_t & lock, std::chrono::duration<Rep, Period> const limit, Done && done ) noexcept( noexcept( done() ) )
     {
-        return wait_until( lock, clock_t::now() + std::chrono::ceil<clock_t::duration>( limit ), std::forward<Done>( done ) );
+        return wait_until( lock, steady_deadline( limit ), std::forward<Done>( done ) );
     }
 
     /// Wakes every waiter to check its condition again.
@@ -83,11 +86,13 @@ public:
     /// Wakes one waiter: for a monitor that only one thread ever waits on.
     void notify_one() noexcept { changed_.notify_one(); }
 
-    /// Changes the guarded state with apply() under the lock, then wakes every waiter.
+    /// Changes the guarded state with apply() and wakes every waiter, both under the
+    /// lock: a waiter may destroy the monitor as soon as it sees the change.
     template <typename Apply>
     void change( Apply && apply ) noexcept( noexcept( apply() ) )
     {
-        with_lock( mutex_, apply );
+        std::scoped_lock const lock{ mutex_ };
+        apply();
         changed_.notify_all();
     }
 

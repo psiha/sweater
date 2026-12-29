@@ -169,6 +169,85 @@ TEST( SweaterLibuv, FiringWorkThatThrowsWhenMovedThrows )
     EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
 }
 
+// A shop that is not bound to a loop (also when bind_loop() failed) refuses the work.
+TEST( SweaterLibuv, FiringWithoutALoopIsRefused )
+{
+    psi::sweater::libuv::shop shop;
+    EXPECT_FALSE( shop.fire_and_forget( []() noexcept {}                   ) );
+    EXPECT_FALSE( shop.fire_with_after( []() noexcept {}, []() noexcept {} ) );
+    psi::thrd_lite::result_slot<int> number;
+    shop.dispatch_lite( number, []() noexcept { return 1; } );
+    EXPECT_THROW( number.get(), std::bad_alloc );
+    EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+namespace
+{
+    // Tells, late, that the shop has destroyed the work.
+    struct slow_to_destroy
+    {
+        explicit slow_to_destroy( std::atomic<int> & counter ) noexcept : alive{ &counter } { ++*alive; }
+        slow_to_destroy( slow_to_destroy && other ) noexcept : alive{ other.alive } { ++*alive; }
+        ~slow_to_destroy() noexcept
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } );
+            --*alive;
+        }
+        std::atomic<int> * alive;
+    };
+} // namespace
+
+// The loop's own thread waits for fired work, before it unbinds the shop: the loop
+// does not run meanwhile.
+TEST( SweaterLibuv, TheLoopThreadCanWaitForFiredWork )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    std::atomic<int> runs { 0 };
+    std::atomic<int> alive{ 0 };
+    bound_shop bound{ runner };
+    for ( int i{ 0 }; i < 8; ++i )
+        ASSERT_TRUE( bound.shop.fire_and_forget( [ &runs, capture = slow_to_destroy{ alive } ]() noexcept { ++runs; } ) );
+    EXPECT_TRUE( psi::sweater::detail::wait_until_idle( std::chrono::seconds{ 10 } ) );
+    EXPECT_EQ( runs , 8 );
+    EXPECT_EQ( alive, 0 );
+    runner.drain();
+}
+
+// What fire_with_after() holds is gone, too, once nothing is in flight.
+TEST( SweaterLibuv, FireWithAfter_IsCountedUntilItIsDestroyed )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    std::atomic<int>  alive       { 0     };
+    std::atomic<int>  left_at_idle{ -1    };
+    bound_shop bound{ runner };
+    ASSERT_TRUE( bound.shop.fire_with_after( [ capture = slow_to_destroy{ alive } ]() noexcept {}, []() noexcept {} ) );
+    std::thread waiter{ [ & ]
+    {
+        EXPECT_TRUE( psi::sweater::detail::wait_until_idle( std::chrono::seconds{ 10 } ) );
+        left_at_idle = alive.load();
+    } };
+    runner.drain();
+    waiter.join();
+    EXPECT_EQ( left_at_idle, 0 );
+}
+
+TEST( SweaterLibuv, SpreadsWorkThatChangesItsOwnState )
+{
+    psi::sweater::libuv::shop shop; // without a loop: on the caller
+    unsigned calls{ 0 };
+    shop.spread_the_sweat( 1, [ &calls, own = 0U ]( auto, auto ) mutable noexcept { ++own; calls += own; } );
+    EXPECT_EQ( calls, 1u );
+}
+
+TEST( SweaterLibuv, PriorityAndAffinityCannotBeSet )
+{
+    psi::sweater::libuv::shop shop;
+    EXPECT_FALSE( shop.set_priority( psi::thrd_lite::priority::low                ) );
+    EXPECT_FALSE( shop.set_affinity( psi::sweater::libuv::shop::cpu_affinity_mask{} ) );
+}
+
 TEST( SweaterLibuv, Schedule_WithoutALoopStaysOnTheCaller )
 {
     psi::sweater::libuv::shop shop;
@@ -529,13 +608,13 @@ TEST( SweaterLibuv, SpreadTheSweat_FromSaturatedPoolWorkers_NoDeadlock )
 TEST( SweaterLibuv, NumberOfWorkers_MatchesLibuvPoolSizing )
 {
     auto const reported{ psi::sweater::libuv::shop::number_of_workers() };
-    // Mirrors uv/threadpool.c: default 4 unless UV_THREADPOOL_SIZE overrides.
-    if ( auto const * const env{ std::getenv( "UV_THREADPOOL_SIZE" ) }; env && std::atoi( env ) > 0 )
+    // Mirrors uv/threadpool.c: default 4 unless UV_THREADPOOL_SIZE overrides, at least 1.
+    if ( auto const * const env{ std::getenv( "UV_THREADPOOL_SIZE" ) }; env && std::atoi( env ) >= 0 )
     {
         // Same clamp as the implementation: hardware_concurrency_t's range
         // (no separate hardcoded cap — keeps the test in lockstep should the
         // type ever widen).
-        auto const expected{ std::min( std::atoi( env ),
+        auto const expected{ std::clamp( std::atoi( env ), 1,
             static_cast<int>( std::numeric_limits<psi::sweater::libuv::hardware_concurrency_t>::max() ) ) };
         EXPECT_EQ( static_cast<int>( reported ), expected );
     }

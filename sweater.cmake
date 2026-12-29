@@ -109,6 +109,7 @@ set( sources_threading
     ${src_root}/threading/robust_mutex.hpp
     ${src_root}/threading/rw_mutex.hpp
     ${src_root}/threading/semaphore.hpp
+    ${src_root}/threading/steady_deadline.hpp
     ${src_root}/threading/thread.hpp
     ${src_root}/threading/with_lock.hpp
 )

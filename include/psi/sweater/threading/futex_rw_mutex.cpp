@@ -52,33 +52,45 @@ namespace
 #ifdef PSI_THRD_LITE_FUTEX_RW_MUTEX_COUNTERS // test-only hook, see the header
 futex_rw_mutex_counters futex_rw_mutex_call_counters;
 #define PSI_FUTEX_RW_MUTEX_COUNT( counter ) futex_rw_mutex_call_counters.counter.fetch_add( 1, std::memory_order_relaxed )
+#define PSI_FUTEX_RW_MUTEX_LAST_READER_LEFT() do { if ( auto const hook{ futex_rw_mutex_call_counters.last_reader_left } ) hook(); } while ( false )
 #else
 #define PSI_FUTEX_RW_MUTEX_COUNT( counter ) ( void )0
+#define PSI_FUTEX_RW_MUTEX_LAST_READER_LEFT() ( void )0
 #endif
 
 template <sharing Sharing>
 void basic_futex_rw_mutex<Sharing>::release_ro_core() noexcept
 {
-    auto const old{ state_.fetch_sub( 1, std::memory_order_release ) };
-    BOOST_ASSERT_MSG( ( old & reader_mask ) != 0, "release_ro without a matching acquire_ro" );
     // Wake only if a writer announced it is about to sleep (see the header's
     // design-doc comment): the reader count passes through zero constantly under
     // reader preference and a wake syscall per zero crossing is a wake storm on
     // backends that wake every waiter (Apple) -- one kernel bucket, all cores.
-    if ( ( old & ( reader_mask | writer_parked_bit ) ) == ( 1 | writer_parked_bit ) )
+    // The last reader takes the announcement back in the same step in which it lets
+    // go of the lock. From then on a writer can take the lock, release it and free
+    // its memory, so nothing may be written to the word any more: the wake below only
+    // needs its address. Only one release clears a given bit, so there is at most one
+    // wake per announcement.
+    auto observed{ state_.load( std::memory_order_relaxed ) };
+    bool last_reader_before_a_writer;
+    state_t desired;
+    do
     {
-        // Claim the announcement atomically: only the release that actually clears
-        // the bit wakes, so there is at most one wake per announcement. A reader
-        // that entered since the fetch_sub only makes the woken writer re-announce.
-        if ( state_.fetch_and( state_t( ~writer_parked_bit ), std::memory_order_release ) & writer_parked_bit )
-        {
-            PSI_FUTEX_RW_MUTEX_COUNT( release_ro_wakes );
-            // Bitset-targeted at writer_wait_bits where the backend has a real bitset
-            // (Linux); elsewhere every parked thread is woken, which is why this must
-            // be a wake_all and never a wake_one: the announcement is shared by all
-            // parked writers and a single wake could reach a reader instead.
-            state_.wake_all( writer_wait_bits );
-        }
+        BOOST_ASSERT_MSG( ( observed & reader_mask ) != 0, "release_ro without a matching acquire_ro" );
+        last_reader_before_a_writer = ( observed & ( reader_mask | writer_parked_bit ) ) == ( 1 | writer_parked_bit );
+        desired                     = state_t( observed - 1 );
+        if ( last_reader_before_a_writer )
+            desired = state_t( desired & ~writer_parked_bit );
+    } while ( !state_.compare_exchange_weak( observed, desired, std::memory_order_release, std::memory_order_relaxed ) );
+    if ( ( desired & reader_mask ) == 0 )
+        PSI_FUTEX_RW_MUTEX_LAST_READER_LEFT();
+    if ( last_reader_before_a_writer )
+    {
+        PSI_FUTEX_RW_MUTEX_COUNT( release_ro_wakes );
+        // Bitset-targeted at writer_wait_bits where the backend has a real bitset
+        // (Linux); elsewhere every parked thread is woken, which is why this must
+        // be a wake_all and never a wake_one: the announcement is shared by all
+        // parked writers and a single wake could reach a reader instead.
+        state_.wake_all( writer_wait_bits );
     }
 }
 
@@ -260,5 +272,6 @@ template class basic_reader_preferring_futex_rw_mutex<sharing::process_shared >;
 //------------------------------------------------------------------------------
 
 #undef PSI_FUTEX_RW_MUTEX_COUNT
+#undef PSI_FUTEX_RW_MUTEX_LAST_READER_LEFT
 
 #endif // PSI_THRD_LITE_HAS_FUTEX || PSI_THRD_LITE_HAS_SHARED_FUTEX

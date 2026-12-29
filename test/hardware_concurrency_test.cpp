@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <vector>
 //------------------------------------------------------------------------------
 namespace
@@ -59,6 +60,8 @@ namespace
 {
     using psi::thrd_lite::cpu_info;
     using psi::thrd_lite::count_usable_cpus;
+    using psi::thrd_lite::hardware_concurrency_t;
+    using psi::thrd_lite::to_hardware_concurrency;
 
     // A hybrid part like a 6 P + 8 E + 2 LP-E laptop: the E and LP-E CPUs share the slowest class and the LP-E ones are parked.
     std::vector<cpu_info> hybrid_laptop()
@@ -72,6 +75,16 @@ namespace
 
     unsigned usable( std::vector<cpu_info> const & cpus ) { return count_usable_cpus( cpus ); }
 } // anonymous namespace
+
+// More CPUs than the type of the worker indices counts are as many as it can.
+TEST( HardwareConcurrency, ALargeMachineCountsAsTheMostThatFits )
+{
+    constexpr auto most{ std::numeric_limits<hardware_concurrency_t>::max() };
+    EXPECT_EQ( to_hardware_concurrency( 1         ), 1    );
+    EXPECT_EQ( to_hardware_concurrency( most      ), most );
+    EXPECT_EQ( to_hardware_concurrency( most + 1u ), most );
+    EXPECT_EQ( to_hardware_concurrency( most + 2u ), most );
+}
 
 TEST( UsableCpus, ParkedLowPowerCoresOfAHybridPartAreLeftOut )
 {

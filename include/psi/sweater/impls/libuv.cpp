@@ -193,7 +193,7 @@ void shop::bind_loop( uv_loop_t * const loop ) noexcept
     async_.data  = this;
     if ( uv_async_init( loop, &async_, &on_spread_async ) != 0 ) [[ unlikely ]]
     {
-        return; // leave loop_ null — spreads degrade to serial, fire* still asserts
+        return; // leave loop_ null — spreads degrade to serial, fire* return false
     }
     // The bridge handle must not keep an otherwise-finished loop alive.
     uv_unref( reinterpret_cast<uv_handle_t *>( &async_ ) );
@@ -221,17 +221,13 @@ hardware_concurrency_t shop::number_of_workers() noexcept
     // call, matching libuv's own once-only pool initialization.
     static hardware_concurrency_t const pool_size{ []() noexcept -> hardware_concurrency_t
     {
-        int size{ 4 };
+        unsigned size{ 4 };
         if ( auto const * const env{ std::getenv( "UV_THREADPOOL_SIZE" ) } )
         {
-            if ( auto const parsed{ std::atoi( env ) }; parsed > 0 )
-            {
-                size = parsed;
-            }
+            size = std::max( static_cast<unsigned>( std::atoi( env ) ), 1U ); // as libuv: 0 (or no number) gives one thread, a negative number the cap
         }
-        size = std::min( size, 1024 ); // libuv's own MAX_THREADPOOL_SIZE cap (uv/threadpool.c)
-        return static_cast<hardware_concurrency_t>( std::min( size,
-            static_cast<int>( std::numeric_limits<hardware_concurrency_t>::max() ) ) );
+        size = std::min( size, 1024U ); // libuv's own MAX_THREADPOOL_SIZE cap (uv/threadpool.c)
+        return thrd_lite::to_hardware_concurrency( size );
     }() };
     return pool_size;
 }

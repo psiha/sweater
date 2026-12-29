@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -89,7 +90,15 @@ namespace detail
             BOOST_ASSERT( !has_value_ && !exception_ );
             if constexpr ( !std::is_void_v<T> )
             {
-                ::new ( static_cast<void *>( &storage_ ) ) T( std::forward<Args>( args ) ... );
+                if constexpr ( std::is_reference_v<T> )
+                {
+                    T result( std::forward<Args>( args ) ... );
+                    ::new ( static_cast<void *>( &storage_ ) ) stored_t( std::addressof( result ) );
+                }
+                else
+                {
+                    ::new ( static_cast<void *>( &storage_ ) ) T( std::forward<Args>( args ) ... );
+                }
             }
             has_value_ = true;
         }
@@ -134,6 +143,11 @@ namespace detail
                 std::rethrow_exception( exception_ );
             }
             BOOST_ASSERT( has_value_ );
+            if constexpr ( std::is_reference_v<T> )
+            {
+                return static_cast<T>( **std::launder( reinterpret_cast<stored_t *>( &storage_ ) ) );
+            }
+            else
             if constexpr ( !std::is_void_v<T> )
             {
                 return std::move( *std::launder( reinterpret_cast<T *>( &storage_ ) ) );
@@ -142,7 +156,7 @@ namespace detail
 
         void clear() noexcept
         {
-            if constexpr ( !std::is_void_v<T> )
+            if constexpr ( !std::is_void_v<T> && !std::is_reference_v<T> )
             {
                 if ( has_value_ )
                 {
@@ -154,7 +168,12 @@ namespace detail
         }
 
     private:
-        using stored_t = std::conditional_t<std::is_void_v<T>, std::byte, T>;
+        // A reference is stored as a pointer.
+        using stored_t = std::conditional_t
+        <
+            std::is_void_v<T>, std::byte,
+            std::conditional_t<std::is_reference_v<T>, std::remove_reference_t<T> *, T>
+        >;
 
         std::exception_ptr              exception_;
         alignas( stored_t ) std::byte   storage_[ sizeof( stored_t ) ];
@@ -299,8 +318,10 @@ private:
     detail::future_state<T> * p_state_{ nullptr };
 }; // class promise
 
-/// Consumer side. Move-only. wait()/get() are each idempotent but, like
-/// std::future, must only ever be called from a single thread.
+/// Consumer side. Move-only. wait() may be called any number of times. get()
+/// moves the value out, so a second call returns a moved-from value (an
+/// exception is rethrown every time). Like std::future's, both must only ever
+/// be called from a single thread.
 template <typename T>
 class future
 {

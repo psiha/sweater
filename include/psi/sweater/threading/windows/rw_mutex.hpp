@@ -56,12 +56,13 @@ public:
     // before reaching the OS unlock (which would already be UB at that point).
     void release_ro() noexcept { detail::on_ro_release( this ); os_release_ro(); }
 
-    void acquire_rw() noexcept { verify_deadlock(); ::AcquireSRWLockExclusive( &lock_ ); BOOST_ASSERT( active_writer_ = ::GetCurrentThreadId() ); }
-    void release_rw() noexcept {                    ::ReleaseSRWLockExclusive( &lock_ ); BOOST_ASSERT( !( active_writer_ = 0 ) ); }
+    void acquire_rw() noexcept { verify_deadlock(); ::AcquireSRWLockExclusive( &lock_ ); set_active_writer( ::GetCurrentThreadId() ); }
+    // The writer is forgotten first: after the release it can already be the next one.
+    void release_rw() noexcept { set_active_writer( 0 ); ::ReleaseSRWLockExclusive( &lock_ ); }
 
+    // Trying cannot hang: a thread that already holds the exclusive side gets false.
     bool try_acquire_ro() noexcept
     {
-        verify_deadlock();
         if ( !os_try_acquire_ro() )
         {
             return false;
@@ -69,7 +70,15 @@ public:
         detail::on_ro_acquire( this );
         return true;
     }
-    bool try_acquire_rw() noexcept { verify_deadlock(); return ::TryAcquireSRWLockExclusive( &lock_ ) != false; }
+    bool try_acquire_rw() noexcept
+    {
+        if ( !::TryAcquireSRWLockExclusive( &lock_ ) )
+        {
+            return false;
+        }
+        set_active_writer( ::GetCurrentThreadId() );
+        return true;
+    }
 
 protected:
     // Raw, un-instrumented OS shared lock/unlock. The reentrant rrw_mutex calls these on
@@ -106,8 +115,15 @@ private:
     // https://stackoverflow.com/questions/13206414/why-slim-reader-writer-exclusive-lock-outperforms-the-shared-lock/13216189#13216189
     // https://news.ycombinator.com/item?id=39581664 Bug in reader/writer locks in Windows API
     ::SRWLOCK lock_ = SRWLOCK_INIT;
-#ifndef NDEBUG
+
+    // The thread that holds the exclusive side, kept for the assertions only (which a
+    // build with NDEBUG has too when it brings its own assertion handler).
+#ifndef BOOST_ASSERT_IS_VOID
+    void set_active_writer( DWORD const thread_id ) noexcept { active_writer_ = thread_id; }
+
     DWORD active_writer_{};
+#else
+    void set_active_writer( DWORD ) noexcept {}
 #endif
 }; // class rw_mutex
 

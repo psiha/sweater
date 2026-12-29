@@ -160,13 +160,10 @@ BOOST_NOINLINE
 void basic_futex_semaphore<Sharing>::signal_in_debt( token_count_t const old_value, hardware_concurrency_t const count ) noexcept
 {
     BOOST_ASSUME( old_value < 0 );
-#if PSI_SWEATER_EXACT_WORKER_SELECTION
-    if constexpr ( Sharing == sharing::process_private ) // the pool's own semaphores
-        BOOST_ASSUME( count == 1 );
-#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     // Deposit BEFORE reading sleepers_ (the seq_cst store->load half of the
     // Dekker pairing documented above).
-    auto const to_wake{ std::min( static_cast<hardware_concurrency_t>( -old_value ), count ) };
+    // The debt can be larger than the type of the count holds: narrowed only after the minimum.
+    auto const to_wake{ static_cast<hardware_concurrency_t>( std::min<token_count_t>( -old_value, count ) ) };
     credits_.fetch_add( to_wake, std::memory_order_seq_cst );
     if ( sleepers_.load( std::memory_order_seq_cst ) )
     {

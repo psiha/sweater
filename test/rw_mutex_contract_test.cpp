@@ -38,6 +38,7 @@
 #include "mutex_test_traits.hpp"
 
 #include <psi/sweater/threading/futex_rw_mutex.hpp>
+#include <psi/sweater/threading/mutex.hpp>
 #include <psi/sweater/threading/rrw_mutex.hpp>
 #include <psi/sweater/threading/rw_mutex.hpp>
 
@@ -45,10 +46,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 //------------------------------------------------------------------------------
 namespace psi::thrd_lite
@@ -327,6 +331,53 @@ TYPED_TEST( ReaderPreferringContract, NestedReadDoesNotDeadlockBehindQueuedWrite
     EXPECT_FALSE( m.is_locked() );
 }
 
+// A copy or a move gives a new, unlocked mutex of the same type, so it has to have
+// the same preference: a nested read next to a queued writer must still be admitted.
+TYPED_TEST( ReaderPreferringContract, CopiedAndMovedMutexesAdmitNestedReads )
+{
+    auto const admits_nested_read
+    {
+        []( TypeParam & m )
+        {
+            std::atomic<bool> writer_queued{ false };
+            m.acquire_ro();
+            std::thread writer{ [ & ]
+            {
+                writer_queued = true;
+                m.acquire_rw();
+                m.release_rw();
+            } };
+            while ( !writer_queued.load() )
+            {
+                std::this_thread::yield();
+            }
+            std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // let the writer actually park
+            auto const admitted{ m.try_acquire_ro() }; // (a plain acquire would hang the test)
+            if ( admitted )
+            {
+                m.release_ro();
+            }
+            m.release_ro();
+            writer.join();
+            return admitted;
+        }
+    };
+
+    TypeParam original;
+    TypeParam copied{ original };
+    TypeParam moved { std::move( original ) };
+    TypeParam assigned;
+    assigned = std::move( copied );
+    std::vector<TypeParam> grown( 1 );
+    grown.reserve( grown.capacity() + 1 );
+
+    EXPECT_TRUE( admits_nested_read( original   ) );
+    EXPECT_TRUE( admits_nested_read( copied     ) );
+    EXPECT_TRUE( admits_nested_read( moved      ) );
+    EXPECT_TRUE( admits_nested_read( assigned   ) );
+    EXPECT_TRUE( admits_nested_read( grown[ 0 ] ) );
+}
+
 // The inverted property from WriterPreferringContract: a NEW reader (a different
 // thread than the one already holding the read side) MUST be admitted even once a
 // writer is queued -- that is what "reader preferring" means. Trait-gated: only
@@ -467,6 +518,148 @@ TYPED_TEST( GuardContract, MovedFromGuardDoesNotRelease )
     }
     EXPECT_TRUE( m.try_acquire_rw() );
     m.release_rw();
+}
+
+// A guard that is assigned releases the lock that it held, and an assignment to
+// itself changes nothing.
+TYPED_TEST( GuardContract, AssignedGuards )
+{
+    TypeParam first;
+    TypeParam second;
+    {
+        basic_ro_lock<TypeParam> guard{ first };
+        auto & same{ guard };
+        guard = std::move( same );
+        EXPECT_FALSE( first.try_acquire_rw() ); // still held
+        guard = basic_ro_lock<TypeParam>{ second };
+        EXPECT_FALSE( first .is_locked     () );
+        EXPECT_FALSE( second.try_acquire_rw() );
+    }
+    EXPECT_FALSE( second.is_locked() );
+    {
+        rw_lock guard{ first };
+        auto & same{ guard };
+        guard = std::move( same );
+        EXPECT_TRUE( first.is_locked() );
+        guard = rw_lock{ second };
+        EXPECT_FALSE( first .is_locked() );
+        EXPECT_TRUE ( second.is_locked() );
+    }
+    EXPECT_FALSE( second.is_locked() );
+}
+
+#ifndef NDEBUG
+// The debug checks of mistakes that hang or corrupt otherwise.
+TEST( MutexDeathTest, ALockedMutexCannotBeCopied )
+{
+    auto const locked_copy{ []
+    {
+        mutex original;
+        original.lock();
+        mutex const copy{ original };
+    } };
+    EXPECT_DEATH( locked_copy(), "dormant" );
+}
+
+#ifdef _WIN32 // the others do not know who holds the write side
+TEST( MutexDeathTest, AWriterThatTriedCannotLockAgain )
+{
+    auto const locks_twice{ []
+    {
+        std::thread{ [] { std::this_thread::sleep_for( std::chrono::seconds{ 20 } ); std::_Exit( 0 ); } }.detach(); // the failure is a hang
+        rw_mutex m;
+        if ( m.try_acquire_rw() )
+            m.acquire_ro();
+    } };
+    EXPECT_DEATH( locks_twice(), "active_writer_" );
+}
+#endif // _WIN32
+#endif // !NDEBUG
+
+//==============================================================================
+// The per-thread record of read holds (read_recursion_registry.hpp), which
+// basic_rrw_mutex uses on every platform.
+//==============================================================================
+
+namespace
+{
+    // Records whether it is used after its destructor ran.
+    struct checked_holds : std::vector<detail::read_hold>
+    {
+        using base = std::vector<detail::read_hold>;
+
+        checked_holds() noexcept { ++alive; }
+       ~checked_holds() noexcept { --alive; destroyed = true; }
+
+        template <typename ... Args>
+        decltype( auto ) emplace_back( Args && ... args )
+        {
+            if ( destroyed )
+                used_after_destruction = true;
+            return base::emplace_back( std::forward<Args>( args ) ... );
+        }
+
+        bool volatile destroyed{ false };
+
+        static inline std::atomic<int > alive                 { 0     };
+        static inline std::atomic<bool> used_after_destruction{ false };
+    }; // struct checked_holds
+
+    using checked_rrw_mutex = basic_rrw_mutex<checked_holds>;
+} // anonymous namespace
+
+// A lock taken by the destructor of a thread_local or static object can come after
+// the thread's record of its read holds was destroyed, so there must be nothing to
+// destroy.
+TEST( ReadHolds, ALockTakenWhileTheThreadEndsIsTracked )
+{
+    static checked_rrw_mutex m;
+    static std::atomic<bool> nested_read_worked{ false };
+    struct locks_at_thread_exit
+    {
+        ~locks_at_thread_exit() noexcept
+        {
+            basic_ro_lock<checked_rrw_mutex> const outer{ m };
+            nested_read_worked = m.try_acquire_ro();
+            if ( nested_read_worked )
+                m.release_ro();
+        }
+        void touch() const noexcept {}
+    };
+    std::thread{ []
+    {
+        thread_local locks_at_thread_exit const last_user;
+        last_user.touch(); // constructed before the record of read holds, so destroyed after it
+        basic_ro_lock<checked_rrw_mutex> const lock{ m };
+    } }.join();
+
+    EXPECT_TRUE ( nested_read_worked                       );
+    EXPECT_FALSE( checked_holds::used_after_destruction    );
+    EXPECT_FALSE( m.is_locked()                            );
+    static_assert( std::is_trivially_destructible_v<detail::read_recursion_registry<checked_holds>> );
+}
+
+// More locks at once than the record has room for in itself: all are tracked, and
+// the memory for the others is freed with the last of them.
+TEST( ReadHolds, ManyLocksAtOnce )
+{
+    static constexpr std::size_t count{ 100 };
+    auto const alive_before{ checked_holds::alive.load() };
+    std::thread{ [ & ]
+    {
+        std::vector<checked_rrw_mutex> mutexes( count );
+        for ( auto & m : mutexes ) { m.acquire_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.try_acquire_ro() ); } // nested
+        for ( auto & m : mutexes ) { m.release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.is_locked() ); }
+        for ( auto & m : mutexes ) { m.release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_FALSE( m.is_locked() ); }
+
+        for ( auto & m : mutexes ) { EXPECT_TRUE( m.try_acquire_ro() ); }
+        for ( std::size_t i{ count }; i-- > 0; ) { mutexes[ i ].release_ro(); }
+        for ( auto & m : mutexes ) { EXPECT_FALSE( m.is_locked() ); }
+        EXPECT_EQ( checked_holds::alive, alive_before );
+    } }.join();
 }
 
 //==============================================================================

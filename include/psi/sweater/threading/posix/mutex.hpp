@@ -38,8 +38,8 @@ public:
    ~pthread_mutex() noexcept { BOOST_VERIFY( pthread_mutex_destroy( &mutex_ ) == 0 ); }
 
     explicit // allow copy so as to enable use compiler generated constructors/functions for types that contain mutex members
-    pthread_mutex( [[ maybe_unused ]] pthread_mutex const &  other ) noexcept { BOOST_ASSERT_MSG( !is_locked(), "Copy allowed only for dormant mutexes" ); }
-    pthread_mutex( [[ maybe_unused ]] pthread_mutex       && other ) noexcept { BOOST_ASSERT_MSG( !is_locked(), "Relocation allowed only for dormant mutexes" ); }
+    pthread_mutex( [[ maybe_unused ]] pthread_mutex const &  other ) noexcept { BOOST_ASSERT_MSG( !other.is_locked(), "Copy allowed only for dormant mutexes" ); }
+    pthread_mutex( [[ maybe_unused ]] pthread_mutex       && other ) noexcept { BOOST_ASSERT_MSG( !other.is_locked(), "Relocation allowed only for dormant mutexes" ); }
 
     pthread_mutex & operator=( [[ maybe_unused ]] pthread_mutex && other ) noexcept
     {

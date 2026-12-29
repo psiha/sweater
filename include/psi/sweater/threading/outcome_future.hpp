@@ -232,9 +232,10 @@ private:
     detail::outcome_state<T> * p_state_{ nullptr };
 }; // class outcome_promise
 
-/// Consumer side. Move-only. wait()/get() are each idempotent but, like
-/// thrd_lite::future/std::future, must only ever be called from a single
-/// thread. get() is noexcept -- unlike thrd_lite::future<T>::get(), it never
+/// Consumer side. Move-only. wait() may be called any number of times. get()
+/// moves the result out, so a second call returns a moved-from one. Like
+/// thrd_lite::future's/std::future's, both must only ever be called from a
+/// single thread. get() is noexcept -- unlike thrd_lite::future<T>::get(), it never
 /// throws; the returned outcome_result<T> carries the exception instead.
 template <typename T>
 class outcome_future
