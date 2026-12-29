@@ -1002,8 +1002,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 }
             };
 
-            // One-shot per-worker init hook (weak no-op unless a consumer
-            // overrides it — e.g. rama installs mimalloc's mi_thread_init).
+            // One-shot per-worker init hook (weak no-op unless a program
+            // overrides it, for example to call mimalloc's mi_thread_init()).
             events::worker_thread_init( worker_index );
 
             this_thread_is_worker( parent, worker_index );
