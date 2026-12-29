@@ -73,6 +73,8 @@ namespace detail
     class result_storage
     {
     public:
+        using result_t = T; // what take() returns
+
         result_storage() noexcept = default;
 
         result_storage( result_storage const & ) = delete;
@@ -110,29 +112,6 @@ namespace detail
         {
             BOOST_ASSERT( !has_value_ && !exception_ );
             exception_ = std::move( p );
-        }
-
-        // Invokes work and stores what it returned or threw.
-        template <typename F>
-        void store_result_of( F && work ) noexcept
-        {
-            BOOST_TRY
-            {
-                if constexpr ( std::is_void_v<T> )
-                {
-                    std::forward<F>( work )();
-                    store_value();
-                }
-                else
-                {
-                    store_value( std::forward<F>( work )() );
-                }
-            }
-            BOOST_CATCH( ... )
-            {
-                store_exception( std::current_exception() );
-            }
-            BOOST_CATCH_END
         }
 
         // Moves the value out, or rethrows the exception.
@@ -180,14 +159,38 @@ namespace detail
         bool                            has_value_{ false };
     }; // class result_storage
 
-    template <typename T>
-    class future_state : result_storage<T> // a base, so that the flags below can take its tail padding
+    // Invokes work, which produces a T, and gives what it returned or threw to
+    // the target: a promise, a slot or the state behind a promise.
+    template <typename T, typename Target, typename F>
+    void set_result_of( Target & target, F && work ) noexcept
+    {
+        BOOST_TRY
+        {
+            if constexpr ( std::is_void_v<T> )
+            {
+                std::forward<F>( work )();
+                target.set_value();
+            }
+            else
+            {
+                target.set_value( std::forward<F>( work )() );
+            }
+        }
+        BOOST_CATCH( ... )
+        {
+            target.set_exception( std::current_exception() );
+        }
+        BOOST_CATCH_END
+    }
+
+    template <typename T, typename Storage>
+    class future_state : Storage // a base, so that the flags below can take its tail padding
     {
     public:
         future_state() noexcept = default;
 
         template <typename ... Args>
-        void set_value( Args && ... args ) noexcept( std::is_nothrow_constructible_v<T, Args && ...> )
+        void set_value( Args && ... args ) noexcept( noexcept( std::declval<Storage &>().store_value( std::forward<Args>( args ) ... ) ) )
         {
             BOOST_ASSERT( !completed_ );
             this->store_value( std::forward<Args>( args ) ... );
@@ -203,15 +206,6 @@ namespace detail
             completion_.signal();
         }
 
-        template <typename F>
-        void run( F && work ) noexcept
-        {
-            BOOST_ASSERT( !completed_ );
-            this->store_result_of( std::forward<F>( work ) );
-            completed_ = true;
-            completion_.signal();
-        }
-
         [[ nodiscard ]] bool completed() const noexcept { return completed_; }
 
         void wait() noexcept
@@ -223,7 +217,7 @@ namespace detail
             }
         }
 
-        T get()
+        typename Storage::result_t get() noexcept( noexcept( std::declval<Storage &>().take() ) )
         {
             wait();
             return this->take();
@@ -248,10 +242,12 @@ namespace detail
     }; // class future_state
 } // namespace detail
 
-template <typename T> class future;
+/// <VAR>Storage</VAR> keeps the result: the value or the exception, unless it is
+/// outcome_future.hpp's.
+template <typename T, typename Storage = detail::result_storage<T>> class future;
 
 /// Producer side. Move-only.
-template <typename T>
+template <typename T, typename Storage = detail::result_storage<T>>
 class promise
 {
 public:
@@ -271,7 +267,7 @@ public:
     ~promise() noexcept { abandon(); }
 
     template <typename ... Args>
-    void set_value( Args && ... args ) noexcept( noexcept( std::declval<detail::future_state<T> &>().set_value( std::forward<Args>( args ) ... ) ) )
+    void set_value( Args && ... args ) noexcept( noexcept( std::declval<detail::future_state<T, Storage> &>().set_value( std::forward<Args>( args ) ... ) ) )
     {
         BOOST_ASSERT( p_state_ );
         p_state_->set_value( std::forward<Args>( args ) ... );
@@ -292,13 +288,13 @@ public:
     void run( F && work ) noexcept
     {
         BOOST_ASSERT( p_state_ );
-        p_state_->run( std::forward<F>( work ) );
+        detail::set_result_of<T>( *p_state_, std::forward<F>( work ) );
     }
 
 private:
-    friend class future<T>;
+    friend class future<T, Storage>;
 
-    explicit promise( detail::future_state<T> & state ) noexcept : p_state_{ &state } {}
+    explicit promise( detail::future_state<T, Storage> & state ) noexcept : p_state_{ &state } {}
 
     // Dropped without ever completing (dispatch_lite() itself never does
     // this -- every implementation guarantees run() executes, or fails the
@@ -315,14 +311,14 @@ private:
         }
     }
 
-    detail::future_state<T> * p_state_{ nullptr };
+    detail::future_state<T, Storage> * p_state_{ nullptr };
 }; // class promise
 
 /// Consumer side. Move-only. wait() may be called any number of times. get()
 /// moves the value out, so a second call returns a moved-from value (an
 /// exception is rethrown every time). Like std::future's, both must only ever
 /// be called from a single thread.
-template <typename T>
+template <typename T, typename Storage>
 class future
 {
 public:
@@ -349,17 +345,17 @@ public:
 
     void wait() noexcept { BOOST_ASSERT( p_state_ ); p_state_->wait(); }
 
-    T get() { BOOST_ASSERT( p_state_ ); return p_state_->get(); }
+    typename Storage::result_t get() noexcept( noexcept( std::declval<Storage &>().take() ) ) { BOOST_ASSERT( p_state_ ); return p_state_->get(); }
 
-    [[ nodiscard ]] static std::pair<promise<T>, future<T>> make()
+    [[ nodiscard ]] static std::pair<promise<T, Storage>, future> make()
     {
-        auto & state{ *new detail::future_state<T>() }; // owners_ starts at 2 (promise + future)
-        promise<T> prom{ state };
+        auto & state{ *new detail::future_state<T, Storage>() }; // owners_ starts at 2 (promise + future)
+        promise<T, Storage> prom{ state };
         return { std::move( prom ), future{ state } };
     }
 
 private:
-    explicit future( detail::future_state<T> & state ) noexcept : p_state_{ &state } {}
+    explicit future( detail::future_state<T, Storage> & state ) noexcept : p_state_{ &state } {}
 
     void release() noexcept
     {
@@ -371,7 +367,7 @@ private:
         }
     }
 
-    detail::future_state<T> * p_state_{ nullptr };
+    detail::future_state<T, Storage> * p_state_{ nullptr };
 }; // class future
 
 /// Constructs a single-use promise/future pair sharing one heap-allocated
@@ -451,11 +447,7 @@ public:
 
     /// Invokes work and delivers what it returned or threw.
     template <typename F>
-    void run( F && work ) noexcept
-    {
-        this->store_result_of( std::forward<F>( work ) );
-        completion_.arrive();
-    }
+    void run( F && work ) noexcept { detail::set_result_of<T>( *this, std::forward<F>( work ) ); }
 
 private:
     barrier completion_;
