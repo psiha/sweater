@@ -232,6 +232,7 @@ set( sources_threading_windows
     ${src_root}/threading/windows/robust_mutex.cpp
     ${src_root}/threading/windows/rw_mutex.hpp
     ${src_root}/threading/windows/thread.hpp
+    ${src_root}/threading/windows/wait_until_deadline.hpp
 )
 source_group( "ThrdLite/Windows" FILES ${sources_threading_windows} )
 list( APPEND sweater_sources ${sources_threading_windows} )

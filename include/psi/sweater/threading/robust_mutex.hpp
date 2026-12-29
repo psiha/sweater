@@ -92,8 +92,8 @@ public:
 
 private:
 #ifdef _WIN32
-    lock_status acquire( unsigned long milliseconds ) noexcept;
-    void        release(                            ) noexcept;
+    lock_status acquire( std::chrono::nanoseconds timeout ) noexcept;
+    void        release(                                  ) noexcept;
 
     std::uint64_t              name_        ; // names the kernel mutex (windows/kernel_object_name.hpp)
     std::uint64_t              owner_handle_; // the owner's handle of the kernel mutex: meaningful only to the owner, inside its own process
