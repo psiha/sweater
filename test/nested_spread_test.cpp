@@ -1397,6 +1397,7 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
+#if PSI_SWEATER_EXACT_WORKER_SELECTION // otherwise the pool does not know that no worker is idle
 // A spread nested in an outer spread that has every thread of the pool inside
 // one of its pieces cannot get a helper and is run by its caller alone, which
 // then takes several pieces with each claim instead of one: as many pieces as
@@ -1459,6 +1460,7 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // A spread nested in an outer spread that is narrower than the pool (here two
 // iterations, one helper) gets the idle workers that the outer one leaves:
@@ -2106,7 +2108,8 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
 #endif // PSI_SWEATER_USE_CALLER_THREAD
 
 #if SWEATER_TEST_OVERRIDES_EVENTS
-#if ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
+// Only a pool that knows which workers sleep does this.
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
 // On x86, a spread that finds the whole pool asleep wakes every helper it has
 // a seat for itself, so that they arrive together instead of one level of
 // invites after the other.
@@ -2127,7 +2130,7 @@ TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
-#endif // x86
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION && x86
 
 // While a worker runs, a spread invites one worker and the helpers pass the
 // wake on: here one worker is held by a fired item while the others sleep.
