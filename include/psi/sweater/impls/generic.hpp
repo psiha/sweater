@@ -860,9 +860,7 @@ private:
     // What the set cannot say is that a worker that is not in it runs an
     // item: executing_ does (see enqueue_on()).
     void set_idle             ( hardware_concurrency_t worker_index ) noexcept; // followed by a fence
-    void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
-    bool leave_idle           ( hardware_concurrency_t worker_index ) noexcept; // whether it was still in the set (not claimed)
-    bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
+    bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // takes the worker out of the set, and returns whether it was still in it (another thread then has to signal it)
     void propagate_wake       ( hardware_concurrency_t worker_index ) noexcept;
     void begin_executing      ( hardware_concurrency_t worker_index ) noexcept;
     // A worker that is about to run something wakes others for the items that

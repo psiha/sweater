@@ -1048,7 +1048,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 if ( !queue.empty() ) [[ unlikely ]]
                 {
 #               if PSI_SWEATER_EXACT_WORKER_SELECTION
-                    parent.withdraw_idle( worker_index );
+                    parent.claim_idle( worker_index );
 #               endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                     std::this_thread::yield();
                     continue;
@@ -1071,7 +1071,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 if ( auto const p_open{ parent.spin_for_work( work_event, seen_spread ) } )
                 {
                     events::worker_sleep_end( worker_index );
-                    if ( !parent.leave_idle( worker_index ) )
+                    if ( !parent.claim_idle( worker_index ) )
                     {
                         // Claimed: the inviter signals right after it queued
                         // the invite. Waiting for that signal here, outside
@@ -1093,7 +1093,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
 #           if PSI_SWEATER_EXACT_WORKER_SELECTION
                 // Woken (by a claim, which cleared the bit, or by a signal sent
                 // to this worker in particular, which did not).
-                parent.withdraw_idle( worker_index );
+                parent.claim_idle( worker_index );
                 // Freshly woken with more than one item in the shop: continue
                 // the wake tree (see propagate_wake) before starting to
                 // consume. With a single item in the shop there is nobody else
@@ -1819,20 +1819,6 @@ void shop::set_idle( hardware_concurrency_t const worker_index ) noexcept
     fence_after_rmw();
 }
 
-bool shop::leave_idle( hardware_concurrency_t const worker_index ) noexcept
-{
-    auto const bit{ std::uint64_t{ 1 } << ( worker_index % idle_group ) };
-    return ( idle_[ worker_index / idle_group ].bits.fetch_and( ~bit, std::memory_order_seq_cst ) & bit ) != 0;
-}
-
-void shop::withdraw_idle( hardware_concurrency_t const worker_index ) noexcept
-{
-    auto const bit { std::uint64_t{ 1 } << ( worker_index % idle_group ) };
-    auto &     word{ idle_[ worker_index / idle_group ].bits };
-    if ( word.load( std::memory_order_relaxed ) & bit ) // not claimed
-        word.fetch_and( ~bit, std::memory_order_relaxed );
-}
-
 PSI_WARNING_DISABLE_PUSH()
 PSI_WARNING_GCC_OR_CLANG_DISABLE( -Wattributes ) // GCC: always_inline without inline, see PSI_SWEATER_LTO_INLINE
 PSI_SWEATER_LTO_INLINE
@@ -1863,7 +1849,7 @@ bool shop::claim_idle( hardware_concurrency_t const worker_index ) noexcept
 {
     auto const bit{ std::uint64_t{ 1 } << ( worker_index % idle_group ) };
     auto &     word{ idle_[ worker_index / idle_group ].bits };
-    return ( word.load( std::memory_order_relaxed ) & bit ) && ( word.fetch_and( ~bit, std::memory_order_seq_cst ) & bit ); // the bit was set: it is ours to signal
+    return ( word.load( std::memory_order_relaxed ) & bit ) && ( word.fetch_and( ~bit, std::memory_order_seq_cst ) & bit );
 }
 
 // Called by a worker that is about to run an item, or chunks of a spread. The
