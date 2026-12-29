@@ -20,6 +20,7 @@
 #include "../coroutine_awaiters.hpp"
 #include "../spread_chunked.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../long_task.hpp"
 
 #include <boost/assert.hpp>
@@ -106,7 +107,7 @@ namespace psi::sweater::apple
 // implementation, whose worker-thread pool happens to drain to empty before
 // honoring shutdown). Use wait_until_idle() to know fire_and_forget work has
 // actually completed -- do not rely on end-of-scope/destruction for this.
-class shop : public with_counted_awaitables<shop>
+class shop : public with_counted_awaitables<shop>, public with_fire_and_forget<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -173,82 +174,6 @@ public:
     static bool submit_raw( void * const context ) noexcept
     {
         dispatch_async_f( default_queue, context, fn );
-        return true;
-    }
-
-    /// Returns false when there is no memory for the work. An exception from the
-    /// construction of the copy that the pool runs reaches the caller.
-    template <typename F>
-    static bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
-    {
-        static_assert( noexcept( work() ), "Fire and forget work has to be noexcept" );
-
-        using Functor = std::remove_reference_t<F>;
-        if constexpr
-        (
-            ( sizeof ( work    ) <= sizeof ( void * ) ) &&
-            ( alignof( Functor ) <= alignof( void * ) ) &&
-            std::is_trivially_copyable    <Functor>::value &&
-            std::is_trivially_destructible<Functor>::value
-        )
-        {
-            void * context;
-            new ( &context ) Functor( std::forward<F>( work ) );
-            detail::in_flight_inc();
-            dispatch_async_f
-            (
-                default_queue,
-                context,
-                []( void * context ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    auto & __restrict the_work{ reinterpret_cast<Functor &>( context ) };
-                    the_work();
-                }
-            );
-        }
-        else
-        {
-            // Plain-function dispatch for ALL compilers -- the former
-            // clang-only path (a __block variable captured by an ObjC block,
-            // the workaround for blocks copying rather than moving lambdas,
-            // https://llvm.org/bugs/show_bug.cgi?id=20534) is gone for a
-            // correctness reason: __block does not move the captured object
-            // into the block, it places it in a SHARED byref cell that the
-            // caller's stack scope and the (heap-copied) block both reference,
-            // destroyed by whichever side releases last. For dispatch()'s
-            // promise-holding lambda that made the closure's destructor
-            // (~promise reads the shared state's __has_value) run on the
-            // CALLER thread ordered against the worker's set_value only by
-            // the blocks runtime's uninstrumented refcounting -- flagged by
-            // TSan, and one refcount-ordering subtlety more than this needs:
-            // a plain heap allocation handed to dispatch_async_f is destroyed
-            // exactly once, on the worker, sequenced after execution (and is
-            // no extra cost -- Block_copy heap-allocates the block AND the
-            // byref cell anyway).
-            auto const p_heap_work( new ( std::nothrow ) Functor( std::forward<F>( work ) ) );
-            if ( PSI_UNLIKELY( !p_heap_work ) )
-                return false;
-            detail::in_flight_inc();
-            dispatch_async_f
-            (
-                default_queue,
-                p_heap_work,
-                []( void * const p_context ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    auto & __restrict the_work{ *static_cast<Functor *>( p_context ) };
-                    the_work();
-                    delete &the_work;
-                }
-            );
-        }
         return true;
     }
 

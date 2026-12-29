@@ -19,6 +19,7 @@
 //------------------------------------------------------------------------------
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../detail/process_exit.hpp"
 #include "../long_task.hpp"
 #include "../coroutine_awaiters.hpp"
@@ -129,7 +130,7 @@ using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 // whose worker-thread pool happens to drain to empty before honoring
 // shutdown). Use wait_until_idle() to know fire_and_forget work has actually
 // completed -- do not rely on end-of-scope/destruction for this.
-class shop : public with_counted_awaitables<shop>
+class shop : public with_counted_awaitables<shop>, public with_fire_and_forget<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -211,82 +212,6 @@ public:
             context,
             nullptr
         ) != FALSE;
-    }
-
-    /// Returns false when there is no memory for the work. An exception from the
-    /// construction of the copy that the pool runs reaches the caller.
-    template <typename F>
-    static bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
-    {
-        static_assert( noexcept( std::declval<std::decay_t<F> &>()() ), "fire_and_forget work must be noexcept" );
-        using Functor = std::remove_reference_t<F>;
-
-        if constexpr (
-            ( sizeof ( Functor ) <= sizeof ( void * ) ) &&
-            ( alignof( Functor ) <= alignof( void * ) ) &&
-            std::is_trivially_copyable_v    <Functor> &&
-            std::is_trivially_destructible_v<Functor>
-        )
-        {
-            // Small trivially-copyable functor — pack directly into the context pointer.
-            void * ctx{ nullptr };
-            new ( &ctx ) Functor( std::forward<F>( work ) );
-            detail::in_flight_inc();
-            auto const submitted{ TrySubmitThreadpoolCallback(
-                []( PTP_CALLBACK_INSTANCE, PVOID ctx ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    reinterpret_cast<Functor &>( ctx )();
-                },
-                ctx,
-                nullptr
-            ) != FALSE };
-            if ( PSI_UNLIKELY( !submitted ) )
-            {
-                struct in_flight_guard
-                {
-                    ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                } const guard{};
-                reinterpret_cast<Functor &>( ctx )(); // run inline on pool exhaustion
-            }
-            return true;
-        }
-        else
-        {
-            // Non-trivial or large functor — heap-allocate, callback deletes it.
-            auto * const p{ new ( std::nothrow ) Functor( std::forward<F>( work ) ) };
-            if ( PSI_UNLIKELY( !p ) )
-                return false;
-
-            detail::in_flight_inc();
-            auto const submitted{ TrySubmitThreadpoolCallback(
-                []( PTP_CALLBACK_INSTANCE, PVOID ctx ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    auto * const pf{ static_cast<Functor *>( ctx ) };
-                    ( *pf )();
-                    delete pf;
-                },
-                p,
-                nullptr
-            ) != FALSE };
-            if ( PSI_UNLIKELY( !submitted ) )
-            {
-                struct in_flight_guard
-                {
-                    ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                } const guard{};
-                ( *p )();
-                delete p;
-            }
-            return true;
-        }
     }
 
     /// Run `work` then `after` sequentially on a thread-pool worker.

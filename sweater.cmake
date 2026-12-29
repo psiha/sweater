@@ -13,6 +13,7 @@ set( sweater_sources
     ${src_root}/detail/long_task_thread.hpp
     ${src_root}/detail/process_exit.hpp
     ${src_root}/dispatch_tracking.hpp
+    ${src_root}/fired_work.hpp
     ${src_root}/long_task.hpp
     ${src_root}/spread_chunked.hpp
     ${src_root}/sweater.hpp
