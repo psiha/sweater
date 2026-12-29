@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -679,14 +680,31 @@ TEST( SweatShopStress, ABurstFiredAtAWorkerThatHasNotStartedRunsOnSeveralWorkers
 // A burst of empty items is over at about the time when the first of the workers
 // that are woken for it is awake. So the worker that has the burst wakes a few
 // workers, and those wake others only if there still is something to do. Some
-// rounds may wake the whole pool: on a busy machine the worker that has the burst
-// can lose its CPU. A pool that wakes a worker for each item, whether or not it
-// still waits, does so in nearly every round. ThreadSanitizer makes the items so
-// slow that the burst often lasts until all workers are awake: with it the test
-// looks for data races only.
+// rounds may wake the whole pool. A pool that wakes a worker for each item, whether
+// or not it still waits, does so in nearly every round. Beside other programs that
+// keep the CPUs busy every pool does: a worker that is woken waits for a CPU, the
+// items queued on it wait too, and more workers are woken for them. So a round
+// counts only while few other threads run. ThreadSanitizer makes the items so slow
+// that the burst often lasts until all workers are awake: with it the test looks
+// for data races only.
+namespace
+{
+    // How many threads run or wait for a CPU on the machine besides the calling
+    // one. 0 where the system does not tell (all but Linux).
+    unsigned other_running_threads()
+    {
+        std::ifstream file        { "/proc/loadavg" }; // three averages, then running/all
+        double        average[ 3 ];
+        unsigned      running     { 1 };
+        file >> average[ 0 ] >> average[ 1 ] >> average[ 2 ] >> running;
+        return file ? running - 1 : 0;
+    }
+} // anonymous namespace
+
 TEST( SweatShopStress, ABurstOfEmptyItemsDoesNotWakeTheWholePool )
 {
-    constexpr unsigned rounds{ 20 };
+    constexpr unsigned rounds   { 20 };
+    constexpr unsigned most_busy{ 80 };
     std::atomic<unsigned> done{ 0 }; // outlives the shop (see above)
     shop work_shop;
     auto const workers{ worker_threads( work_shop ) };
@@ -694,10 +712,17 @@ TEST( SweatShopStress, ABurstOfEmptyItemsDoesNotWakeTheWholePool )
         GTEST_SKIP() << "needs 10 to 64 worker threads";
     auto const  burst   { 2 * workers };
     unsigned    woke_all{ 0           };
+    unsigned    busy    { 0           };
     std::string woken;
-    for ( auto round{ 1u }; round <= rounds; ++round )
+    for ( auto round{ 1u }; round <= rounds; )
     {
         std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the pool falls asleep
+        if ( !test::thread_sanitizer && ( other_running_threads() > workers / 4 ) )
+        {
+            if ( ++busy > most_busy )
+                GTEST_SKIP() << "other programs keep the CPUs busy";
+            continue;
+        }
         woken_workers::seen.store( 0, std::memory_order_relaxed );
         for ( auto i{ 0u }; i < burst; ++i )
             work_shop.fire_and_forget( [ & ]() noexcept { done.fetch_add( 1, std::memory_order_release ); } );
@@ -706,6 +731,7 @@ TEST( SweatShopStress, ABurstOfEmptyItemsDoesNotWakeTheWholePool )
         auto const count{ static_cast<unsigned>( std::popcount( woken_workers::seen.load( std::memory_order_relaxed ) ) ) };
         woke_all += ( count == workers );
         woken    += ' ' + std::to_string( count );
+        ++round;
     }
     if ( !test::thread_sanitizer )
     {
