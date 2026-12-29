@@ -338,6 +338,8 @@ TEST( SpreadAsync, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
+    if ( test::worker_threads( pool ) )
+        GTEST_SKIP() << "the one thread is a worker that takes part in spreads (PSI_SWEATER_USE_CALLER_THREAD)";
     std::vector<std::uint32_t> hits( 1'000, 0 );
     std::uint64_t sum{ 0 };
     outcome result;
@@ -509,6 +511,8 @@ TEST( WhenAll, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
+    if ( test::worker_threads( pool ) )
+        GTEST_SKIP() << "the one thread is a worker that takes part in spreads (PSI_SWEATER_USE_CALLER_THREAD)";
     std::uint64_t sum{ 0 };
     outcome result;
     await_sum( pool, sum, result );

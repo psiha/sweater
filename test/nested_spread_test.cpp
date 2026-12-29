@@ -126,6 +126,11 @@ namespace
     using test::settles;
     using test::worker_threads;
 
+    // The threads that can take part in a spread whose caller is not a worker.
+    // number_of_workers() counts that caller only where
+    // PSI_SWEATER_USE_CALLER_THREAD is set.
+    std::uint32_t spreading_threads( shop const & work_shop ) noexcept { return worker_threads( work_shop ) + 1; }
+
     // Counts how often each iteration of a spread was run.
     class iteration_counts
     {
@@ -188,7 +193,7 @@ namespace
     template <typename OnWorker, typename OnOutsider>
     attempt try_with_workers_taken( shop & work_shop, std::uint32_t const spare_workers, OnWorker const & on_worker, OnOutsider const & on_outsider )
     {
-        auto const everyone    { static_cast<std::uint32_t>( work_shop.number_of_workers() ) - spare_workers };
+        auto const everyone    { spreading_threads( work_shop ) - spare_workers };
         auto const outer_caller{ std::this_thread::get_id() };
         enum : int { undecided, taken, given_up };
         std::atomic<std::uint32_t> held         { 0         };
@@ -405,7 +410,7 @@ TEST( NestedSpread, FreeWorkersJoinASpreadStartedFromAWorker )
 TEST( NestedSpread, EveryWorkerSpreadingAtOnceCompletes )
 {
     shop work_shop;
-    auto const everyone  { static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const everyone  { spreading_threads( work_shop ) };
     auto const iterations{ std::uint32_t{ 1000 } };
 
     for ( auto round{ 0 }; round < 50; ++round )
@@ -1130,7 +1135,7 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
     if ( workers < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
 
-    auto const everyone{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const everyone{ spreading_threads( work_shop ) };
     auto const wanted  { std::max( 2u, workers / 2 ) };
     for ( auto attempt{ 0 }; ; ++attempt )
     {
@@ -1350,7 +1355,7 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
     if ( worker_threads( work_shop ) < 1 )
         GTEST_SKIP() << "needs a worker thread";
 
-    auto const              everyone     { static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const              everyone     { spreading_threads( work_shop ) };
     constexpr std::uint32_t inner_spreads{ 1000 };
     for ( auto attempt{ 0 }; ; ++attempt )
     {
@@ -1402,7 +1407,7 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
     if ( worker_threads( work_shop ) < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
 
-    auto const                 everyone    { static_cast<std::uint32_t>( work_shop.number_of_workers() ) };
+    auto const                 everyone    { spreading_threads( work_shop ) };
     auto const                 iterations  { everyone * 64 };
     constexpr std::uint32_t    inner_spreads{ 50 };
     for ( auto attempt{ 0 }; ; ++attempt )

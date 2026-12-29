@@ -1694,9 +1694,9 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 // claimed piece by piece followed a similar rule: a spread from a shop with as
 // many items as threads waited on a barrier without spinning.
 #if PSI_SWEATER_X86_CORES
-static constexpr std::uint32_t crowded_caller_patience{ 300 };
+[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 300 };
 #else
-static constexpr std::uint32_t crowded_caller_patience{ 0 };
+[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 0 };
 #endif // PSI_SWEATER_X86_CORES
 shop::join_spin_t shop::join_spin( [[ maybe_unused ]] bool const caller_is_worker ) const noexcept
 {

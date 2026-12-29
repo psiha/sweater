@@ -652,7 +652,12 @@ TEST( SweaterSmoke, AParallelismOfOneSpreadsOnTheCaller )
     EXPECT_TRUE( wait_for( done ) );
 
     EXPECT_EQ( sum.load(), 2000 );
-    EXPECT_EQ( off_caller.load(), 0 );
+    // Not counting the caller (PSI_SWEATER_USE_CALLER_THREAD), the one is a worker
+    // that takes part.
+    if ( psi::sweater::test::worker_threads( work_shop ) == 0 )
+    {
+        EXPECT_EQ( off_caller.load(), 0 );
+    }
 
     auto future{ work_shop.dispatch( []() noexcept -> int { return 42; } ) };
     EXPECT_EQ( future.get(), 42 );
