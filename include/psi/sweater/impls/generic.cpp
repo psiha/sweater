@@ -129,8 +129,7 @@ std::uint32_t shop::worker_spin_count{ 100 * 1000 };
 // would therefore spin for 70 to 310 us there. 300 rounds spin for 20 to 90 us,
 // about as long as waking a sleeping worker takes, and use less than half the
 // CPU time of 1000 rounds while the pool is mostly idle. On Windows they make
-// the median empty spread of 1024 iterations slower and its p99 faster (see
-// docs/platforms.md, which also records why Apple silicon keeps 1000 rounds).
+// the median empty spread of 1024 iterations slower and its p99 faster.
 // TODO: the spin is counted in rounds, so its length in time depends on the
 //       core: 20 to 90 us on Arrow Lake depending on whether the worker sits on
 //       a performance or an efficiency core. A spin bounded by time (read the
@@ -213,8 +212,8 @@ static void fence_after_rmw() noexcept
 // busy, and so cannot count on the workers), so the spread completes even if
 // no worker ever turns up, and it waits only for the workers that have joined
 // it. The state of the spread lives on the caller's stack, for the duration of
-// the call: no allocation and no reference count per spread (docs/spread.md
-// records what the alternatives measured).
+// the call: no allocation and no reference count per spread (docs/design.md,
+// "Rejected designs", has the alternatives).
 struct shop::stack_spread
 {
     using cursor_t = std::uint64_t; // counts chunks, wider than needed: late claims overshoot the last one
@@ -864,7 +863,7 @@ void shop::spread_slot::entry::operator()() noexcept
     // joined. A worker woken onto the waker's core can take that core over
     // and spin there for work before it sleeps, and the caller would wait for
     // the waker all that time (about 120 us at the 99th percentile of a 50 us
-    // spread from a sleeping pool under background load, see docs/spread.md).
+    // spread from a sleeping pool under background load).
     // A worker that came by the ticket first puts the ticket back, for the
     // next worker that runs out of other work: it leaves the ticket bit set,
     // queues a new entry and then joins as an invited worker does. The fence
@@ -1090,7 +1089,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // the queue shows, which costs a wake, not an item. The
                 // queue's depth is not read here, because that reads the head
                 // and tail of every sub-queue and each woken worker would pay
-                // it before it wakes the next ones (see docs/fire-path.md).
+                // it before it wakes the next ones.
                 // Only a worker that still holds a token, or that wake_idle()
                 // woke for a queued item, reads it, later, when it has taken an
                 // item (see wake_for_queued_items()).
@@ -1488,7 +1487,7 @@ shop::spread_setup shop::set_up_spread
     // No limit on what a spread may leave queued is needed: one ticket per
     // slot, one invite per idle worker. The number of workers wanted is not
     // lowered before the last chunk is claimed: doing that as chunks are
-    // claimed makes small spreads slower (see docs/spread.md).
+    // claimed makes small spreads slower.
     auto       wanted          { static_cast<hardware_concurrency_t>( max_participants - 1 ) };
 #if PSI_SWEATER_MACHINE_LOAD_LIMIT
     wanted = leave_cpus( wanted );
@@ -1659,8 +1658,8 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 // the workers of this spread among them, then wait for cores, and a caller
 // that spins for a worker that has lost its core takes one from them. A pause
 // takes tens of cycles on x86 and a yield about one on ARM, so
-// caller_spin_count spins for 13 to 40 ms on the x86 machines of
-// docs/spread.md and for about 0.2 ms on an Apple M4 Pro: with 80 outside
+// caller_spin_count spins for 13 to 40 ms on x86 servers (AMD and Intel) and
+// for about 0.2 ms on an Apple M4 Pro: with 80 outside
 // callers on 32 x86 hardware threads the pool completed 10% fewer spreads per
 // ms and used 10% more CPU time per spread when the callers spun that long. A
 // caller that sleeps after 300 rounds whatever the workers do made nested
@@ -1865,8 +1864,7 @@ void shop::begin_executing( hardware_concurrency_t const worker_index ) noexcept
 //
 // The limit keeps a burst of short items cheap: it is over after a few wakes.
 // Without it a burst of empty items would wake the whole pool, one system call
-// after the other, while the item that this worker has taken waits for them
-// (docs/fire-path.md has the numbers).
+// after the other, while the item that this worker has taken waits for them.
 //
 // A worker that found no item sleeps with wakes_more_ still set, so the next
 // thing that it runs, however much later, brings it here once although nothing
@@ -1981,7 +1979,7 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 // one of its chunks once the enclosing one is full or has nothing left. An
 // enclosing spread that is narrower than the idle set leaves workers for the
 // nested one at once. Returns whether it invited, left the idle workers to the
-// enclosing spread, or found none idle (docs/spread.md has the measurements).
+// enclosing spread, or found none idle.
 // The leading fence of wake_idle() is the producer half of the idle pairing
 // for the ticket queued just before: a top-level spread, and one whose
 // enclosing spread is closed, always take it. Only a spread that leaves the
@@ -2069,7 +2067,7 @@ shop::spread_slot * shop::spin_for_work( thrd_lite::semaphore & event, std::uint
 // Idle workers are claimed lowest index first, so the first worker is the last
 // one that went idle: if it no longer spins, the others do not either.
 // A sleeping worker costs a system call to wake, and then takes 5 to 20 us on
-// the cloud machines of docs/spread.md before it runs. In a tree of invites
+// x86 servers before it runs. In a tree of invites
 // each level waits for the level before it to wake, so the last workers
 // arrive several wake-ups late. When the whole pool sleeps, the caller
 // therefore wakes every worker it wants itself and the workers arrive together.
@@ -2077,7 +2075,7 @@ shop::spread_slot * shop::spin_for_work( thrd_lite::semaphore & event, std::uint
 // spread before) or the first worker still spins, one invite is cheaper:
 // waking a spinning worker costs no system call, the workers pass the wake on
 // within a microsecond or two, and waking all of them would cost a small spread
-// more than the spread itself (docs/spread.md has the measurements).
+// more than the spread itself.
 bool shop::pool_sleeps() const noexcept
 {
     return ( idle_workers() == number_of_worker_threads() ) && ( pool_[ 0 ].event_.pending() < 0 );

@@ -681,8 +681,7 @@ private:
     // line of their own, apart from the members that the workers and the
     // spreads read all the time and change seldom (the exit flag, the address
     // of the idle set, the size of the pool): otherwise every change of the
-    // counter would take that line away from their readers (see
-    // docs/spread.md). The counter counts queued and running items, which can
+    // counter would take that line away from their readers. The counter counts queued and running items, which can
     // far outnumber the workers, so it is wider than hardware_concurrency_t (8
     // bits on Apple and on Arm outside Windows).
     alignas( thrd_lite::destructive_interference_size )
