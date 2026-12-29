@@ -1362,12 +1362,10 @@ void shop::perform_caller_work
     auto & chunk_setup{ caller_chunk.target_as<spread_work_base>() };
     chunk_setup.start_iteration = 0;
     chunk_setup.  end_iteration = iterations;
-    // A worker that runs a spread on its own is already counted: it runs an
-    // item of the shop. Counting the spread too adds nothing to what the
-    // count is read for, and every worker would update the counter at every
-    // nested spread: with fork-join recursion past the slots of the workers,
-    // where every spread runs on its caller, the updates of that one
-    // cache line took most of the time.
+    // The spread of a worker is not counted as an item of the shop. It adds
+    // nothing to what the count is read for, and every worker would update the
+    // counter at every nested spread: with many small nested spreads the
+    // updates of that one cache line took most of the time.
     if ( this_threads_shop == this )
     {
         caller_chunk();
@@ -1547,9 +1545,13 @@ void shop::open_and_run( spread_slot & slot, stack_spread const & spread, iterat
     auto const invited{ published.invite ? invite_workers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
-    work_added_untracked();
+    // The spread of a worker is not counted, see perform_caller_work().
+    auto const count_caller{ this_threads_shop != this };
+    if ( count_caller )
+        work_added_untracked();
     spread.run_chunks( slot, 0, ( invited == invite_result::left_to_enclosing ) ? p_enclosing : nullptr, ( invited != invite_result::sent ) );
-    work_completed      ();
+    if ( count_caller )
+        work_completed();
     events::caller_work_end();
 }
 
