@@ -744,17 +744,16 @@ private:
 
     void wake_all_workers() noexcept;
 
-    // Claims and signals up to count idle workers (other than skip, if it is
-    // a worker), returns the number of them - or, for a pool with only the
-    // shared semaphore to signal, signals count. Waking a sleeping worker is
+    // Claims and signals up to count idle workers, returns the number of
+    // them - or, for a pool with only the shared semaphore to signal, signals
+    // count. A worker that calls it is not idle. Waking a sleeping worker is
     // a system call, signalling one that is awake is not. The queued work the
     // caller wants them for has to be queued before the call (see the idle
     // set). With a slot, each claimed worker is handed an invite to the
     // spread open in it, on its own queue. Without one, it gets a bare signal
     // and goes on to wake workers for the items that are still queued when it
     // has taken one (see wake_for_queued_items() in generic.cpp).
-    static constexpr hardware_concurrency_t no_worker{ static_cast<hardware_concurrency_t>( -1 ) };
-    hardware_concurrency_t wake_idle( hardware_concurrency_t count, hardware_concurrency_t skip = no_worker, spread_slot * p_slot = nullptr ) noexcept;
+    hardware_concurrency_t wake_idle( hardware_concurrency_t count, spread_slot * p_slot = nullptr ) noexcept;
 
     // Queues the slot's one ticket (see spread_slot in generic.cpp): on the
     // calling worker's own queue, without a signal, if it is a worker of this

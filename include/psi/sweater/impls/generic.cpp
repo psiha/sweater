@@ -1809,7 +1809,7 @@ bool shop::enqueue_on( worker_thread & target, work_t && work ) noexcept
     auto const enqueued{ target.enqueue( std::move( work ), queue_ ) }; // publishes with the signal's fetch_add on event_
     fence_after_rmw();
     if ( target.executing_.load( std::memory_order_relaxed ) ) [[ unlikely ]]
-        wake_idle( 1, static_cast<hardware_concurrency_t>( &target - &pool_[ 0 ] ) );
+        wake_idle( 1 );
     return enqueued;
 }
 
@@ -1908,7 +1908,7 @@ void shop::wake_for_queued_items( hardware_concurrency_t const worker_index ) no
     if ( self.wakes_more_.load( std::memory_order_relaxed ) )
         self.wakes_more_.exchange( false, std::memory_order_acquire );
     if ( auto const queued{ queue_.depth() } )
-        wake_idle( static_cast<hardware_concurrency_t>( std::min<std::size_t>( queued, wakes_per_worker ) ), worker_index );
+        wake_idle( static_cast<hardware_concurrency_t>( std::min<std::size_t>( queued, wakes_per_worker ) ) );
 }
 
 // Wake propagation: a worker woken while the shop counts items claims and
@@ -1942,7 +1942,7 @@ void shop::propagate_wake( hardware_concurrency_t const worker_index ) noexcept
 
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
-hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_unused ]] hardware_concurrency_t const skip, [[ maybe_unused ]] spread_slot * const p_slot ) noexcept
+hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_unused ]] spread_slot * const p_slot ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     std::atomic_thread_fence( std::memory_order_seq_cst ); // producer half of the idle pairing (see fence_after_rmw()); its partner is set_idle()
@@ -1950,10 +1950,7 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
     auto const words{ ( number_of_worker_threads() + idle_group - 1U ) / idle_group };
     for ( hardware_concurrency_t word_index{ 0 }; ( word_index < words ) && count; ++word_index )
     {
-        auto & word{ idle_[ word_index ].bits };
-        auto   idle{ word.load( std::memory_order_relaxed ) };
-        if ( ( skip != no_worker ) && ( skip / idle_group == word_index ) )
-            idle &= ~( std::uint64_t{ 1 } << ( skip % idle_group ) );
+        auto idle{ idle_[ word_index ].bits.load( std::memory_order_relaxed ) };
         while ( idle && count )
         {
             auto const bit_index{ static_cast<unsigned>( std::countr_zero( idle ) ) };
@@ -2120,7 +2117,7 @@ hardware_concurrency_t shop::wake_for_spread( [[ maybe_unused ]] spread_slot & s
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     events::spread_invite( count );
-    return wake_idle( count, ( this_threads_shop == this ) ? this_threads_worker : no_worker, &slot );
+    return wake_idle( count, &slot );
 #else
     // Which workers are idle is not known here: as if one was woken.
     if ( ticket_queued )
