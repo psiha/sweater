@@ -632,6 +632,17 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     // queued.
     bool put_ticket_back() noexcept { return !( state.fetch_or( ticket_bit, std::memory_order_relaxed ) & ticket_bit ); }
 
+    // What a worker does once it has joined: runs chunks until none is left,
+    // and leaves. Reads p_spread once: it shares a cache line with the state,
+    // which the other workers that join take away again at once.
+    void take_part( hardware_concurrency_t const participant ) noexcept
+    {
+        auto const & spread{ *p_spread };
+        spread.workers.fetch_add( 1, std::memory_order_relaxed );
+        spread.run_chunks( *this, participant );
+        leave();
+    }
+
     // The last touch of the spread's state happened before this.
     void leave() noexcept
     {
@@ -665,17 +676,6 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         spread_slot * p_slot   ;
         bool          is_ticket;
     }; // struct entry
-
-    // What a worker runs when it joins, while it spins for work, a spread
-    // that asked for idle workers (see shop::spin_for_work()). Nothing was
-    // queued for it, so it only lowers wanted, and it invites
-    // nobody: the other spinning workers see the spread as it did, and the
-    // invites of the caller and the invited workers reach the sleeping ones.
-    struct spinner_entry
-    {
-        void operator()() noexcept;
-        spread_slot * p_slot;
-    }; // struct spinner_entry
 
     std::atomic<state_t> state   { 0       };
     stack_spread const * p_spread{ nullptr }; // written by the caller before publish(), read by a worker after enter()
@@ -897,34 +897,20 @@ void shop::spread_slot::entry::operator()() noexcept
     auto const [ joined, still_wanted, relied_on ]{ slot.enter( !is_ticket ? spread_slot::came_by::invite : ticket_put_back ? spread_slot::came_by::ticket_put_back : spread_slot::came_by::ticket ) };
     if ( !joined )
         return; // the spread has returned, is full, or has nothing left: only the slot was touched
-    auto & spread{ *slot.p_spread };
-    spread.workers.fetch_add( 1, std::memory_order_relaxed );
     // The next spread in the slot can open after the look above at how many
     // workers are wanted. It may rely on this worker if an invite brought it
     // here. If a ticket did, and no more workers were wanted, the worker gave up
     // the ticket bit, which that spread counts on (its caller saw the bit set
     // and queued nothing), so it puts the ticket back. Either way it passes the
     // wake on now, although it has joined.
-    if ( ( relied_on || ( is_ticket && !ticket_put_back ) ) && still_wanted && !spread.all_claimed() ) [[ unlikely ]]
+    if ( ( relied_on || ( is_ticket && !ticket_put_back ) ) && still_wanted && !slot.p_spread->all_claimed() ) [[ unlikely ]]
     {
         auto const ticket_queued{ is_ticket && slot.put_ticket_back() };
         if ( ticket_queued )
             parent.queue_ticket( slot );
         parent.wake_for_spread( slot, std::min<hardware_concurrency_t>( 2, still_wanted ), ticket_queued );
     }
-    spread.run_chunks( slot, static_cast<hardware_concurrency_t>( this_threads_worker + 1 ) );
-    slot.leave();
-}
-
-void shop::spread_slot::spinner_entry::operator()() noexcept
-{
-    auto & slot{ *p_slot };
-    if ( !slot.enter( spread_slot::came_by::ticket_put_back ).joined )
-        return; // full, or over before this worker got to it
-    auto & spread{ *slot.p_spread };
-    spread.workers.fetch_add( 1, std::memory_order_relaxed );
-    spread.run_chunks( slot, static_cast<hardware_concurrency_t>( this_threads_worker + 1 ) );
-    slot.leave();
+    slot.take_part( static_cast<hardware_concurrency_t>( this_threads_worker + 1 ) );
 }
 
 // A worker's spreads take the worker's slots, one per level of nesting
@@ -1062,8 +1048,11 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // in the meantime, an invite is on its way to its queue, and it
                 // runs that instead: an invited worker passes the wake on, and
                 // a worker that joined here would leave that invite, and the
-                // sleepers below it in the tree, waiting for its chunks. The
-                // join is not counted as an item of the shop, as the spreads
+                // sleepers below it in the tree, waiting for its chunks. A
+                // worker that joins here invites nobody: the other spinning
+                // workers see the spread as it did, and the invites of the caller
+                // and of the invited workers reach the sleeping ones. The join
+                // is not counted as an item of the shop, as the spreads
                 // that workers run on their own are not: every spinning worker
                 // joins at about the same moment. It calls begin_executing(), as
                 // for an item, because items can be queued on it while it runs
@@ -1080,7 +1069,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                         continue;
                     }
                     parent.begin_executing( worker_index );
-                    spread_slot::spinner_entry{ p_open }();
+                    if ( p_open->enter( spread_slot::came_by::ticket_put_back ).joined ) // not full, and not over yet
+                        p_open->take_part( static_cast<hardware_concurrency_t>( worker_index + 1 ) );
                     parent.pool_[ worker_index ].executing_.store( false, std::memory_order_relaxed );
                     continue;
                 }
@@ -2200,11 +2190,8 @@ bool shop::leapfrog( spread_slot const & waiting ) noexcept
                     slot.leave(); // another spread took the slot in between
                     continue;
                 }
-                auto const & spread{ *slot.p_spread };
-                spread.workers.fetch_add( 1, std::memory_order_relaxed );
                 events::spread_leapfrog();
-                spread.run_chunks( slot, participant );
-                slot.leave();
+                slot.take_part( participant );
                 return true;
             }
         }
