@@ -587,6 +587,7 @@ private:
         bool                           awaited,
         spread_count &                 counted
     ) noexcept;
+    inline void open_and_run( spread_slot &, stack_spread const &, iterations_t iterations, hardware_concurrency_t wanted, std::uint64_t nested_bit ) noexcept;
 #if PSI_SWEATER_CPU_SHARING
     // How many of the workers it wants a spread may have. Counts it.
     hardware_concurrency_t limit_and_count( hardware_concurrency_t wanted, bool awaited, spread_count & ) const noexcept;
@@ -768,7 +769,6 @@ private:
     // The nesting rule (see generic.cpp): whether it invited a worker, left
     // the idle workers to the enclosing spread, or found none idle.
     enum struct invite_result : std::uint8_t { sent, left_to_enclosing, nobody_idle };
-    void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
     invite_result invite_workers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
