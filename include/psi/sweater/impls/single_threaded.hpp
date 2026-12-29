@@ -13,18 +13,14 @@
 
 #include "../coroutine_awaiters.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../long_task.hpp"
 #if !( defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ ) )
 #include "../detail/long_task_thread.hpp"
 #endif
-#include "../threading/future.hpp"
 #include "../threading/hardware_concurrency.hpp"
 
-#include <boost/core/no_exceptions_support.hpp>
-
 #include <cstdint>
-#include <exception>
-#include <future>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -33,7 +29,7 @@ namespace psi::sweater::single_threaded
 {
 //------------------------------------------------------------------------------
 
-class shop : public with_counted_awaitables<shop>
+class shop : public with_counted_awaitables<shop>, public with_dispatch<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -43,7 +39,7 @@ public:
     static constexpr thrd_lite::hardware_concurrency_t number_of_workers() noexcept { return 1; }
 
     template <typename F>
-    std::true_type spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t /*const parallelizable_iterations_count: unused, there is one thread*/ = 1 ) noexcept( noexcept( std::declval< F >()( 0, 42 ) ) )
+    std::true_type spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t /*const parallelizable_iterations_count: unused, there is one thread*/ = 1 ) noexcept( noexcept( work( iterations, iterations ) ) )
     {
         if ( PSI_LIKELY( iterations ) )
             work( static_cast< iterations_t >( 0 ), iterations );
@@ -70,69 +66,6 @@ public:
         std::thread( [ counted = in_flight{}, w = std::forward<F>( work ) ]() mutable noexcept { w(); } ).detach();
 #   endif
         return {};
-    }
-
-    /// Runs <VAR>work</VAR> as fire_and_forget() does and puts what it returns
-    /// into a slot that the caller keeps (thrd_lite::result_slot,
-    /// threading/future.hpp): see generic.hpp's dispatch_lite( slot, work ). A
-    /// failure to start the work arrives in the slot as an exception.
-    template <typename T, typename F>
-    static void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
-    {
-        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
-        slot.expect_result();
-        BOOST_TRY
-        {
-            fire_and_forget
-            (
-                [ p_slot = &slot, f = std::forward<F>( work ) ]() mutable noexcept
-                {
-                    p_slot->run( f );
-                }
-            );
-        }
-        BOOST_CATCH( ... ) // the work did not move or its thread did not start: the work does not run
-        {
-            slot.set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
-    }
-
-    template <typename F>
-    static auto dispatch( F && work )
-    {
-#   if defined( __EMSCRIPTEN__ ) && !defined( __EMSCRIPTEN_PTHREADS__ )
-        using result_t = std::invoke_result_t< F >;
-        std::promise< result_t > promise;
-        std::future < result_t > future( promise.get_future() );
-        fire_and_forget
-        (
-            [promise = std::move( promise ), work = std::forward<F>( work )]
-            () mutable noexcept
-            {
-                try
-                {
-                    if constexpr ( std::is_same_v<result_t, void> )
-                    {
-                        work();
-                        promise.set_value();
-                    }
-                    else
-                    {
-                        promise.set_value( work() );
-                    }
-                }
-                catch( ... )
-                {
-                    promise.set_exception( std::current_exception() );
-                }
-                
-            }
-        );
-        return future;
-#   else
-        return std::async( std::launch::async | std::launch::deferred, std::forward<F>( work ) );
-#   endif
     }
 
     /// Starts work that may run long or block on a thread of its own, joined

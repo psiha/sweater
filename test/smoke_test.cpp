@@ -4,6 +4,7 @@
 #include <psi/sweater/impls/single_threaded.hpp>
 
 #include "affinity_relaunch.hpp"
+#include "dispatch_contract.hpp"
 #include "test_support.hpp"
 
 #include <gtest/gtest.h>
@@ -47,7 +48,7 @@ namespace psi::sweater::generic { class shop; } // to tell whether it is the imp
 
 namespace
 {
-    std::atomic<std::uint64_t> allocations{ 0 };
+    [[ maybe_unused ]] std::atomic<std::uint64_t> allocations{ 0 };
     [[ maybe_unused ]] thread_local bool refuse_allocations{ false }; // the calling thread runs out of memory
 } // anonymous namespace
 
@@ -123,25 +124,37 @@ TEST( SweaterSmoke, BulkSchedulerCallsEveryIndexOnce )
     scheduler.bulk( 0, []( std::uint32_t ) noexcept { ADD_FAILURE(); } ); // nothing to run
 }
 
-TEST( SweaterSmoke, DispatchReturnsValue )
+TEST( SweaterSmoke, DispatchReturnsWhatTheWorkReturnsOrThrows )
 {
-    psi::sweater::shop work_shop;
-    auto future{ work_shop.dispatch( []() noexcept -> int { return 42; } ) }; // non-const: std::future::get() (native impls) is mutable
-    EXPECT_EQ( future.get(), 42 );
+    psi::sweater::shop                  work_shop;
+    psi::sweater::single_threaded::shop single_threaded_shop;
+    psi::sweater::test::check_dispatch( work_shop            );
+    psi::sweater::test::check_dispatch( single_threaded_shop );
 }
 
-TEST( SweaterSmoke, DispatchLiteReturnsValue )
+// The work starts by itself, not in get(), and nobody has to wait for it.
+TEST( SweaterSmoke, DispatchedWorkRunsWithoutGet )
 {
-    psi::sweater::shop work_shop;
-    auto future{ work_shop.dispatch_lite( []() noexcept -> int { return 42; } ) };
-    EXPECT_EQ( future.get(), 42 );
+    std::atomic<int> ran{ 0 };
+    psi::sweater::shop                  work_shop;
+    psi::sweater::single_threaded::shop single_threaded_shop;
+    auto const work{ [ &ran ]() noexcept { ran.fetch_add( 1, std::memory_order_release ); } };
+    auto const future                { work_shop           .dispatch( work ) };
+    auto const single_threaded_future{ single_threaded_shop.dispatch( work ) };
+    EXPECT_TRUE( psi::sweater::test::wait_for( [ &ran ] { return ran.load( std::memory_order_acquire ) == 2; } ) );
 }
 
-TEST( SweaterSmoke, DispatchLiteVoidResult )
+TEST( SweaterSmoke, FireWithAfterRunsOneAfterTheOther )
 {
-    psi::sweater::shop work_shop;
-    auto future{ work_shop.dispatch_lite( []() noexcept {} ) };
-    future.get(); // must not throw
+    std::atomic<int> order{ 0 }; // the digits of the calls
+    psi::sweater::shop                  work_shop;
+    psi::sweater::single_threaded::shop single_threaded_shop;
+    auto const digit{ [ &order ]( int const value ) { return [ &order, value ]() noexcept { order = order * 10 + value; }; } };
+    ASSERT_TRUE( work_shop.fire_with_after( digit( 1 ), digit( 2 ) ) );
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    ASSERT_TRUE( single_threaded_shop.fire_with_after( digit( 3 ), digit( 4 ) ) );
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    EXPECT_EQ( order.load(), 1234 );
 }
 
 // "For ever": now() + the timeout does not fit the clock.
@@ -242,19 +255,18 @@ namespace
         // The generic pool reports a large item that gets no memory with an
         // exception, the others return false.
         constexpr bool throws_without_memory{ std::is_same_v<Shop, psi::sweater::generic::shop> };
+        // The single-threaded shop reports a thread that does not start with one.
+        constexpr bool starts_a_thread{ std::is_same_v<Shop, psi::sweater::single_threaded::shop> };
 
-        static_assert( fires_noexcept<Shop, small_work       >                           );
-        static_assert( fires_noexcept<Shop, large_work<true >> != throws_without_memory );
-        static_assert( !fires_noexcept<Shop, large_work<false>>                          );
+        static_assert(  fires_noexcept<Shop, small_work       > == !starts_a_thread                               );
+        static_assert(  fires_noexcept<Shop, large_work<true >> == !( starts_a_thread || throws_without_memory ) );
+        static_assert( !fires_noexcept<Shop, large_work<false>>                                                   );
         EXPECT_THROW( (void)work_shop.fire_and_forget( large_work<false>{} ), std::runtime_error );
 
-        if constexpr ( requires { work_shop.fire_with_after( small_work{}, small_work{} ); } ) // not on every shop
-        {
-            static_assert( fires_with_after_noexcept<Shop, small_work       , small_work       >                           );
-            static_assert( fires_with_after_noexcept<Shop, large_work<true >, small_work       > != throws_without_memory );
-            static_assert( !fires_with_after_noexcept<Shop, small_work      , large_work<false>>                           );
-            EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
-        }
+        static_assert(  fires_with_after_noexcept<Shop, small_work       , small_work       > == !starts_a_thread                               );
+        static_assert(  fires_with_after_noexcept<Shop, large_work<true >, small_work       > == !( starts_a_thread || throws_without_memory ) );
+        static_assert( !fires_with_after_noexcept<Shop, small_work       , large_work<false>>                                                  );
+        EXPECT_THROW( (void)work_shop.fire_with_after( large_work<false>{}, small_work{} ), std::runtime_error );
     }
 } // anonymous namespace
 
@@ -319,19 +331,6 @@ namespace
         std::atomic<unsigned> calls{ 0 };
         work_shop.spread_the_sweat( 1, [ &calls, own = 0U ]( auto, auto ) mutable noexcept { ++own; calls += own; } );
         EXPECT_EQ( calls.load(), 1U );
-
-        // Work that returns a reference.
-        int referred{ 1 };
-        psi::thrd_lite::result_slot<int &> slot;
-        work_shop.dispatch_lite( slot, [ &referred ]() noexcept -> int & { return referred; } );
-        slot.get() = 2;
-        EXPECT_EQ( referred, 2 );
-        if constexpr ( requires { work_shop.dispatch_lite( []() noexcept { return 1; } ); } )
-        {
-            auto future{ work_shop.dispatch_lite( [ &referred ]() noexcept -> int & { return referred; } ) };
-            future.get() = 3;
-            EXPECT_EQ( referred, 3 );
-        }
     }
 } // anonymous namespace
 
@@ -471,25 +470,6 @@ TEST( SweaterSmoke, DispatchLiteIntoASlotAllocatesNothing )
     }
 }
 
-#if PSI_SWEATER_HAS_OUTCOME
-TEST( SweaterSmoke, DispatchOutcomeReturnsValue )
-{
-    psi::sweater::shop work_shop;
-    auto future{ work_shop.dispatch_outcome( []() noexcept -> int { return 42; } ) };
-    auto const result( future.get() ); // noexcept -- never throws
-    ASSERT_TRUE( result.has_value() );
-    EXPECT_EQ( result.value(), 42 );
-}
-
-TEST( SweaterSmoke, DispatchOutcomeCapturesException )
-{
-    psi::sweater::shop work_shop;
-    auto future{ work_shop.dispatch_outcome( []() -> int { throw std::runtime_error{ "boom" }; } ) };
-    auto const result( future.get() );
-    ASSERT_TRUE( result.has_exception() );
-}
-#endif // PSI_SWEATER_HAS_OUTCOME
-
 //------------------------------------------------------------------------------
 // The cases below hold for any parallelism. Their point is a parallelism of
 // one (a single CPU machine, affinity mask or container quota): the shop then
@@ -600,7 +580,7 @@ TEST( SweaterSmoke, FiredWorkCanSpreadAndFire )
     EXPECT_EQ( sum.load(), 1000 );
 }
 
-#ifdef __linux__ // the pool-of-threads implementation
+#if defined( __linux__ ) && defined( PSI_SWEATER_HAS_WORKER_INIT_HOOK ) // the generic pool
 // With a parallelism of one a spread is plain serial code on its caller: no
 // pool thread takes part in it, whether or not the shop holds fired work.
 TEST( SweaterSmoke, AParallelismOfOneSpreadsOnTheCaller )
@@ -700,9 +680,9 @@ TEST( SweaterSmoke, AParallelismOfOneRunsFiredWorkOnOneWorker )
     EXPECT_EQ( threads.size(), 1U );
     EXPECT_FALSE( threads.contains( std::this_thread::get_id() ) );
 }
-#endif // __linux__
+#endif // the generic pool on Linux
 
-#if defined( __linux__ ) && PSI_SWEATER_EXACT_WORKER_SELECTION
+#if defined( __linux__ ) && defined( PSI_SWEATER_HAS_WORKER_INIT_HOOK ) && PSI_SWEATER_EXACT_WORKER_SELECTION
 namespace
 {
     // The ids of the threads of this process.
@@ -778,6 +758,6 @@ TEST( SweaterSmoke, BindWorkerBindsTheWorkerAndNotTheCaller )
     );
     EXPECT_EQ( psi::sweater::test::allowed_cpus(), cpus );
 }
-#endif // Linux with exact worker selection
+#endif // the generic pool on Linux with exact worker selection
 
 SWEATER_TEST_EVERY_CASE_WITH_ONE_CPU( SweaterSmoke )

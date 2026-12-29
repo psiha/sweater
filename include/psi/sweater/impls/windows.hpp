@@ -24,20 +24,14 @@
 #include "../long_task.hpp"
 #include "../coroutine_awaiters.hpp"
 #include "../spread_chunked.hpp"
-#include "../threading/future.hpp"
-#if PSI_SWEATER_HAS_OUTCOME
-#include "../threading/outcome_future.hpp"
-#endif
 #include "../threading/hardware_concurrency.hpp"
 
 #include <boost/assert.hpp>
-#include <boost/core/no_exceptions_support.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <exception>
-#include <future>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -130,7 +124,7 @@ using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 // whose worker-thread pool happens to drain to empty before honoring
 // shutdown). Use wait_until_idle() to know fire_and_forget work has actually
 // completed -- do not rely on end-of-scope/destruction for this.
-class shop : public with_counted_awaitables<shop>, public with_fire_and_forget<shop>
+class shop : public with_counted_awaitables<shop>, public with_fire_and_forget<shop>, public with_dispatch<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -213,135 +207,6 @@ public:
             nullptr
         ) != FALSE;
     }
-
-    /// Run `work` then `after` sequentially on a thread-pool worker.
-    template <typename Work, typename After>
-    static bool fire_with_after( Work && work, After && after ) noexcept
-    (
-        std::is_nothrow_constructible_v     <std::decay_t<Work >, Work  &&> &&
-        std::is_nothrow_constructible_v     <std::decay_t<After>, After &&> &&
-        std::is_nothrow_move_constructible_v<std::decay_t<Work >>           &&
-        std::is_nothrow_move_constructible_v<std::decay_t<After>>
-    )
-    {
-        static_assert( noexcept( std::declval<std::decay_t<Work > &>()() ), "Work must be noexcept"  );
-        static_assert( noexcept( std::declval<std::decay_t<After> &>()() ), "After must be noexcept" );
-        return fire_and_forget(
-            [w = std::forward<Work>( work ), a = std::forward<After>( after )]() mutable noexcept
-            {
-                w();
-                a();
-            }
-        );
-    }
-
-    template <typename F>
-    static auto dispatch( F && work )
-    {
-        using result_t  = std::invoke_result_t<std::decay_t<F> &>;
-        using promise_t = std::promise<result_t>;
-        using future_t  = std::future <result_t>;
-
-        promise_t promise;
-        future_t  future{ promise.get_future() };
-
-        fire_and_forget(
-            [ p = std::move( promise ), f = std::forward<F>( work ) ]() mutable noexcept
-            {
-                try
-                {
-                    if constexpr ( std::is_same_v<result_t, void> )
-                    {
-                        f();
-                        p.set_value();
-                    }
-                    else
-                    {
-                        p.set_value( f() );
-                    }
-                }
-                catch ( ... )
-                {
-                    p.set_exception( std::current_exception() );
-                }
-            }
-        );
-        return future;
-    }
-
-    /// Leaner alternative to dispatch(): see generic.hpp's dispatch_lite()
-    /// and threading/future.hpp for the rationale.
-    template <typename F>
-    static auto dispatch_lite( F && work )
-    {
-        using result_t = std::invoke_result_t<std::decay_t<F> &>;
-
-        auto pair( thrd_lite::make_promise_future<result_t>() );
-
-        // fire_and_forget() runs the closure, on the pool or, when the pool does
-        // not take it, inline. When there is no memory for the closure it is
-        // destroyed without having run, and the future gets a broken_promise.
-        fire_and_forget(
-            [ p = std::move( pair.first ), f = std::forward<F>( work ) ]() mutable noexcept
-            {
-                p.run( f );
-            }
-        );
-        return std::move( pair.second );
-    }
-
-    /// dispatch_lite() into a result slot that the caller keeps: see
-    /// generic.hpp's dispatch_lite( slot, work ). Nothing is allocated for the
-    /// result. The closure, a pointer and the work, is allocated unless it
-    /// fits a pointer.
-    template <typename T, typename F>
-    static void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
-    {
-        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
-        slot.expect_result();
-        BOOST_TRY
-        {
-            auto const queued
-            {
-                fire_and_forget
-                (
-                    [ p_slot = &slot, f = std::forward<F>( work ) ]() mutable noexcept
-                    {
-                        p_slot->run( f );
-                    }
-                )
-            };
-            if ( !queued ) [[ unlikely ]]
-            {
-                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            }
-        }
-        BOOST_CATCH( ... ) // the work did not move or the closure did not get its memory: the work was not queued
-        {
-            slot.set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
-    }
-
-#if PSI_SWEATER_HAS_OUTCOME
-    /// Third alternative to dispatch()/dispatch_lite(): see generic.hpp's
-    /// dispatch_outcome() and threading/outcome_future.hpp for the rationale.
-    template <typename F>
-    static auto dispatch_outcome( F && work )
-    {
-        using result_t = std::invoke_result_t<std::decay_t<F> &>;
-
-        auto pair( thrd_lite::make_outcome_promise_future<result_t>() );
-
-        fire_and_forget(
-            [ p = std::move( pair.first ), f = std::forward<F>( work ) ]() mutable noexcept
-            {
-                p.run( f );
-            }
-        );
-        return std::move( pair.second );
-    }
-#endif // PSI_SWEATER_HAS_OUTCOME
 
     /// Starts work that may run long or block on a thread of the default pool,
     /// as a callback marked as running long (see windows_long_task_work), so

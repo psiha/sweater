@@ -536,7 +536,7 @@ namespace
     // up the threads of the pool and never finishes.
     constexpr bool spread_blocks_pool_thread{ std::string_view{ SWEATER_BENCH_STRINGIZE( PSI_SWEATER_IMPL ) } == "windows" };
 
-    struct bench_case { char const * name; void (*run)(); bool nests_deeply{ false }; };
+    struct bench_case { char const * name; void (*run)(); bool nests_deeply{ false }; bool fires{ false }; };
     constexpr bench_case cases[]
     {
         { "fib"                    , &bench_fib                 , true },
@@ -548,14 +548,14 @@ namespace
         { "loop_1us"               , &bench_loop_1us            },
         { "loop_empty"             , &bench_loop_empty          },
         { "loop_triad"             , &bench_loop_triad          },
-        { "fire_to_start"          , &bench_fire_to_start       },
-        { "fire_roundtrip"         , &bench_fire_roundtrip      },
-        { "fire_to_start_cold"     , &bench_fire_cold_to_start  },
-        { "fire_roundtrip_cold"    , &bench_fire_cold_roundtrip },
-        { "dispatch_roundtrip"     , &bench_dispatch            },
-        { "dispatch_lite_roundtrip", &bench_dispatch_lite       },
-        { "dispatch_slot_roundtrip", &bench_dispatch_slot       },
-        { "idle_burst"             , &bench_idle_burst          },
+        { "fire_to_start"          , &bench_fire_to_start       , false, true },
+        { "fire_roundtrip"         , &bench_fire_roundtrip      , false, true },
+        { "fire_to_start_cold"     , &bench_fire_cold_to_start  , false, true },
+        { "fire_roundtrip_cold"    , &bench_fire_cold_roundtrip , false, true },
+        { "dispatch_roundtrip"     , &bench_dispatch            , false, true },
+        { "dispatch_lite_roundtrip", &bench_dispatch_lite       , false, true },
+        { "dispatch_slot_roundtrip", &bench_dispatch_slot       , false, true },
+        { "idle_burst"             , &bench_idle_burst          , false, true },
     };
 
     bool selected( std::string_view const only, std::string_view const name )
@@ -618,9 +618,12 @@ int main( int argc, char * argv[] )
     std::printf( "WARNING: not an optimised build (NDEBUG is not defined): the times mean little\n" );
 #endif
     print_header();
+    // The libuv shop needs a loop for fired items, and has none here.
+    auto const takes_fired_items{ g_shop->fire_and_forget( []() noexcept {} ) };
     for ( auto const & c : cases )
     {
         if ( !selected( only, c.name ) ) { continue; }
+        if ( c.fires && !takes_fired_items ) { std::printf( "%-24s skipped: this pool takes no fired items without a loop\n", c.name ); continue; }
         if ( spread_blocks_pool_thread && c.nests_deeply ) { std::printf( "%-24s skipped: deeply nested spreads do not finish on this pool\n", c.name ); continue; }
         c.run();
     }

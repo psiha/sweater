@@ -19,20 +19,16 @@
 #include "../cpu_sharing.hpp"
 #endif // PSI_SWEATER_CPU_SHARING
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../detail/long_task_thread.hpp"
 #if PSI_SWEATER_MACHINE_LOAD_LIMIT
 #include "../machine_load.hpp"
 #endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
-#include "../threading/future.hpp"
-#if PSI_SWEATER_HAS_OUTCOME
-#include "../threading/outcome_future.hpp"
-#endif
 #include "../threading/hardware_concurrency.hpp"
 #include "../threading/cpp/spin_lock.hpp"
 #include "../threading/semaphore.hpp"
 #include "../threading/thread.hpp"
 
-#include <boost/core/no_exceptions_support.hpp>
 #include <boost/config_ex.hpp>
 #include <psi/functionoid/functionoid.hpp>
 
@@ -42,7 +38,6 @@
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
-#include <future>
 #include <limits>
 #include <memory>
 #include <new>
@@ -74,7 +69,7 @@ namespace psi::sweater::generic
 
 using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 
-class shop
+class shop : public with_dispatch<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -120,19 +115,6 @@ private:
         void * context;
     }; // struct raw_item
     static_assert( !work_t::requires_allocation<raw_item>, "a raw call is queued without an allocation" );
-
-    // The item that fire_with_after() fires.
-    template <typename Work, typename After>
-    struct work_then_after
-    {
-        void operator()() noexcept
-        {
-            work ();
-            after();
-        }
-        Work  work ;
-        After after;
-    }; // struct work_then_after
 
     // Queues the call (see submit_raw()); returns whether it did.
     bool queue_raw( raw_item ) noexcept;
@@ -283,195 +265,6 @@ public:
     /// `co_await shop.schedule()` returns on one of the pool's workers (see
     /// schedule_awaiter in coroutine_awaiters.hpp).
     [[ nodiscard ]] schedule_awaiter<shop> schedule() noexcept { return { *this }; }
-
-    /// Run `work` then `after` sequentially on a worker thread. Throws like
-    /// fire_and_forget().
-    template <typename Work, typename After>
-    bool fire_with_after( Work && work, After && after ) noexcept
-    (
-        noexcept( create_fire_and_destroy<work_then_after<std::decay_t<Work>, std::decay_t<After>>>( std::forward<Work>( work ), std::forward<After>( after ) ) )
-    )
-    {
-        return create_fire_and_destroy<work_then_after<std::decay_t<Work>, std::decay_t<After>>>( std::forward<Work>( work ), std::forward<After>( after ) );
-    }
-
-    template <typename F>
-    auto dispatch( F && work )
-    {
-        // http://scottmeyers.blogspot.hr/2013/03/stdfutures-from-stdasync-arent-special.html
-        using Functor = std::remove_reference_t<F>;
-        struct future_wrapper
-        {
-            using result_t  = decltype( std::declval<Functor &>()() );
-            using promise_t = std::promise<result_t>;
-            using future_t  = std::future <result_t>;
-
-            future_wrapper( F && work_source, future_t & future )
-                :
-                work( std::forward<F>( work_source ) )
-            {
-                future = promise.get_future();
-            }
-
-            void operator()() noexcept
-            {
-                BOOST_TRY
-                {
-                    if constexpr ( std::is_same_v<result_t, void> )
-                    {
-                        work();
-                        promise.set_value();
-                    }
-                    else
-                    {
-                        promise.set_value( work() );
-                    }
-                }
-                BOOST_CATCH( ... )
-                {
-                    promise.set_exception( std::current_exception() );
-                }
-                BOOST_CATCH_END
-            }
-
-            Functor   work   ;
-            promise_t promise;
-        }; // struct future_wrapper
-
-        typename future_wrapper::future_t future;
-        auto const dispatch_succeeded( this->create_fire_and_destroy<future_wrapper>( std::forward<F>( work ), future ) );
-        if ( PSI_UNLIKELY( !dispatch_succeeded ) )
-        {
-            typename future_wrapper::promise_t failed_promise;
-            failed_promise.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            future = failed_promise.get_future();
-        }
-        return future;
-    }
-
-    /// Leaner alternative to dispatch(): same single-result contract, but the
-    /// completion is a thrd_lite::future (futex-signaled slot) instead of a
-    /// std::future (its own heap-allocated shared state + mutex/condvar) --
-    /// see threading/future.hpp for the rationale.
-    template <typename F>
-    auto dispatch_lite( F && work )
-    {
-        using Functor  = std::remove_reference_t<F>;
-        using result_t = decltype( std::declval<Functor &>()() );
-
-        struct lite_wrapper
-        {
-            lite_wrapper( F && work_source, thrd_lite::future<result_t> & future )
-                :
-                work( std::forward<F>( work_source ) )
-            {
-                auto pair( thrd_lite::make_promise_future<result_t>() );
-                promise = std::move( pair.first  );
-                future  = std::move( pair.second );
-            }
-
-            void operator()() noexcept { promise.run( work ); }
-
-            Functor                       work   ;
-            thrd_lite::promise<result_t>  promise;
-        }; // struct lite_wrapper
-
-        thrd_lite::future<result_t> future;
-        auto const dispatch_succeeded( this->create_fire_and_destroy<lite_wrapper>( std::forward<F>( work ), future ) );
-        if ( PSI_UNLIKELY( !dispatch_succeeded ) )
-        {
-            auto pair( thrd_lite::make_promise_future<result_t>() );
-            pair.first.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            future = std::move( pair.second );
-        }
-        return future;
-    }
-
-    /// dispatch_lite() into a result slot that the caller keeps in its own
-    /// frame or object (thrd_lite::result_slot, threading/future.hpp): nothing
-    /// is allocated for the result, and the item that holds the work and a
-    /// pointer to the slot needs no allocation either when it fits the small
-    /// buffer of a work item. The caller takes the result from the slot, and
-    /// must keep the slot until the result has arrived (its destructor waits).
-    /// A failure to queue the work arrives in the slot as an exception. The
-    /// worker destroys the work after the result has arrived, so what the work
-    /// captures by value must not refer to the caller's frame.
-    /// \pre The slot's previous result, if any, has arrived.
-    template <typename T, typename F>
-    void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
-    {
-        using Functor = std::remove_reference_t<F>;
-        static_assert( std::is_same_v<T, std::invoke_result_t<Functor &>>, "The slot holds what the work returns" );
-
-        struct slot_wrapper
-        {
-            slot_wrapper( F && work_source, thrd_lite::result_slot<T> & target ) noexcept( std::is_nothrow_constructible_v<Functor, F &&> )
-                :
-                work  ( std::forward<F>( work_source ) ),
-                p_slot( &target )
-            {}
-
-            void operator()() noexcept { p_slot->run( work ); }
-
-            Functor                     work  ;
-            thrd_lite::result_slot<T> * p_slot;
-        }; // struct slot_wrapper
-
-        slot.expect_result();
-        BOOST_TRY
-        {
-            if ( !this->create_fire_and_destroy<slot_wrapper>( std::forward<F>( work ), slot ) ) [[ unlikely ]]
-            {
-                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            }
-        }
-        BOOST_CATCH( ... ) // the work did not move or the item did not get its memory: the work was not queued
-        {
-            slot.set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
-    }
-
-#if PSI_SWEATER_HAS_OUTCOME
-    /// Third alternative to dispatch()/dispatch_lite(): completion is a
-    /// thrd_lite::outcome_future (threading/outcome_future.hpp) -- get() is
-    /// noexcept, the caller checks has_value()/has_exception() on the
-    /// returned outcome<T> instead of catching. Opt-in
-    /// (PSI_SWEATER_WITH_OUTCOME, see sweater.cmake).
-    template <typename F>
-    auto dispatch_outcome( F && work )
-    {
-        using Functor  = std::remove_reference_t<F>;
-        using result_t = decltype( std::declval<Functor &>()() );
-
-        struct outcome_wrapper
-        {
-            outcome_wrapper( F && work_source, thrd_lite::outcome_future<result_t> & future )
-                :
-                work( std::forward<F>( work_source ) )
-            {
-                auto pair( thrd_lite::make_outcome_promise_future<result_t>() );
-                promise = std::move( pair.first  );
-                future  = std::move( pair.second );
-            }
-
-            void operator()() noexcept { promise.run( work ); }
-
-            Functor                               work   ;
-            thrd_lite::outcome_promise<result_t>  promise;
-        }; // struct outcome_wrapper
-
-        thrd_lite::outcome_future<result_t> future;
-        auto const dispatch_succeeded( this->create_fire_and_destroy<outcome_wrapper>( std::forward<F>( work ), future ) );
-        if ( PSI_UNLIKELY( !dispatch_succeeded ) )
-        {
-            auto pair( thrd_lite::make_outcome_promise_future<result_t>() );
-            pair.first.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            future = std::move( pair.second );
-        }
-        return future;
-    }
-#endif // PSI_SWEATER_HAS_OUTCOME
 
     /// Starts work that may run long or block, without taking one of the
     /// pool's workers from the compute work (see long_task.hpp). The work runs
