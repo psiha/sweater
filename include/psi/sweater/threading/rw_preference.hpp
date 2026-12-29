@@ -56,6 +56,21 @@ namespace psi::thrd_lite
 // used, not genuine OS-level reader preference against a newly-arriving reader
 // on another thread. See rrw_mutex.hpp for exactly which mechanism backs
 // reader_preferring_rw_mutex / rrw_mutex on a given platform.
+//
+// Who gets the lock first when a writer waits and another reader comes (on Windows
+// see SRWLOCK below for all but the futex locks):
+//   - rw_mutex and futex_rw_mutex: the writer. A thread must not take the read side
+//     twice.
+//   - basic_rrw_mutex: the writer too, but a thread that has the read side gets it
+//     again.
+//   - reader_preferring_futex_rw_mutex: the reader. A writer waits for as long as
+//     the reads overlap.
+//   - reader_preferring_rw_mutex (also named rrw_mutex): the reader where the C
+//     library has PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP. Elsewhere it is
+//     basic_rrw_mutex, in spite of its name.
+// SRWLOCK (rw_mutex and basic_rrw_mutex on Windows) promises no order and gives a
+// writer no guarantee: while reads overlap, it can be kept out for as long as they
+// do (seen on Windows on Arm). Where a writer must get in, take futex_rw_mutex.
 struct writer_preferring_t {};
 struct reader_preferring_t {};
 inline constexpr writer_preferring_t writer_preferring{};

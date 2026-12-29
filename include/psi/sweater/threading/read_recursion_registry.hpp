@@ -204,7 +204,7 @@ private:
 
 // ---------------------------------------------------------------------------
 // Debug-only recursion detection for the NON-recursive rw_mutex (see rw_mutex.hpp).
-// rw_mutex wraps a writer-preferring, non-recursive OS primitive: recursively taking
+// rw_mutex wraps a non-recursive OS primitive: recursively taking
 // its read side while a writer is queued is a documented hang (POSIX
 // pthread_rwlock_rdlock "may deadlock"; Windows SRWLOCK "cannot be acquired
 // recursively"). These hooks make that misuse fail loudly at the first nested acquire
