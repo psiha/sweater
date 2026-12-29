@@ -21,6 +21,7 @@
 #ifdef __linux__
 #   include <sched.h>
 #   include <signal.h>
+#   include <sys/prctl.h>
 #   include <sys/wait.h>
 #   include <time.h>
 #   include <unistd.h>
@@ -74,9 +75,14 @@ inline bool run_under_affinity( std::size_t const count, std::string const & fil
     auto const self    { std::string( "/proc/self/exe" ) };
     auto const argument{ "--gtest_filter=" + filter };
     auto const value   { std::to_string( count ) };
-    auto const pid{ ::fork() };
+    auto const parent{ ::getpid() };
+    auto const pid   { ::fork  () };
     if ( pid == 0 )
     {
+        // The child ends with the test: the kernel kills it, also after the
+        // exec, when its parent has gone. It may have gone before this.
+        if ( ( ::prctl( PR_SET_PDEATHSIG, SIGKILL ) != 0 ) || ( ::getppid() != parent ) )
+            ::_exit( 92 );
         cpu_set_t subset;
         CPU_ZERO( &subset );
         for ( std::size_t i{ 0 }; i < count; ++i )
