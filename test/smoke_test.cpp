@@ -666,7 +666,7 @@ TEST( SweaterSmoke, AParallelismOfOneSpreadsOnTheCaller )
     // itself in a spread, and this one takes part in none.)
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     EXPECT_TRUE ( work_shop.bind_worker_to_cpu( 0, static_cast<unsigned>( ::sched_getcpu() ) ) );
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     EXPECT_FALSE( work_shop.bind_worker_to_cpu( 1, static_cast<unsigned>( ::sched_getcpu() ) ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
 }

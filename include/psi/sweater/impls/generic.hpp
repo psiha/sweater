@@ -600,7 +600,7 @@ private:
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // A waiting caller runs chunks of spreads nested in its own (generic.cpp).
     bool leapfrog( spread_slot const & waiting ) noexcept;
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
     // An awaited spread (spread_async()): its state lives in the awaiter, in
     // the frame of the awaiting coroutine. The spread itself (a stack_spread)
@@ -630,11 +630,11 @@ private:
     static stack_spread & spread_in( async_spread & ) noexcept; // the spread in the state's storage
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-    // How the caller of a spread spins for the workers (see generic.cpp): for
-    // up to rounds, and, unless patience is 0, only while a worker leaves
-    // every patience rounds.
-    struct join_spin_t { std::uint32_t rounds; std::uint32_t patience; };
-    join_spin_t join_spin( bool caller_is_worker ) const noexcept;
+    // How the caller of a spread spins for the other workers (see generic.cpp):
+    // for up to rounds, and, unless rounds_without_progress is 0, only until
+    // that many rounds pass without a worker leaving.
+    struct wait_spin_t { std::uint32_t rounds; std::uint32_t rounds_without_progress; };
+    wait_spin_t wait_spin( bool caller_is_worker ) const noexcept;
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 
     template <typename Functor, typename ... Args>
@@ -804,10 +804,10 @@ private:
         shop * p_parent{ nullptr }; // set before the thread starts, which gets a pointer to this object (see worker_loop())
 
         // event_ gets its own cache line: the worker side spins/waits on (and
-        // CASes) its words while the producer side takes token_mutex_ and
-        // manipulates token_ on every enqueue -- sharing a line makes every
-        // producer token operation a coherence miss against the worker's spin
-        // (measured on the fire path's flat profile).
+        // CASes) its words while the producer side takes producer_token_mutex_
+        // and manipulates producer_token_ on every enqueue -- sharing a line
+        // makes every producer token operation a coherence miss against the
+        // worker's spin (measured on the fire path's flat profile).
         alignas( thrd_lite::destructive_interference_size ) thrd_lite::semaphore event_;
         // Set while the worker runs an item, which event_'s token count does
         // not show (see next_dispatch_target()). Shares event_'s line -
@@ -819,8 +819,8 @@ private:
         // still queued (see wake_for_queued_items() in generic.cpp). It stays
         // set in a worker that finds no item and sleeps again.
         std::atomic<bool> wakes_more_{ false };
-        alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
-        std::optional<my_queue::producer_token_t>                                token_;
+        alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock producer_token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
+        std::optional<my_queue::producer_token_t>                                producer_token_;
 #   ifdef __linux__
         // The id of the worker's thread. The thread stores it when it starts,
         // so this waits for a worker that has not started yet.
@@ -863,7 +863,7 @@ private:
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
     bool leave_idle           ( hardware_concurrency_t worker_index ) noexcept; // whether it was still in the set (not claimed)
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
-    void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+    void propagate_wake       ( hardware_concurrency_t worker_index ) noexcept;
     void begin_executing      ( hardware_concurrency_t worker_index ) noexcept;
     // A worker that is about to run something wakes others for the items that
     // are still queued: up to this many itself, which wake the rest.
@@ -887,21 +887,21 @@ private:
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
     // The item counter changes with every item that is queued or done, and
-    // the rotor changes with fired items. They get a cache line of their own,
-    // apart from the members that the workers and the spreads read all the
-    // time and change seldom (the exit flag, the address of the idle set,
-    // the size of the pool): otherwise every change of the counter would take
-    // that line away from their readers (see docs/spread.md). The counter
-    // counts queued and running items, which can far outnumber the workers,
-    // so it is wider than hardware_concurrency_t (8 bits on Apple and on Arm
-    // outside Windows).
+    // the next worker to dispatch to changes with fired items. They get a cache
+    // line of their own, apart from the members that the workers and the
+    // spreads read all the time and change seldom (the exit flag, the address
+    // of the idle set, the size of the pool): otherwise every change of the
+    // counter would take that line away from their readers (see
+    // docs/spread.md). The counter counts queued and running items, which can
+    // far outnumber the workers, so it is wider than hardware_concurrency_t (8
+    // bits on Apple and on Arm outside Windows).
     alignas( thrd_lite::destructive_interference_size )
-    std::atomic<std::uint32_t         > work_items_     = 0;
+    std::atomic<std::uint32_t         > work_items_           = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    std::atomic<std::uint32_t         > dispatch_rotor_ = 0; // see next_dispatch_target()
+    std::atomic<std::uint32_t         > next_dispatch_worker_ = 0; // see next_dispatch_target()
 #endif
     alignas( thrd_lite::destructive_interference_size )
-    std::atomic<bool                  > brexit_         = false;
+    std::atomic<bool                  > brexit_               = false;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // The idle set: the workers are divided into groups, each in a word of
     // its own cache line, so that workers that run out of work at the same

@@ -1839,7 +1839,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesO
 // A spread nested in one that can still use every idle worker leaves the
 // sleepers to the outer spread: it invites nobody at its start. It asks again
 // after each of its chunks, and invites once the outer spread has nothing
-// left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
+// left. Counted, not timed: the wake of the pool (see propagate_wake())
 // brings workers either way.
 TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheEnclosingSpreadCannotUseTheIdleWorkers )
 {
@@ -1921,7 +1921,7 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheEnclosingSpreadCannotUseTheId
 // start: the outer spread cannot use the sleepers, whether or not it is
 // still open. The spreads start only once the free workers sleep, and the
 // worker that the outer one wakes is held up as soon as it is awake. It would
-// otherwise wake others (see propagate_spread_wake()), and these more: with few
+// otherwise wake others (see propagate_wake()), and these more: with few
 // workers left idle the outer spread can use them all, and the nested one is
 // right to invite nobody.
 TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )

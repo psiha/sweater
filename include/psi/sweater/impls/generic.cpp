@@ -153,11 +153,11 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 // idle at least that long. On Arm the spin lasts about 3 us and the pool is
 // asleep between the spreads of a burst as well: there, waking all of them made
 // a burst of 8 small spreads on an Apple M4 Pro 75% slower (2.5 to 4.3 us),
-// while spreads from a parked pool got only 7 to 10% faster.
+// while spreads from a sleeping pool got only 7 to 10% faster.
 // TODO: the caller makes every one of those wake calls itself before it starts
-//       on its own chunks, so a spread of 20 us of work from a parked pool takes
-//       34 us instead of 20 us (AMD, 32 threads). It buys a shorter time until
-//       all workers run for larger spreads. The caller could wake a few
+//       on its own chunks, so a spread of 20 us of work from a sleeping pool
+//       takes 34 us instead of 20 us (AMD, 32 threads). It buys a shorter time
+//       until all workers run for larger spreads. The caller could wake a few
 //       and leave the rest to the first ones that arrive, as the invite tree
 //       does for a pool that is awake; that needs a rule for how many wake
 //       calls the caller makes first, to be measured per platform (the wake
@@ -183,11 +183,12 @@ std::uint32_t shop::caller_spin_count{ 100 * 1000 };
 // - The busy pairing: enqueue_on() signals the target (a fetch_add on its
 //   event_ count), fences, reads its executing_; begin_executing() sets
 //   executing_ (an exchange), fences, reads its event_ count (try_wait()).
-//   Ruled out: the enqueuer sees the worker not running an item and the
-//   worker sees no token, leaving the item queued behind the running one with
-//   no other worker woken. Whichever side sees the other wakes an idle worker
-//   to steal the item (both may, then one is woken for nothing). wake_idle()
-//   does the enqueuer's part too, for the worker that it wakes to steal.
+//   Ruled out: the thread that queues sees the worker not running an item and
+//   the worker sees no token, leaving the item queued behind the running one
+//   with no other worker woken. Whichever side sees the other wakes an idle
+//   worker to steal the item (both may, then one is woken for nothing).
+//   wake_idle() does the queueing thread's part too, for the worker that it
+//   wakes to steal.
 // - The idle pairing: a producer queues the item, fences (in wake_idle()),
 //   reads the idle set; a worker sets its bit in the set (set_idle(), a
 //   fetch_or), fences, reads the queue (empty()). Ruled out: the producer sees
@@ -327,8 +328,8 @@ struct shop::stack_spread
     mutable std::atomic<hardware_concurrency_t> workers{ 0 }; // how many joined, for spread_slot::ran_alone and events::spread_end()
     // The workers (a bit each, the index modulo 64) that run a spread nested
     // in a chunk of this one right now: where the caller looks for chunks to
-    // run while it waits for the workers (see shop::leapfrog()). A bit can
-    // stand for two workers and be cleared by one of them while the other's
+    // run while it waits for the other workers (see shop::leapfrog()). A bit
+    // can stand for two workers and be cleared by one of them while the other's
     // spread is still open: the caller then misses that spread, which is
     // only a lost chance to run some.
     mutable std::atomic<std::uint64_t>          nested { 0 };
@@ -468,8 +469,8 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     void close() noexcept { state.fetch_and( ~wanted_mask, std::memory_order_relaxed ); }
 
     // Closes the slot (if whoever claimed the last chunk did not already) and
-    // waits for the workers that joined to leave. It spins first
-    // (see shop::join_spin()), then sleeps on done, which a leaving worker
+    // waits for the other workers that joined to leave. It spins first (see
+    // shop::wait_spin()), then sleeps on done, which a leaving worker
     // signals without touching the caller's stack.
     void wait_for_workers( [[ maybe_unused ]] bool const caller_is_worker ) noexcept
     {
@@ -487,7 +488,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         // 32 thread AMD machine, a caller that yielded while it waited for the
         // workers lost its core to one of them and made empty spreads 15 to
         // 19% slower.
-        auto const spin{ p_parent->join_spin( caller_is_worker ) };
+        auto const spin{ p_parent->wait_spin( caller_is_worker ) };
         auto       left{ current & joined_mask };
         std::uint32_t rounds_without_one{ 0 };
         auto signalled{ false };
@@ -498,15 +499,15 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
             // Every 64 rounds, and in the first one: chunks of spreads nested
             // in this one (see shop::leapfrog()). Running them counts as
-            // progress for the patience below.
+            // progress below.
             if ( !( round % 64 ) && p_parent->leapfrog( *this ) )
             {
                 rounds_without_one = 0;
                 continue;
             }
-#       endif // EWS
+#       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
             thrd_lite::nops( 8 );
-            if ( spin.patience ) // spins on only while workers keep leaving
+            if ( spin.rounds_without_progress ) // spins on only while workers keep leaving
             {
                 auto const joined{ state.load( std::memory_order_relaxed ) & joined_mask };
                 if ( joined < left )
@@ -514,14 +515,14 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
                     left               = joined;
                     rounds_without_one = 0;
                 }
-                else if ( ++rounds_without_one == spin.patience )
+                else if ( ++rounds_without_one == spin.rounds_without_progress )
                     break;
             }
         }
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
         while ( !signalled && p_parent->leapfrog( *this ) )
             signalled = done.try_wait();
-#   endif // EWS
+#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
         if ( !signalled )
             done.wait();
 #   else
@@ -530,7 +531,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
         while ( !signalled && p_parent->leapfrog( *this ) )
             signalled = done.try_wait();
         if ( !signalled )
-#   endif // EWS
+#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
         done.wait();
 #   endif
         // Acquire: this is what orders every worker's last access to the
@@ -686,7 +687,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     bool                 ran_alone{ false   }; // no worker joined the spread before; only callers touch it (the taken bit orders them in a shared slot)
     std::uint32_t        announced{ 0       }; // spreads of this slot named in shop::open_spread_; only callers touch it
     shop               * p_parent{ nullptr }; // set once in create_pool()
-    thrd_lite::semaphore done               ; // the caller sleeps here until the workers have left
+    thrd_lite::semaphore done               ; // the caller sleeps here until the other workers have left
     std::coroutine_handle<> continuation   ; // the coroutine of an awaited spread (see hand_over())
 }; // struct spread_slot
 
@@ -867,7 +868,7 @@ void shop::spread_slot::entry::operator()() noexcept
     // joined. A worker woken onto the waker's core can take that core over
     // and spin there for work before it sleeps, and the caller would wait for
     // the waker all that time (about 120 us at the 99th percentile of a 50 us
-    // spread from a parked pool under background load, see docs/spread.md).
+    // spread from a sleeping pool under background load, see docs/spread.md).
     // A worker that came by the ticket first puts the ticket back, for the
     // next worker that runs out of other work: it leaves the ticket bit set,
     // queues a new entry and then joins as an invited worker does. The fence
@@ -947,7 +948,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
     p_worker->p_parent = this;
 #else
     auto const p_shop{ this };
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     auto worker_loop_impl
     {
         [=]() noexcept
@@ -965,7 +966,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
             parent.pool_[ worker_index ].thread_id_.store( ::gettid(), std::memory_order_release );
             parent.pool_[ worker_index ].thread_id_.notify_all();
 #           endif // linux
-            auto       & __restrict producer_token{ parent.pool_[ worker_index ].token_ };
+            auto       & __restrict producer_token{ parent.pool_[ worker_index ].producer_token_ };
             auto       & __restrict work_event    { parent.pool_[ worker_index ].event_ };
 #       else // PSI_SWEATER_EXACT_WORKER_SELECTION
             auto       & __restrict work_event    { parent.work_semaphore_ };
@@ -988,19 +989,19 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                     // Work queued on this worker since it last looked waits
                     // behind the item about to run, possibly for long.
                     parent.begin_executing( worker_index );
-#               endif // EWS
+#               endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                     events::worker_work_begin( worker_index );
                     work();
                     parent.work_completed();
                     events::worker_work_end  ( worker_index );
 #               if PSI_SWEATER_EXACT_WORKER_SELECTION
-                    // Relaxed, no fence: an enqueuer that still reads true
-                    // only wakes an idle worker for nothing; one that reads
-                    // false has signalled this worker, which no longer runs
-                    // an item and takes the token (or the item) before it
+                    // Relaxed, no fence: a thread that queues and still reads
+                    // true only wakes an idle worker for nothing; one that
+                    // reads false has signalled this worker, which no longer
+                    // runs an item and takes the token (or the item) before it
                     // waits.
                     parent.pool_[ worker_index ].executing_.store( false, std::memory_order_relaxed );
-#               endif // EWS
+#               endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                 }
             };
 
@@ -1017,8 +1018,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 {
                     run();
                 }
-#           endif // EWS
-                // Work stealing for EWS
+#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
+                // Work stealing
                 while ( queue.dequeue( work, consumer_token ) ) [[ likely ]]
                 {
                     run();
@@ -1031,7 +1032,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // signals).
                 if ( work_event.try_wait() )
                     continue;
-#           endif // EWS
+#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                 if ( PSI_UNLIKELY( exit.load( std::memory_order_relaxed ) ) )
                     return;
                 // Neither sleep past an item that is still queued: the
@@ -1043,12 +1044,12 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // once more.
 #           if PSI_SWEATER_EXACT_WORKER_SELECTION
                 parent.set_idle( worker_index );
-#           endif // EWS
+#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                 if ( !queue.empty() ) [[ unlikely ]]
                 {
 #               if PSI_SWEATER_EXACT_WORKER_SELECTION
                     parent.withdraw_idle( worker_index );
-#               endif // EWS
+#               endif // PSI_SWEATER_EXACT_WORKER_SELECTION
                     std::this_thread::yield();
                     continue;
                 }
@@ -1094,7 +1095,7 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // to this worker in particular, which did not).
                 parent.withdraw_idle( worker_index );
                 // Freshly woken with more than one item in the shop: continue
-                // the wake tree (see propagate_spread_wake) before starting to
+                // the wake tree (see propagate_wake) before starting to
                 // consume. With a single item in the shop there is nobody else
                 // to wake for: a worker woken for one fired item that wakes
                 // more only adds wakes, each of which wakes more in turn. A
@@ -1108,8 +1109,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 // woke for a queued item, reads it, later, when it has taken an
                 // item (see wake_for_queued_items()).
                 if ( parent.number_of_items() > 1 )
-                    parent.propagate_spread_wake( worker_index );
-#           endif // EWS
+                    parent.propagate_wake( worker_index );
+#           endif // PSI_SWEATER_EXACT_WORKER_SELECTION
             }
         }
     }; // worker_loop_impl
@@ -1250,7 +1251,7 @@ bool shop::bind_worker
         );
         BOOST_ASSERT( ( result != 2 ) || !spread_workers_ ); // the one worker of a parallelism of one takes part in no spread
         succeeded |= ( result == 1 ); // the bool of thread::bind_to_cpu()
-#       endif // EWS or spread version
+#       endif // PSI_SWEATER_EXACT_WORKER_SELECTION or spread version
 #   endif // Linux
     }
     return succeeded;
@@ -1308,7 +1309,7 @@ void shop::create_pool( hardware_concurrency_t const max_threads )
     {
 #   if PSI_SWEATER_EXACT_WORKER_SELECTION
         idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
-#   endif // EWS
+#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
         auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
         slots_      = std::make_unique<spread_slot[]>( slot_count );
         slot_count_ = slot_count;
@@ -1317,7 +1318,7 @@ void shop::create_pool( hardware_concurrency_t const max_threads )
         for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
         {
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            pool_[ worker_index ].token_.emplace( queue_.producer_token() );
+            pool_[ worker_index ].producer_token_.emplace( queue_.producer_token() );
 #       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
             pool_[ worker_index ] = worker_loop( worker_index );
         }
@@ -1433,7 +1434,7 @@ shop::spread_slot * shop::take_slot( [[ maybe_unused ]] bool const caller_is_wor
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     if ( caller_is_worker )
         return ( depth < spread_slots_per_worker ) ? &slots_[ this_threads_worker * spread_slots_per_worker + depth ] : nullptr;
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     auto const shared{ &slots_[ slot_count_ - spread_slots_for_other_threads ] };
     // No counter shared by the callers: the address of a thread-local, hashed,
     // so that the spreads of one thread keep finding the same slot.
@@ -1670,7 +1671,8 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 }
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-// How the caller of a spread spins for the workers to leave before it sleeps.
+// How the caller of a spread spins for the other workers to leave before it
+// sleeps.
 // A worker spins briefly. A thread that is not a worker spins long: a short
 // spread is done by the time it would have fallen asleep, and a caller that
 // sleeps under load waits for a core when it is woken. Not while the shop
@@ -1692,17 +1694,17 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 // claimed chunk by chunk followed a similar rule: a spread from a shop with as
 // many items as threads waited on a barrier without spinning.
 #if PSI_SWEATER_X86_CORES
-[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 300 };
+[[ maybe_unused ]] static constexpr std::uint32_t oversubscribed_caller_rounds{ 300 };
 #else
-[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 0 };
+[[ maybe_unused ]] static constexpr std::uint32_t oversubscribed_caller_rounds{ 0 };
 #endif // PSI_SWEATER_X86_CORES
-shop::join_spin_t shop::join_spin( [[ maybe_unused ]] bool const caller_is_worker ) const noexcept
+shop::wait_spin_t shop::wait_spin( [[ maybe_unused ]] bool const caller_is_worker ) const noexcept
 {
 #if PSI_SWEATER_USE_CALLER_THREAD
     if ( !caller_is_worker )
-        return { .rounds = caller_spin_count, .patience = ( number_of_items() > number_of_workers() ) ? crowded_caller_patience : 0 };
+        return { .rounds = caller_spin_count, .rounds_without_progress = ( number_of_items() > number_of_workers() ) ? oversubscribed_caller_rounds : 0 };
 #endif // PSI_SWEATER_USE_CALLER_THREAD
-    return { .rounds = worker_spin_count, .patience = 0 };
+    return { .rounds = worker_spin_count, .rounds_without_progress = 0 };
 }
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 
@@ -1713,7 +1715,7 @@ void shop::wake_all_workers() noexcept
         worker.notify();
 #else
     work_semaphore_.signal( number_of_worker_threads() );
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 }
 
 // The fire path accounts for every item: inlined into the callers, see
@@ -1736,7 +1738,7 @@ bool shop::enqueue_fire( work_t && work ) noexcept
 #else
     auto const queued{ queue_.enqueue( std::move( work ) ) };
     work_semaphore_.signal( 1 );
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     if ( !queued ) [[ unlikely ]]
     {
         work_completed();
@@ -1757,12 +1759,12 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
     // its queue empty, and all of them when it starts an item (see
     // wake_for_queued_items()), so the count grows while the worker is waking
     // up, and can be zero while many items are queued behind a running one.
-    // Signaling a non-parked worker is syscall-free (the semaphore's exact
+    // Signaling a worker that is awake is syscall-free (the semaphore's exact
     // sleeper accounting), so a serial-ish stream of fires keeps hitting the
     // same warm, awake worker at fetch_add cost per item -- profiling showed
     // the previous unconditional round-robin (advance whenever ANY work was
     // in flight) scattered every burst across the whole pool, each item
-    // waking a worker that had just drained its single item and parked
+    // waking a worker that had just drained its single item and gone to sleep
     // (~3/4 of the fire path's cost was the per-item wake syscall). Real,
     // non-trivial work fills the target's backlog past the threshold and
     // spills, progressively engaging the pool -- so parallelism is preserved
@@ -1777,8 +1779,8 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
     // (sleeping workers steal only once signalled). Neither value says how
     // long an item runs.
     constexpr std::int32_t sticky_dispatch_depth{ 2 };
-    auto const rotor { dispatch_rotor_.load( std::memory_order_relaxed ) };
-    auto &     target{ pool_[ static_cast<hardware_concurrency_t>( rotor % workers ) ] };
+    auto const next_worker{ next_dispatch_worker_.load( std::memory_order_relaxed ) };
+    auto &     target     { pool_[ static_cast<hardware_concurrency_t>( next_worker % workers ) ] };
     if ( !target.executing_.load( std::memory_order_relaxed ) && ( target.event_.pending() <= sticky_dispatch_depth ) ) [[ likely ]]
         return target;
     // Spill to a worker that waits for work, if there is one...
@@ -1788,17 +1790,17 @@ shop::worker_thread & shop::next_dispatch_target() noexcept
         if ( idle )
         {
             auto const found{ static_cast<hardware_concurrency_t>( word * idle_group + std::countr_zero( idle ) ) };
-            dispatch_rotor_.store( found, std::memory_order_relaxed );
+            next_dispatch_worker_.store( found, std::memory_order_relaxed );
             return pool_[ found ];
         }
     }
     // ...or spread the backlog round-robin when nobody waits.
-    auto const next{ dispatch_rotor_.fetch_add( 1, std::memory_order_relaxed ) + 1 };
+    auto const next{ next_dispatch_worker_.fetch_add( 1, std::memory_order_relaxed ) + 1 };
     return pool_[ static_cast<hardware_concurrency_t>( next % workers ) ];
 }
 
 // The target may be running an item (it started since it was picked, or every
-// worker was busy), leaving the work queued behind it. The enqueuer half of the
+// worker was busy), leaving the work queued behind it. The queueing half of the
 // busy pairing (see fence_after_rmw(); its partner is begin_executing()):
 // signal the target's event_, fence, read its executing_; if set, an idle
 // worker is woken to steal.
@@ -1850,8 +1852,8 @@ bool shop::worker_thread::enqueue( work_t && __restrict work, my_queue & __restr
 {
     bool success;
     {
-        std::scoped_lock<thrd_lite::spin_lock> const token_lock{ token_mutex_ };
-        success = queue.enqueue( std::move( work ), *token_ );
+        std::scoped_lock<thrd_lite::spin_lock> const token_lock{ producer_token_mutex_ };
+        success = queue.enqueue( std::move( work ), *producer_token_ );
     }
     notify();
     return success;
@@ -1895,7 +1897,7 @@ void shop::begin_executing( hardware_concurrency_t const worker_index ) noexcept
 // - A worker that finds nobody idle here need not wake anybody: all the others
 //   run something or are on their way to the queue, and look there before they
 //   sleep (the idle pairing).
-// propagate_spread_wake() does not ensure this, because it does not reach every
+// propagate_wake() does not ensure this, because it does not reach every
 // idle worker.
 //
 // The limit keeps a burst of short items cheap: it is over after a few wakes.
@@ -1943,7 +1945,7 @@ void shop::wake_for_queued_items( hardware_concurrency_t const worker_index ) no
 // of OpenXLA's Worker::Parallelize():
 // https://github.com/uxlfoundation/oneTBB/blob/master/src/tbb/private_server.cpp
 // https://github.com/openxla/xla/blob/main/xla/backends/cpu/runtime/work_queue.h
-void shop::propagate_spread_wake( hardware_concurrency_t const worker_index ) noexcept
+void shop::propagate_wake( hardware_concurrency_t const worker_index ) noexcept
 {
     auto const workers{ number_of_worker_threads() };
     auto const left   { static_cast<hardware_concurrency_t>( 2 * worker_index + 1 ) };
@@ -2006,7 +2008,7 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 #else
     work_semaphore_.signal( count );
     return count;
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 }
 
 // One invite for the spread open in the slot (the workers invite the rest,
@@ -2057,7 +2059,7 @@ shop::invite_result shop::invite_workers( spread_slot & slot, [[ maybe_unused ]]
     auto const count{ ( invite_all_when_pool_sleeps && pool_sleeps() ) ? std::max<hardware_concurrency_t>( 1, slot.wanted() ) : hardware_concurrency_t{ 1 } };
 #else
     hardware_concurrency_t const count{ 1 };
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     return wake_for_spread( slot, count, ticket_queued ) ? invite_result::sent : invite_result::nobody_idle;
 }
 
@@ -2100,7 +2102,7 @@ shop::spread_slot * shop::spin_for_work( thrd_lite::semaphore & event, std::uint
     event.wait();
     return nullptr;
 }
-#endif // EWS && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 // Whether every worker waits for work and the one used most recently sleeps.
@@ -2120,7 +2122,7 @@ bool shop::pool_sleeps() const noexcept
 {
     return ( idle_workers() == number_of_worker_threads() ) && ( pool_[ 0 ].event_.pending() < 0 );
 }
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // With exact worker selection every claimed idle worker is handed an invite.
 // Otherwise the ticket is the only entry and the workers share one semaphore,
@@ -2141,7 +2143,7 @@ hardware_concurrency_t shop::wake_for_spread( [[ maybe_unused ]] spread_slot & s
         wake_idle( count );
     }
     return count;
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 }
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -2167,7 +2169,7 @@ std::uint32_t shop::spinning_workers() const noexcept
     return spinning;
 }
 #endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
 // A caller that has no chunks of its own spread left, but waits for other
@@ -2226,7 +2228,7 @@ bool shop::leapfrog( spread_slot const & waiting ) noexcept
     }
     return false;
 }
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // A worker that submits a raw call queues it on its own queue, as it queues a
 // ticket: under its token's lock, which only it and the stealing dequeue
@@ -2251,8 +2253,8 @@ bool shop::queue_raw( raw_item const item ) noexcept
         auto & self{ pool_[ this_threads_worker ] };
         bool queued;
         {
-            std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.token_mutex_ };
-            queued = queue_.enqueue( counted_raw_item{ item }, *self.token_ );
+            std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.producer_token_mutex_ };
+            queued = queue_.enqueue( counted_raw_item{ item }, *self.producer_token_ );
         }
         if ( !queued ) [[ unlikely ]]
         {
@@ -2261,7 +2263,7 @@ bool shop::queue_raw( raw_item const item ) noexcept
         }
         return queued;
     }
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     return fire_and_forget( item );
 }
 
@@ -2276,11 +2278,11 @@ void shop::queue_ticket( spread_slot & slot ) noexcept
     if ( this_threads_shop == this )
     {
         auto & self{ pool_[ this_threads_worker ] };
-        std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.token_mutex_ };
-        queued = queue_.enqueue( spread_slot::entry{ &slot, true }, *self.token_ );
+        std::scoped_lock<thrd_lite::spin_lock> const token_lock{ self.producer_token_mutex_ };
+        queued = queue_.enqueue( spread_slot::entry{ &slot, true }, *self.producer_token_ );
     }
     else
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     {
         queued = queue_.enqueue( spread_slot::entry{ &slot, true } );
     }

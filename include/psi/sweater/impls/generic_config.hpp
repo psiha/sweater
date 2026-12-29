@@ -43,7 +43,7 @@
 // Now on EVERYWHERE (was Android-only): with sticky fire dispatch in place,
 // a BRIEF spin (see shop::worker_spin_count -- the runtime knob; the
 // Android-era 100k-nop count was the pathology, not spinning itself) lets a
-// worker catch the next back-to-back item/spread without a park+wake round
+// worker catch the next back-to-back item/spread without a sleep+wake round
 // trip. Measured on Apple Silicon @ 8 workers, sweater_shop_bench: small
 // counts (500-2000 nops) leave fire ops flat-to-better and improve the
 // back-to-back small-spread join ~30-40% (~5 vs ~8 us); large counts

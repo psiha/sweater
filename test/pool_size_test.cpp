@@ -129,7 +129,7 @@ TEST( PoolSize, AConstructorWithoutMemoryForItsQueueThrows )
     EXPECT_GT( failures, 0 );
     EXPECT_TRUE( test::wait_for( [ & ] { return threads_of_the_process() <= threads_before; } ) ) << threads_of_the_process() - threads_before << " threads are left";
 }
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // The shop has no threads then: a spread runs on its caller, what is fired is
 // refused, and the next call that can start them brings them back.
