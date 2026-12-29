@@ -5,11 +5,7 @@
 ///
 /// (c) Copyright Domagoj Saric 2016 - 2023.
 ///
-///  Use, modification and distribution are subject to the
-///  Boost Software License, Version 1.0. (See accompanying file
-///  LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-///
-///  See http://www.boost.org for most recent version.
+/// SPDX-License-Identifier: MIT
 ///
 ////////////////////////////////////////////////////////////////////////////////
 //------------------------------------------------------------------------------
@@ -19,6 +15,10 @@
 // Compile time configuration
 ////////////////////////////////////////////////////////////////////////////////
 
+// Whether the thread that calls a spread is counted among the threads of the
+// pool. It takes part in its spread either way. With true the pool has one
+// worker fewer than CPUs, and with false one for every CPU, so that the caller
+// is one thread more (for callers that spend most of their time elsewhere).
 #ifndef PSI_SWEATER_USE_CALLER_THREAD
 #   define PSI_SWEATER_USE_CALLER_THREAD true
 #endif // PSI_SWEATER_USE_CALLER_THREAD

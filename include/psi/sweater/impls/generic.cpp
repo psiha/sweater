@@ -5,11 +5,7 @@
 ///
 /// (c) Copyright Domagoj Saric 2016 - 2023.
 ///
-///  Use, modification and distribution are subject to the
-///  Boost Software License, Version 1.0. (See accompanying file
-///  LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-///
-///  See http://www.boost.org for most recent version.
+/// SPDX-License-Identifier: MIT
 ///
 ////////////////////////////////////////////////////////////////////////////////
 //------------------------------------------------------------------------------
@@ -1006,8 +1002,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
                 }
             };
 
-            // One-shot per-worker init hook (weak no-op unless a consumer
-            // overrides it — e.g. rama installs mimalloc's mi_thread_init).
+            // One-shot per-worker init hook (weak no-op unless a program
+            // overrides it, for example to call mimalloc's mi_thread_init()).
             events::worker_thread_init( worker_index );
 
             this_thread_is_worker( parent, worker_index );

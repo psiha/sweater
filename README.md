@@ -87,6 +87,11 @@ their generated code is the same as before the policy existed.
 | `generic_barrier`, the condition variable `semaphore` | no: built on `mutex` and `condition_variable` | no | no | no | no | no |
 | `promise`, `future`, `thread` | no: they hold pointers and handles of one process | no | no | no | no | no |
 
+`basic_futex_rw_mutex<process_shared>` is the lock to use in shared memory. The exception is
+macOS: its futex uses private system calls (`__ulock_wait()`, `__ulock_wake()`), which a
+future version of the system can change or remove. On Windows do not destroy a shared
+`futex_rw_mutex` while another process may still be inside a release of it.
+
 Timed waits: `basic_futex::wait_if_equal_for` (on every backend, private and
 shared) and `robust_mutex::try_lock_for`. Both measure the timeout on a
 monotonic clock (`robust_mutex` falls back to the realtime clock where the C
@@ -126,6 +131,25 @@ share them with other sessions, which needs `SeCreateGlobalPrivilege` in the
 creating process. The kernel objects get the default security of the process
 that creates them, so the processes that share an object run as one user.
 
+
+#### The number of threads
+
+A shop has as many threads as the process can use CPUs, the calling thread of a spread
+included: `thrd_lite::get_hardware_concurrency_max()`. That is the smallest of
+- the CPUs of the machine,
+- the CPUs that the process may run on (its affinity mask, `taskset`, a cpuset),
+- on Linux, its CPU quota (cgroup v1 or v2: `docker run --cpus`, a CPU limit in
+  Kubernetes, `CPUQuota=` in systemd), rounded to the nearest whole CPU and at least 1.
+
+It is read once, before the first shop starts its threads. `shop::set_max_allowed_threads()`
+changes the number for one shop of the generic pool. More than the number above is a mistake
+that debug builds stop at, also where the quota is what makes that number small.
+
+The quota is counted where the CMake option `PSI_SWEATER_DOCKER_LIMITS` is on: by default on
+Linux, not on Android. **For present users this is a change:** the option used to be a macro
+that was off, so a container with a quota of 2 CPUs on a machine with 64 got a pool for 64
+and now gets one for 2. Without a quota nothing changes. `-DPSI_SWEATER_DOCKER_LIMITS=OFF`
+brings the old number back.
 
 #### Processes that share the CPUs
 
@@ -263,8 +287,7 @@ Current test targets (`test/`, GoogleTest):
   used by separate processes (copies of the test executable) that map one segment
   at different addresses, including processes killed while they hold or wait.
 - `sweater_futex_rw_mutex_test` — `futex_rw_mutex`/`reader_preferring_futex_rw_mutex`
-  (bleeding-edge, `__ulock`-based on Apple — see that header's own design-doc comment on
-  why this isn't a production path there).
+  (on macOS they rest on private system calls, see the warning in the header).
 - `sweater_shop_stress_test` — `sweat_shop` dispatch/thread-pool adversarial coverage:
   a burst-enqueue test (fire-and-forget a batch of work, then confirm it all
   completes via `wait_until_idle()` before the shop goes out of scope — see the note

@@ -56,7 +56,7 @@ CPMAddPackage( "gh:psiha/config_ex#f7211b7ef9098714cd39bc983d61891421d143c8" ) #
 CPMAddPackage( "gh:psiha/err#b0755d7178bcf9013f0eac01762885176a4f3be5"       ) # fallible_result (start_long_task)
 
 # An aggregate Boost::boost INTERFACE target so sweater.cmake's `if ( TARGET
-# Boost::boost )` linkage resolves the same way it does inside the rama host.
+# Boost::boost )` linkage resolves the same way it does in a program with its own Boost::boost.
 if ( NOT TARGET Boost::boost )
     add_library( Boost::boost INTERFACE IMPORTED )
     target_link_libraries( Boost::boost INTERFACE

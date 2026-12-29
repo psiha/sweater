@@ -5,11 +5,7 @@
 ///
 /// (c) Copyright Domagoj Saric 2016 - 2023.
 ///
-///  Use, modification and distribution are subject to the
-///  Boost Software License, Version 1.0. (See accompanying file
-///  LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-///
-///  See http://www.boost.org for most recent version.
+/// SPDX-License-Identifier: MIT
 ///
 ////////////////////////////////////////////////////////////////////////////////
 //------------------------------------------------------------------------------
@@ -502,7 +498,9 @@ public:
     /// Changes how many threads work on a spread, its caller included. With 1,
     /// every spread runs on its caller alone and one worker runs what is fired;
     /// 0 counts as 1, and more than PSI_SWEATER_MAX_HARDWARE_CONCURRENCY as that
-    /// number, if it is set. Unless that is already their number, all workers are
+    /// number, if it is set. It must not be more than
+    /// thrd_lite::get_hardware_concurrency_max(), which a CPU quota makes smaller
+    /// on Linux. Unless that is already their number, all workers are
     /// stopped and new ones are started, without the priority and the CPUs that
     /// set_priority() and bind_worker() gave to the old ones.
     ///

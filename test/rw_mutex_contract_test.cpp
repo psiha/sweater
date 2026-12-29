@@ -676,8 +676,8 @@ TYPED_TEST_SUITE( FutexOnlyContract, FutexOnlyTypes, TypeNames );
 
 // Regression: futex's std::atomic base has a deleted copy ctor, which without
 // these types' own explicit copy/move ctors (mirroring rw_mutex's) would silently
-// delete the copy/move ctors of ANY type embedding one as a member (e.g. rama's
-// BitmapIndex on Apple) -- not a compile error at this point, just a quietly
+// delete the copy/move ctors of ANY type embedding one as a member
+// -- not a compile error at this point, just a quietly
 // non-copyable/non-movable enclosing type discovered far away at its own use site.
 TYPED_TEST( FutexOnlyContract, IsCopyableAndMovable )
 {
