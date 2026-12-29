@@ -32,7 +32,7 @@ namespace detail
 // Tells the CPU that this is a round of a spin.
 // ARM64EC also defines the x86-64 macros, so the ARM branches come first.
 // Arm gets yield: isb makes a spin step 20 to 27 times longer, and at the
-// same spin duration it brings no clear gain (see docs/platforms.md).
+// same spin duration it brings no clear gain.
 inline void cpu_relax() noexcept
 {
 #if defined( __aarch64__ ) || defined( __arm__ ) || ( defined( _M_ARM64EC ) && defined( __clang__ ) )
