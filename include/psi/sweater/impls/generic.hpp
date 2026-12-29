@@ -694,7 +694,9 @@ private:
     // a system call, signalling one that is awake is not. The queued work the
     // caller wants them for has to be queued before the call (see the idle
     // set). With a slot, each claimed worker is handed an invitation to the
-    // spread open in it, on its own queue, instead of a bare signal.
+    // spread open in it, on its own queue. Without one, it gets a bare signal
+    // and goes on to wake workers for the items that are still queued when it
+    // has taken one (see wake_for_queued_items() in generic.cpp).
     static constexpr hardware_concurrency_t no_worker{ static_cast<hardware_concurrency_t>( -1 ) };
     hardware_concurrency_t wake_idle( hardware_concurrency_t count, hardware_concurrency_t skip = no_worker, spread_slot * p_slot = nullptr ) noexcept;
 
@@ -753,6 +755,11 @@ private:
         // dispatch reads both together. (A bit of the idle set per item would
         // be a contended read-modify-write per item.)
         std::atomic<bool> executing_{ false };
+        // Set by wake_idle() when it wakes this worker for a queued item: when
+        // the worker has taken an item, it wakes others for those that are
+        // still queued (see wake_for_queued_items() in generic.cpp). It stays
+        // set in a worker that finds no item and sleeps again.
+        std::atomic<bool> wakes_more_{ false };
         alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
         std::optional<my_queue::producer_token_t>                                token_;
 #   ifdef __linux__
@@ -796,6 +803,11 @@ private:
     bool leave_idle           ( hardware_concurrency_t worker_index ) noexcept; // whether it was still in the set (not claimed)
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
     void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+    void begin_executing      ( hardware_concurrency_t worker_index ) noexcept;
+    // A worker that is about to run something wakes others for the items that
+    // are still queued: up to this many itself, which wake the rest.
+    static constexpr std::uint32_t wakes_per_worker{ 4 };
+    void wake_for_queued_items( hardware_concurrency_t worker_index ) noexcept;
 #   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     // A spread that asks for idle workers names its slot in open_spread_. A
     // worker that spins for work waits for a signal or for a new value there:

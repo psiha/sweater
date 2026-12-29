@@ -17,25 +17,85 @@ not the number of instructions on the submit path.
 
 ## The wakes
 
-An item must not stay queued behind a busy worker while other workers sleep. The
-pool ensures this with four mechanisms:
+A fired item must not stay queued behind a busy worker while other workers sleep.
+The pool ensures this with four mechanisms:
 
 1. The dispatch skips a worker that is running an item and picks an idle one.
 2. A thread that queues an item behind a busy worker wakes an idle worker.
-3. A worker that takes a token while another item waits behind it wakes an idle
-   worker.
+3. A worker that is about to run an item wakes idle workers for the items that are
+   still queued, one for each but at most four, if an item was queued on it before
+   it became busy or if it was woken by wake 2 or 3 itself. So each worker that is
+   woken this way wakes the next ones once it has taken an item, until the queue is
+   empty or no worker is idle. If a worker that was picked has started an item of
+   its own in the meantime, another one is woken instead. The same holds for
+   wake 2.
 4. A freshly woken worker passes the wake on along a binary tree over the worker
    indices while more than one item is in the shop.
 
-Wake 3 asks that the queue still holds an item, because the token may belong to
-the item that the worker is about to run. Wake 4 asks that more than one item is
-in the shop, because a woken worker that wakes more workers for a single item
-adds wakes, each of which wakes more in turn. A spread does not depend on this
-tree, because its invites carry a wake tree of their own (see `docs/spread.md`).
+Wake 3 asks that the queue still holds an item, because the item that was queued on
+the worker may be the one that it is about to run. It does not stop after one
+worker, because wake 4 does not reach every idle worker: a worker that is busy, or
+whose thread has not started yet, is not woken and passes nothing on, so the
+workers below it in the tree stay asleep.
+`ABurstFiredPastBusyWorkersRunsOnAllTheOthers` holds some workers and fires a burst
+for the rest: with a single wake 3 part of that burst waits until another item
+ends. Wake 4 asks that more than one item is in the shop, because a woken worker
+that wakes more workers for a single item adds wakes, each of which wakes more in
+turn. A spread does not depend on this tree, because its invites carry a wake
+tree of their own (see `docs/spread.md`).
 
-The measurements in this document were taken with the spread design that queued
-a spread's pieces on the workers and woke only the root of this tree, so their
-spread rows describe that design.
+A call that a worker queues with `submit_raw()`, and so a coroutine that awaits
+`schedule()` on a worker, is not a fired item in this sense. It goes to the queue
+of that worker without a signal, like a yield, and wakes nobody (see
+`docs/coroutines.md`): if a worker queues several and the first one takes long,
+the others wait until a worker that is awake looks for work. Such calls do not hold
+up fired items. A worker takes whichever item it finds first, so one that was woken
+for a fired item can take such a call instead. It then wakes another worker,
+because the fired item is still queued (`ItemsFiredPastQueuedRawCallsAllStart`).
+
+A wake is a system call, and it takes some 20 to 60 us until the woken worker
+runs. If the worker that has a burst woke a worker for every item of it, it would
+make all of these calls before it runs its own item, for workers that then find
+nothing: one worker runs a burst of 100 empty items in less time than the first
+wake takes. In a pool of 47 workers that was 47 calls for such a burst. With four
+wakes per worker it is over after about eight, and a burst of long items still gets
+the whole pool in a few steps.
+
+The workers that are woken do not divide the items among themselves: those that look
+at the queue at the same time read the same number of items, and each wakes up to
+four workers for it. So near its end a burst can wake more workers than it has items
+left. The table has the system calls that wake a worker, per burst fired at a
+sleeping pool (medians of 5 runs of 20 bursts; Intel Core Ultra 7 255H, WSL2 with 12
+threads, clang 23). "Before" is the pool with a wake 3 that wakes one worker and
+does not go on. "Two, no tree" wakes two workers per worker and has no wake 4.
+
+| burst       | 11 workers: before | the pool | two, no tree | 47 workers: before | the pool | two, no tree |
+|-------------|-------------------:|---------:|-------------:|-------------------:|---------:|-------------:|
+| 3 x 0 us    |                5.3 |      5.5 |          3.0 |                5.3 |      5.4 |          3.0 |
+| 10 x 0 us   |                7.0 |      7.5 |          3.1 |                9.1 |      7.7 |          3.0 |
+| 30 x 0 us   |                7.6 |      7.7 |          3.2 |                9.1 |      7.7 |          3.1 |
+| 100 x 0 us  |                8.5 |      8.6 |          3.2 |               10.6 |      8.4 |          3.2 |
+| 100 x 1 us  |               10.8 |     10.6 |          9.1 |               21.8 |     20.3 |          6.4 |
+| 10 x 20 us  |               10.3 |     10.9 |          9.1 |               15.9 |     16.1 |          6.9 |
+| 30 x 20 us  |               10.8 |     11.0 |         11.0 |               24.7 |     39.6 |         13.8 |
+| 100 x 20 us |               10.9 |     11.0 |         11.0 |               36.0 |     48.0 |         20.1 |
+
+The pool of 47 workers has about four times as many as the machine has threads.
+There the pool makes more wake calls for bursts of long items than before, because
+before part of its workers stayed asleep. Two wakes without the tree need the
+fewest calls, but a large pool then fills more slowly. The times of these variants
+have not been compared on a machine with as many threads as workers.
+
+Wake 3 counts all entries of the queue, and so also the tickets and invites of
+spreads. On the pool of 11 workers the wake calls and signals per spread differ from
+those before by no more than they do from run to run. On the pool of 47 workers,
+spreads made one right after the other cause 10 to 60% more wake calls and 20 to 60% more signals
+than before, and nested ones 20 to 50% fewer wake calls.
+
+The other measurements in this document were taken with a wake 3 that wakes one
+worker only, and with the spread design that queued a spread's pieces on the
+workers and woke only the root of this tree, so their spread rows describe that
+design.
 
 The tables show the effect of removing or narrowing each part on a stream of
 200 000 empty items on an Intel Xeon Platinum 8581C with 31 workers, under
@@ -74,11 +134,10 @@ EPYC 9B45.
 
 - **No wake tree.** It is the fastest variant for a stream of fired items, but a
   burst fired at a sleeping pool can land on one worker that was signalled and
-  has not woken yet, because its idle bit is still set. Only wake 3 then brings
-  other workers, one for each item that this worker starts, so a long first item
-  holds the rest back. `ABurstFiredAtASleepingPoolRunsOnSeveralWorkers`
-  fails without the tree. Replacing the tree needs another mechanism for such
-  bursts.
+  has not woken yet, because its idle bit is still set. The tree then brings the
+  first two workers before that worker has taken an item. Wake 3 brings the others
+  with or without the tree, so no item waits without it. The table above has a
+  variant without the tree.
 - **Wake 4 while more than one item is queued.** It makes a stream of fired items
   cheaper still, but it reads the depth of the queue on every wake, which slows
   spreads down. The next section has the numbers.

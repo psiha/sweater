@@ -13,7 +13,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -24,6 +26,35 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// The generic pool calls events::worker_thread_init() on each of its threads
+// before the thread looks for work. Where that is a weak symbol (see
+// generic.cpp) this overrides it, so that a test can delay the start of workers.
+// events::worker_sleep_end() is overridden to see which workers were woken.
+#if defined( PSI_SWEATER_HAS_WORKER_INIT_HOOK ) && defined( __GNUC__ )
+#   define SWEATER_TEST_HOOKS_WORKERS 1
+namespace delayed_start
+{
+    std::atomic<bool    > first       { false }; // worker 0 waits while this is set
+    std::atomic<unsigned> others_below{ 0     }; // and so do the other workers with an index below this
+} // namespace delayed_start
+namespace woken_workers { std::atomic<std::uint64_t> seen{ 0 }; } // a bit for each of the first 64 workers
+namespace psi::sweater::generic::events
+{
+    void worker_sleep_end( hardware_concurrency_t const worker_index ) noexcept
+    {
+        if ( worker_index < 64 )
+            woken_workers::seen.fetch_or( std::uint64_t{ 1 } << worker_index, std::memory_order_relaxed );
+    }
+    void worker_thread_init( hardware_concurrency_t const worker_index ) noexcept
+    {
+        while ( worker_index ? ( worker_index < delayed_start::others_below ) : delayed_start::first.load() )
+            std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
+    }
+} // namespace psi::sweater::generic::events
+#else
+#   define SWEATER_TEST_HOOKS_WORKERS 0
+#endif
 
 //------------------------------------------------------------------------------
 namespace psi::sweater
@@ -320,20 +351,23 @@ namespace
         // Fires one more blocking task, without waiting for it to start. Only a
         // task that was queued is counted (the destructor waits for each
         // counted one to finish); returns false if the shop did not take it.
-        [[ nodiscard ]] bool fire_one()
+        [[ nodiscard ]] bool fire_one() { return fire_one( []() noexcept {} ); }
+
+        // The same, and the task calls first() before it blocks.
+        template <typename First>
+        [[ nodiscard ]] bool fire_one( First first )
         {
-            auto const fired
-            {
-                fire_reporting( shop_, [ this ]() noexcept
-                {
-                    started_.fetch_add( 1, std::memory_order_release );
-                    released_.wait( false, std::memory_order_acquire );
-                    finished_.fetch_add( 1, std::memory_order_release );
-                } )
-            };
-            if ( fired )
-                ++fired_;
+            auto const fired{ fire_reporting( shop_, [ this, first ]() noexcept { block( first ); } ) };
+            fired_ += fired;
             return fired;
+        }
+
+        // The same with submit_raw() instead of fire_and_forget().
+        [[ nodiscard ]] bool submit_one_raw() noexcept
+        {
+            auto const queued{ shop_.submit_raw<&block_raw>( this ) };
+            fired_ += queued;
+            return queued;
         }
 
         // Returns the number of workers that were held; below count if one of
@@ -351,11 +385,24 @@ namespace
             return count;
         }
 
+        unsigned started() const noexcept { return started_.load( std::memory_order_acquire ); }
+
         void release() noexcept
         {
             released_.store( true, std::memory_order_release );
             released_.notify_all();
         }
+
+    private:
+        template <typename First>
+        void block( First const & first ) noexcept
+        {
+            started_.fetch_add( 1, std::memory_order_release );
+            first();
+            released_.wait( false, std::memory_order_acquire );
+            finished_.fetch_add( 1, std::memory_order_release );
+        }
+        static void block_raw( void * const p_this ) noexcept { static_cast<held_workers *>( p_this )->block( []() noexcept {} ); }
 
     private:
         shop &                shop_    ;
@@ -441,9 +488,7 @@ TEST( SweatShopStress, WorkFiredWhileEveryWorkerIsHeldIsAccepted )
 // by the fire calls. The worker that wakes up has to wake others for the items
 // queued behind the one it takes. Each item here waits until all items of its
 // burst have started, so a burst ends only if as many workers run it at once.
-// One round in twenty may miss: if the fire calls are delayed until the first
-// worker is awake, the generic pool wakes the others along a tree over the
-// worker indices, which in a pool of three workers can reach only two of them.
+// A few rounds may miss, because a busy machine can delay the wake of a worker.
 // A pool that loses the wake-up misses every round.
 TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
 {
@@ -491,6 +536,146 @@ TEST( SweatShopStress, ABurstFiredAtASleepingPoolRunsOnSeveralWorkers )
     // a busy machine delays the wake of one worker now and then.
     EXPECT_LE( missed, rounds / 4 ) << "of " << rounds << " bursts did not run on " << burst << " workers at once:" << misses;
 }
+
+#ifdef PSI_SWEATER_HAS_WORKER_INIT_HOOK // the generic pool
+// A burst with an item for each free worker, fired at a sleeping pool in which
+// some workers are busy. The pool wakes workers along a tree over their indices,
+// and a busy worker does not pass the wake on, so the tree alone does not reach
+// every free worker. All items block, so an item that waits behind another
+// one starts only if a worker is woken for it. The busy workers are the first
+// ones. With half of the pool busy, none of the others is above another one in
+// the tree, and in a pool of 11 or more workers there are more items than the
+// worker that has the burst wakes workers for, so that those have to go on.
+TEST( SweatShopStress, ABurstFiredPastBusyWorkersRunsOnAllTheOthers )
+{
+    shop work_shop;
+    auto const workers{ worker_threads( work_shop ) };
+    if ( workers < 5 )
+        GTEST_SKIP() << "needs at least 5 worker threads";
+    for ( auto const busy : { 2u, workers / 2 } )
+    {
+        for ( auto round{ 0u }; round < 10; ++round )
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // the pool falls asleep
+            held_workers held{ work_shop };
+            ASSERT_EQ( held.hold( busy ), busy ) << "of " << workers << " workers";
+            std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // and those woken along with the busy ones, too
+            for ( auto i{ busy }; i < workers; ++i )
+                ASSERT_TRUE( held.fire_one() );
+            ASSERT_TRUE( wait_for( [ & ] { return held.started() == workers; }, std::chrono::seconds{ 2 } ) )
+                << workers - held.started() << " of " << workers - busy << " items wait although as many workers are free, " << busy << " busy, round " << round;
+        }
+    }
+}
+
+// A call that a worker queues with submit_raw() wakes nobody. A worker that is
+// woken for a fired item takes any queued item, so it can take such a call
+// instead, and then has to wake another worker for the fired item. Here a busy
+// worker has queued raw calls, all items block, and there is a free worker for
+// each of them, so every fired item has to start.
+TEST( SweatShopStress, ItemsFiredPastQueuedRawCallsAllStart )
+{
+    constexpr unsigned raw_calls{ 3 };
+    constexpr unsigned burst    { 2 };
+
+    shop work_shop;
+    auto const workers{ worker_threads( work_shop ) };
+    if ( workers < 1 + raw_calls + burst )
+        GTEST_SKIP() << "needs at least " << 1 + raw_calls + burst << " worker threads";
+    auto const busy{ std::min( workers / 2, workers - raw_calls - burst ) };
+    for ( auto round{ 0u }; round < 30; ++round )
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the pool falls asleep
+        std::atomic<bool> queue_now{ false };
+        std::atomic<bool> queued   { false };
+
+        held_workers raw  { work_shop };
+        held_workers held { work_shop };
+        held_workers fired{ work_shop };
+        ASSERT_TRUE( held.fire_one( [ & ]() noexcept
+        {
+            queue_now.wait( false, std::memory_order_acquire );
+            for ( auto i{ 0u }; i < raw_calls; ++i )
+                EXPECT_TRUE( raw.submit_one_raw() );
+            queued.store( true, std::memory_order_release );
+        } ) );
+        EXPECT_TRUE( spin_for( [ & ] { return held.started() == 1; }, stress_deadline ) );
+        EXPECT_EQ( held.hold( busy - 1 ), busy - 1 ) << "of " << workers << " workers";
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // and those woken along with the busy ones, too
+        queue_now.store( true, std::memory_order_release );
+        queue_now.notify_one();
+        ASSERT_TRUE( spin_for( [ & ] { return queued.load( std::memory_order_acquire ); }, stress_deadline ) );
+        for ( auto i{ 0u }; i < burst; ++i )
+            ASSERT_TRUE( fired.fire_one() );
+        ASSERT_TRUE( wait_for( [ & ] { return fired.started() == burst; }, std::chrono::seconds{ 2 } ) )
+            << burst - fired.started() << " of " << burst << " fired items wait beside free workers, " << raw.started() << " of " << raw_calls << " raw calls started, round " << round;
+    }
+}
+#endif // the generic pool
+
+#if SWEATER_TEST_HOOKS_WORKERS
+// The threads of a new pool start one after the other, and a burst fired
+// meanwhile can land on a worker whose thread has not started yet. When it
+// starts, it has to wake a worker for each item behind the one it takes. Here
+// the burst goes to the first worker, only the last two are ready (and asleep),
+// and the thread start of the others lasts until the end of the test.
+TEST( SweatShopStress, ABurstFiredAtAWorkerThatHasNotStartedRunsOnSeveralWorkers )
+{
+    constexpr unsigned burst{ 3 }; // as many items as the pool queues on one worker before it looks for another
+    unsigned const workers{ [] { shop const probe_shop; return worker_threads( probe_shop ); }() };
+    if ( workers < burst )
+        GTEST_SKIP() << "needs at least " << burst << " worker threads";
+    struct all_start_on_exit { ~all_start_on_exit() { delayed_start::first = false; delayed_start::others_below = 0; } };
+    delayed_start::first        = true;
+    delayed_start::others_below = workers - ( burst - 1 );
+    shop work_shop;
+    held_workers held{ work_shop };
+    all_start_on_exit const guard{};
+    std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); // the last two fall asleep
+    for ( auto i{ 0u }; i < burst; ++i )
+        ASSERT_TRUE( held.fire_one() );
+    delayed_start::first = false;
+    EXPECT_TRUE( wait_for( [ & ] { return held.started() == burst; }, std::chrono::seconds{ 2 } ) )
+        << burst - held.started() << " of " << burst << " items wait although as many workers are asleep";
+}
+
+// A burst of empty items is over at about the time when the first of the workers
+// that are woken for it is awake. So the worker that has the burst wakes a few
+// workers, and those wake others only if there still is something to do. Some
+// rounds may wake the whole pool: on a busy machine the worker that has the burst
+// can lose its CPU. A pool that wakes a worker for each item, whether or not it
+// still waits, does so in nearly every round. ThreadSanitizer makes the items so
+// slow that the burst often lasts until all workers are awake: with it the test
+// looks for data races only.
+TEST( SweatShopStress, ABurstOfEmptyItemsDoesNotWakeTheWholePool )
+{
+    constexpr unsigned rounds{ 20 };
+    std::atomic<unsigned> done{ 0 }; // outlives the shop (see above)
+    shop work_shop;
+    auto const workers{ worker_threads( work_shop ) };
+    if ( ( workers < 10 ) || ( workers > 64 ) )
+        GTEST_SKIP() << "needs 10 to 64 worker threads";
+    auto const  burst   { 2 * workers };
+    unsigned    woke_all{ 0           };
+    std::string woken;
+    for ( auto round{ 1u }; round <= rounds; ++round )
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the pool falls asleep
+        woken_workers::seen.store( 0, std::memory_order_relaxed );
+        for ( auto i{ 0u }; i < burst; ++i )
+            work_shop.fire_and_forget( [ & ]() noexcept { done.fetch_add( 1, std::memory_order_release ); } );
+        ASSERT_TRUE( spin_for( [ & ] { return done.load( std::memory_order_acquire ) == round * burst; }, stress_deadline ) ) << "round " << round;
+        std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // all that were woken are awake
+        auto const count{ static_cast<unsigned>( std::popcount( woken_workers::seen.load( std::memory_order_relaxed ) ) ) };
+        woke_all += ( count == workers );
+        woken    += ' ' + std::to_string( count );
+    }
+    if ( !test::thread_sanitizer )
+    {
+        EXPECT_LE( woke_all, rounds * 3 / 4 ) << "of " << rounds << " bursts woke all " << workers << " workers; woken:" << woken;
+    }
+}
+#endif // SWEATER_TEST_HOOKS_WORKERS
 
 // The same cases with the whole process on one CPU, where the pool is sized
 // for a parallelism of one.

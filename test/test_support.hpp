@@ -23,6 +23,17 @@ namespace psi::sweater::test
 // timeout of ctest.
 inline constexpr std::chrono::seconds patience{ 30 };
 
+// Whether the test runs under ThreadSanitizer, which makes everything many times
+// slower: a check of how the work happens to be divided between the threads then
+// says nothing about the pool.
+#if defined( __SANITIZE_THREAD__ )
+inline constexpr bool thread_sanitizer{ true };
+#elif defined( __has_feature )
+inline constexpr bool thread_sanitizer{ __has_feature( thread_sanitizer ) };
+#else
+inline constexpr bool thread_sanitizer{ false };
+#endif
+
 // Polls `predicate`, sleeping between the polls. False if it did not hold by
 // the deadline.
 template <typename Predicate>

@@ -60,10 +60,10 @@ void semaphore::signal( hardware_concurrency_t const count ) noexcept
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
     PSI_SEMA_COUNT( sema_signals );
     auto const old_value{ value_.fetch_add( count, std::memory_order_release ) };
-    if ( old_value > 0 )
+    if ( old_value >= 0 )
     {
-        // waiters_ need not be zero: for tiny work a waiter can appear after the
-        // fetch_add.
+        // Nobody was in debt, so nobody is released. waiters_ need not be zero:
+        // for tiny work a waiter can appear after the fetch_add.
         return;
     }
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
