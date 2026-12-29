@@ -125,13 +125,13 @@ namespace
             ASSERT_EQ( hit.load(), 1u );
     }
 
-    // The awaiting thread's piece waits until another thread has one, and that
+    // The awaiting thread's chunk waits until another thread has one, and that
     // one waits until the awaiting thread is out of the coroutine: this ends
     // only if the awaiting thread does not wait for the spread.
     struct held_spread
     {
         std::thread::id            awaiting_thread{ std::this_thread::get_id() };
-        std::atomic<bool>          helper_inside{ false };
+        std::atomic<bool>          worker_inside{ false };
         std::atomic<bool>          caller_left  { false };
         std::atomic<std::uint32_t> remaining    { 1 };
     };
@@ -143,12 +143,12 @@ namespace
         {
             if ( std::this_thread::get_id() == held.awaiting_thread )
             {
-                held.helper_inside.wait( false );
+                held.worker_inside.wait( false );
             }
             else
             {
-                held.helper_inside.store( true );
-                held.helper_inside.notify_all();
+                held.worker_inside.store( true );
+                held.worker_inside.notify_all();
                 held.caller_left.wait( false );
             }
         } );
@@ -435,7 +435,7 @@ TYPED_TEST( ShopCoroutines, SpreadAsyncDoesNotHoldTheAwaitingThread )
     wait_for_zero( probe.calls );
     held_spread held;
     await_held_spread( shop, held );
-    EXPECT_EQ( held.remaining.load(), 1u ) << "the other thread is still inside its piece";
+    EXPECT_EQ( held.remaining.load(), 1u ) << "the other thread is still inside its chunk";
     held.caller_left.store( true );
     held.caller_left.notify_all();
     wait_for_zero( held.remaining );

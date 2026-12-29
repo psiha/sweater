@@ -102,10 +102,10 @@ namespace psi::sweater::apple
 // Stateless: fire_and_forget/dispatch/spread_the_sweat all submit to GCD's
 // shared, process-wide global dispatch queue -- there is no per-instance
 // worker thread here for the destructor to join. Destroying a shop does NOT
-// wait for its already-submitted work to finish (unlike the generic/Linux
-// backend, whose worker-thread pool happens to drain to empty before honoring
-// shutdown). Use wait_until_idle() to know fire_and_forget work has actually
-// completed -- do not rely on end-of-scope/destruction for this.
+// wait for its already-submitted work to finish (unlike the generic
+// implementation, whose worker-thread pool happens to drain to empty before
+// honoring shutdown). Use wait_until_idle() to know fire_and_forget work has
+// actually completed -- do not rely on end-of-scope/destruction for this.
 class shop : public with_counted_awaitables<shop>
 {
 public:
@@ -127,7 +127,7 @@ public:
     }
 
     template <typename F>
-    static std::true_type spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count: unused, the platform pool chooses its own split*/ = 1 ) noexcept
+    static std::true_type spread_the_sweat( iterations_t const iterations, F && work, iterations_t /*parallelizable_iterations_count: unused, the system's pool chooses its own split*/ = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
 

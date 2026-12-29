@@ -57,7 +57,8 @@ using ro_lock = basic_ro_lock<rw_mutex>;
 // writer_preferring_rw_mutex: rw_mutex's default ctor already IS writer-preferring
 // (unchanged, pre-existing name and behaviour) -- this alias exists purely so callers
 // that want to name the preference explicitly (symmetric with reader_preferring_rw_mutex,
-// rrw_mutex.hpp) can, without a second type to keep in sync with the first.
+// rrw_mutex.hpp) can, without a second type to keep in sync with the first. On Windows
+// the preference is no guarantee to a writer, see rw_preference.hpp.
 using writer_preferring_rw_mutex = rw_mutex;
 
 

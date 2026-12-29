@@ -18,12 +18,12 @@
 ///                 every leaf counted so that a lost or repeated iteration is an
 ///                 ERROR line.
 ///   after_spreads bursts of small spreads on an idle pool, then one fired item:
-///                 the queue entries a spread leaves behind (invitations to help
-///                 that nobody took before the caller finished) show up as the
+///                 the queue entries a spread leaves behind (invites that
+///                 nobody took before the caller finished) show up as the
 ///                 latency of that item and as the peak of number_of_items();
 ///                 the time of the burst, and from its start to the start of
 ///                 the fired item, show what the burst itself cost.
-///   busy          every participant is held by a spread whose parts block; one
+///   busy          every participant is held by a spread whose chunks block; one
 ///                 (and then four concurrent) external threads spread meanwhile.
 ///                 Reports the spread latency while held, the peak number of
 ///                 stale entries, and the latency/completion of work fired
@@ -37,19 +37,19 @@
 ///   work          W1: as many iterations as participants, 20 us each; W2: 1024
 ///                 iterations of 1 us: spreads of real work.
 ///   ramp          W3: one spread of 50 us, 200 us, 1 ms and 10 ms in all, as
-///                 many iterations as participants: how fast helpers arrive.
+///                 many iterations as participants: how fast workers arrive.
 ///                 The work and ramp rows run twice, on a pool whose workers
 ///                 still spin after the previous repetition (pool=spinning: a
 ///                 loop that spreads again and again) and on one whose workers
-///                 have gone to sleep (pool=parked, --settle-us before each
-///                 repetition: how fast helpers arrive at a sleeping pool).
+///                 have gone to sleep (pool=sleeping, --settle-us before each
+///                 repetition: how fast workers arrive at a sleeping pool).
 ///   nested_work   N4: depth 2, fan-out = participants, 20 us leaves; N5: depth
 ///                 3, fan-out 8, 100 us leaves; N6: an outer spread of 4, each
 ///                 an inner one of 256 x 20 us (the outer one narrower than the
 ///                 pool: the inner ones must use the rest).
 ///   after_short   B2: a 10 us spread, then at once a 10 ms one: what an earlier
-///                 spread leaves behind must not cost the next one its helpers.
-///                 Each repetition starts on a parked pool (--settle-us), so
+///                 spread leaves behind must not cost the next one its workers.
+///                 Each repetition starts on a sleeping pool (--settle-us), so
 ///                 that the row does not depend on the scenario run before it.
 ///   freed         B3: every thread of the pool held for 5 ms while a 100 ms
 ///                 spread starts: workers that become free must join it.
@@ -58,7 +58,7 @@
 ///                 the time of each spread, the spreads completed per ms by
 ///                 all callers together, and the threads that ran each one;
 ///                 the CPU time of the process per spread, how long the callers
-///                 waited for their helpers after their own last piece (mean,
+///                 waited for the workers after their own last chunk (mean,
 ///                 and per 1000 spreads how often for more than 50 us, where
 ///                 the shop's events can be overridden), and how long a caller
 ///                 was off its core: the spreads that ran alone, and the share
@@ -88,7 +88,7 @@
 /// iteration: mean, p10, min) and when the 2nd, the half-th and the last of
 /// them ran their first iteration (ns after the call, p50/p99/max), and, where
 /// the shop's events can be overridden, how long the caller waited for its
-/// helpers after its own last piece (caller_join_ns).
+/// workers after its own last chunk (caller_join_ns).
 /// Work is spin_work() calibrated at start-up to the stated ns per iteration.
 /// The speedup columns divide that nominal one-thread time of the work by the
 /// measured time. The work is a dependent multiply chain, which both hardware
@@ -110,14 +110,14 @@
 ///   --reps-scale=F multiplies every repetition count
 ///   --seed=S       the order of the scenarios (shuffled; printed in the header)
 ///   --background-load=N  N threads spinning at the default priority (also in a
-///                  run started under SCHED_FIFO) for the whole run: the arm in
-///                  which preemption shows (run the other arm under SCHED_FIFO,
-///                  e.g. chrt -f 50)
-///   --settle-us=N  how long the parked rows sleep before each repetition so
-///                  that the workers go to sleep (default 3000)
+///                  run started under SCHED_FIFO) for the whole run: the
+///                  variant in which preemption shows (run the other variant
+///                  under SCHED_FIFO, e.g. chrt -f 50)
+///   --settle-us=N  how long the rows with a sleeping pool wait before each
+///                  repetition so that the workers go to sleep (default 3000)
 ///   --caller-spin=N  shop::caller_spin_count before the run (where the
 ///                  revision has it): how long a caller that is not a worker
-///                  spins for its helpers
+///                  spins for the workers
 /// For an A/B: build both revisions with the same compiler and flags (copy this
 /// file and its block in test/CMakeLists.txt onto each), run them alternately on
 /// the same quiet machine, compare medians (p50) first, and count a difference
@@ -127,7 +127,7 @@
 /// the revisions and give every revision of a round the same --seed.
 /// Measure both with SCHED_FIFO and with --background-load: a SCHED_FIFO thread
 /// is never preempted, so only the background load shows what a caller loses
-/// when a thread that holds a part of its spread is taken off its core.
+/// when a thread that holds a chunk of its spread is taken off its core.
 /// Under SCHED_FIFO with more spinning threads than cores, the thread that runs
 /// the harness itself can wait for a core behind spreading threads that never
 /// sleep (fire_busy, whose spreaders only yield between spreads), so a run can
@@ -180,15 +180,15 @@
 #   define SWEATER_BENCH_REVISION "unknown"
 #endif
 // Set by test/CMakeLists.txt from the library sources (older revisions lack
-// them): 0 = a spread queues its parts on workers and waits on a barrier,
+// them): 0 = a spread queues its chunks on workers and waits on a barrier,
 // 1 = like 0 while workers are free; a spread from a busy pool shares its
-// iterations through a heap object and queues pointer-only invitations,
-// 2 = every spread's iterations are claimed piece by piece that way,
-// 3 = the state is on the caller's stack, invitations name its slot,
+// iterations through a heap object and queues pointer-only invites,
+// 2 = every spread's iterations are claimed chunk by chunk that way,
+// 3 = the state is on the caller's stack, invites name its slot,
 // 4 = one queue entry per spread, put back while it can use workers,
 // 5 = workers look for spreads on a board of the active ones,
 // 6 = state on the caller's stack, one ticket per slot, invites for idle workers,
-// 7 = 6, and a nested spread leaves the sleepers to the spread around it.
+// 7 = 6, and a nested spread leaves the sleepers to the enclosing spread.
 #ifndef SWEATER_BENCH_SPREAD_MECHANISM
 #   define SWEATER_BENCH_SPREAD_MECHANISM 0
 #endif
@@ -399,7 +399,7 @@ namespace
         return n > 0 ? static_cast<std::uint32_t>( n ) : 0;
     }
 
-    // Waits for the shop to report no items (stale invitations discarded,
+    // Waits for the shop to report no items (stale invites discarded,
     // fired items done); returns how long it took, or a negative value on timeout.
     double drain_ns( shop_t const & shop, clk::duration const limit = std::chrono::seconds{ 2 } )
     {
@@ -497,7 +497,7 @@ namespace
         // A counter per thread (one cache line each): an add to one shared
         // counter costs more than a 35 ns leaf as soon as a few threads run
         // leaves at once, and the row would time that counter instead of the
-        // spreads. A piece can be a single leaf, so counting per piece does
+        // spreads. A chunk can be a single leaf, so counting per chunk does
         // not help.
         struct alignas( 64 ) leaf_count { std::atomic<std::uint64_t> n{ 0 }; };
         static constexpr unsigned counters{ 256 };
@@ -506,7 +506,7 @@ namespace
         unsigned                        fanout;
         std::unique_ptr<leaf_count[]>   leaf_counts{ std::make_unique<leaf_count[]>( counters ) };
         // Every spread adds one: apart from the members above, which every
-        // piece reads.
+        // chunk reads.
         alignas( 64 ) std::atomic<std::uint64_t> spreads{ 0 };
 
         static unsigned counter_of_this_thread() noexcept
@@ -609,7 +609,7 @@ namespace
                 wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 100 } );
             }
             // The latency of the fired item alone favours a revision whose
-            // spreads return later: their helpers have had more time to take
+            // spreads return later: their workers have had more time to take
             // what the spreads left queued. The burst and the time from its
             // start to the fired item's start show the whole.
             std::println( "after_spreads [burst={} iterations={} rounds={}] fire_{} stale_peak={} stale_mean={:.2f} burst_{} burst_and_fire_{}",
@@ -651,7 +651,7 @@ namespace
                     } );
                 } };
                 if ( !wait_until( [&] { return started.load( std::memory_order_acquire ) == participants; }, std::chrono::milliseconds{ 500 } ) )
-                    ++short_holds; // the mechanism did not give every part its own thread: measured with what it got
+                    ++short_holds; // the mechanism did not give every chunk its own thread: measured with what it got
                 auto const baseline{ items( shop ) };
 
                 // The cap: a revision whose spread waits for a busy worker would otherwise wait forever.
@@ -680,7 +680,8 @@ namespace
                 std::atomic<bool    > go   { false };
                 std::uint64_t a0;
                 {
-                    // Started and parked first: the allocation window covers only the spreads.
+                    // Started and waiting first: the allocation window covers
+                    // only the spreads.
                     std::vector<std::thread> threads;
                     threads.reserve( spreaders );
                     for ( unsigned s{ 0 }; s < spreaders; ++s )
@@ -1006,7 +1007,7 @@ namespace
     //--------------------------------------------------------------------------
     // work (W1, W2): spreads of real work
     //--------------------------------------------------------------------------
-    enum class pool_state { spinning, parked };
+    enum class pool_state { spinning, sleeping };
 
     void bench_work_row( shop_t & shop, options const & opt, char const * const id, iterations_t const iterations, double const ns_per_iteration, std::uint32_t const reps_wanted, pool_state const state )
     {
@@ -1023,8 +1024,9 @@ namespace
         events_seen.join_ns.clear(); events_seen.join_ns.reserve( reps );
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
-            // A settle time lets the workers park: the spread then starts on a sleeping pool.
-            if ( state == pool_state::parked ) std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } );
+            // A settle time lets the workers fall asleep: the spread then
+            // starts on a sleeping pool.
+            if ( state == pool_state::sleeping ) std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } );
             events_seen.time_joins.store( true, std::memory_order_relaxed );
             t.push_back( timed_spread( shop, *a, allocs, iterations, body ) );
             events_seen.time_joins.store( false, std::memory_order_relaxed );
@@ -1033,7 +1035,7 @@ namespace
         auto const serial{ ns_per_iteration * iterations };
         auto const s{ summarize( t ) };
         std::println( "work [{} iterations={} ns_per_iteration={:.0f} reps={} pool={}] {} speedup_p50={:.2f} {} allocs_per_spread={:.3f} {}",
-            id, iterations, ns_per_iteration, reps, ( state == pool_state::parked ) ? std::format( "parked settle_us={}", opt.settle_us ) : std::string{ "spinning" },
+            id, iterations, ns_per_iteration, reps, ( state == pool_state::sleeping ) ? std::format( "sleeping settle_us={}", opt.settle_us ) : std::string{ "spinning" },
             fmt_summary( "ns", s ), serial / s.p50, p.format(), static_cast<double>( allocs ) / reps,
             fmt_summary( "caller_join_ns", summarize( events_seen.join_ns ) ) );
     }
@@ -1041,7 +1043,7 @@ namespace
     void bench_work( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
-        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+        for ( auto const state : { pool_state::spinning, pool_state::sleeping } )
         {
             bench_work_row( shop, opt, "W1", participants, 20'000, 300, state );
             bench_work_row( shop, opt, "W2", 1024        ,  1'000, 300, state );
@@ -1049,12 +1051,12 @@ namespace
     }
 
     // ramp (W3): one spread of a given total length, as many iterations as
-    // there are participants: how fast the helpers arrive.
+    // there are participants: how fast the workers arrive.
     void bench_ramp( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
         struct { char const * id; double total_ns; std::uint32_t reps; } const cases[]{ { "W3_50us", 50e3, 400 }, { "W3_200us", 200e3, 300 }, { "W3_1ms", 1e6, 200 }, { "W3_10ms", 10e6, 40 } };
-        for ( auto const state : { pool_state::spinning, pool_state::parked } )
+        for ( auto const state : { pool_state::spinning, pool_state::sleeping } )
             for ( auto const c : cases )
                 bench_work_row( shop, opt, c.id, participants, c.total_ns / participants, c.reps, state );
     }
@@ -1137,7 +1139,7 @@ namespace
     //   gather one dependent read per line from a table as large as the array,
     //          at a pseudo-random place: the memory latency decides.
     // Each row reports the pass time, who took part and when the last of them
-    // arrived, and how long the caller waited for its helpers.
+    // arrived, and how long the caller waited for the workers.
     //--------------------------------------------------------------------------
     enum class kernel : std::uint8_t { chain, stream, gather };
 
@@ -1420,7 +1422,7 @@ namespace
         for ( std::uint32_t r{ 0 }; r < reps; ++r )
         {
             wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 20 } );
-            std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } ); // the workers park
+            std::this_thread::sleep_for( std::chrono::microseconds{ opt.settle_us } ); // the workers fall asleep
             auto const a0{ allocations() };
             shop.spread_the_sweat( participants, [short_rounds]( iterations_t const b, iterations_t const e ) noexcept { for ( auto i{ b }; i < e; ++i ) spin_work( short_rounds ); } );
             allocs += allocations() - a0;
@@ -1428,7 +1430,7 @@ namespace
             p.add( a->collect( participants / 2 ) );
         }
         auto const s{ summarize( t ) };
-        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={} pool=parked settle_us={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
+        std::println( "after_short [B2 iterations={} first_ns=10000 second_ns=10000000 reps={} pool=sleeping settle_us={}] second_{} speedup_p50={:.2f} {} allocs_per_spread={:.3f}",
             participants, reps, opt.settle_us, fmt_summary( "ns", s ), 10e6 / s.p50, p.format(), static_cast<double>( allocs ) / ( 2.0 * reps ) );
     }
 
@@ -1555,7 +1557,7 @@ namespace
         std::uint64_t         const id   { next_id.fetch_add( 1, std::memory_order_relaxed ) };
         std::atomic<unsigned>       count{ 0 };
 
-        // Counts each thread once per spread (a thread that runs pieces of
+        // Counts each thread once per spread (a thread that runs chunks of
         // two spreads in turn and returns to this one counts twice: rare).
         void note() noexcept
         {
@@ -1727,7 +1729,7 @@ namespace
 
     //--------------------------------------------------------------------------
     // Background load: threads that spin at the default priority for the
-    // whole run (the arm in which preemption tails show)
+    // whole run (the variant in which preemption tails show)
     //--------------------------------------------------------------------------
     // A new thread inherits SCHED_FIFO from its creator, and as many such
     // threads as CPUs would never let the run proceed.
@@ -1801,7 +1803,7 @@ int main( int const argc, char const * const * const argv )
     calibrate();
     background_load const load{ opt.background };
 
-    constexpr char const * mechanisms[]{ "barrier-parts", "parts-or-shared-when-busy", "shared-spread", "stack-slots-invitations", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
+    constexpr char const * mechanisms[]{ "barrier-chunks", "chunks-or-shared-when-busy", "shared-spread", "stack-slots-invites", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
     std::println( "sweater_spread_bench revision={} mechanism={} participants={} hardware_threads={} quick={} seed={} background_load={} spin_ns_per_round={:.4f} spin_20us_measured_ns={:.0f} events={} semaphore_counts={}",
         SWEATER_BENCH_REVISION, mechanisms[ SWEATER_BENCH_SPREAD_MECHANISM ], participants, std::thread::hardware_concurrency(), opt.quick, opt.seed, opt.background, g_ns_per_round, check_20us(), events_seen.available, bool{ SWEATER_BENCH_SLEEPS } );
 

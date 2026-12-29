@@ -73,8 +73,8 @@ public:
     ///
     /// The caller participates: it runs the tail chunk inline, then steals
     /// back and runs inline every chunk the pool has not picked up (claims
-    /// are serialized against the queuer by a per-spread spin lock: not yet
-    /// queued chunks are claimed outright, already queued ones via
+    /// are serialized against the loop thread by a per-spread spin lock: not
+    /// yet queued chunks are claimed outright, already queued ones via
     /// `uv_cancel`, which succeeds only for work still sitting in the pool
     /// queue — so each chunk executes exactly once, here or on a worker).
     /// This guarantees forward progress even when called from a pool worker
@@ -262,7 +262,7 @@ public:
     /// thread reaches the pool through the loop: the loop has to be running.
     /// A call made by work that fire_and_forget(), fire_with_after() or
     /// submit_raw() put on the pool is picked up when that work ends, and a call
-    /// made by a piece of a spread_the_sweat() of the loop thread is picked up
+    /// made by a chunk of a spread_the_sweat() of the loop thread is picked up
     /// when the spread returns. A call from any other thread needs a loop that
     /// something else keeps alive, because the handle that wakes it does not.
     ///

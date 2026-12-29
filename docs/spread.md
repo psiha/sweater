@@ -222,7 +222,7 @@ bodies, where only differences with disjoint ranges count.
 - **Bulk enqueue of the invitations.** With a ticket and invites there is nothing
   left to enqueue in bulk.
 - **No wake tree for fired items.** The invites form a tree of their own. The tree
-  of `propagate_spread_wake()` serves bursts of fired items, which get their
+  of `propagate_wake()` serves bursts of fired items, which get their
   workers sooner with it (see `docs/fire-path.md`).
 - **A wider invite fan-out at the start of a spread** has not been measured.
 - **No invite while any invite to the slot is still queued**, whether or not the
@@ -374,7 +374,7 @@ measured the same way:
   time, while the shared limit made the heap object run the whole spread in one
   call. A caller that finds no idle worker now doubles its claims while nobody has
   joined, as long as its first piece took less than 5 us (see
-  `stack_spread::run_pieces()`): 3.16 -> 2.14 us on Intel (parts per worker 1.86),
+  `stack_spread::run_chunks()`): 3.16 -> 2.14 us on Intel (parts per worker 1.86),
   default scheduling, 12 rounds. On AMD it stays 2.8 -> 3.1 us (2.2 us): the
   owned pieces cost the caller more claims there, and the row also moves by up to
   25% between builds that differ only in code this row does not run. Without the
@@ -392,7 +392,7 @@ measured the same way:
   scheduling it completed 7 to 10% fewer spreads per ms than the parts per worker
   and used 12% more CPU time per spread, because the callers spun for their helpers
   for 13 to 40 ms (`caller_spin_count` on x86). With the rule of
-  `shop::join_spin()` it completes as many: 48.3 against 48.0 (AMD) and 47.4
+  `shop::wait_spin()` it completes as many: 48.3 against 48.0 (AMD) and 47.4
   against 47.4 (Intel) with 80 callers, and 46.3 against 44.0 before the rule (AMD)
   with 12.
   On macOS the 99th percentile with 80 callers stays about twice that of the parts

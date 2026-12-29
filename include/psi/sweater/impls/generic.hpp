@@ -100,8 +100,8 @@ private:
     // http://www.1024cores.net/home/lock-free-algorithms/eventcounts
     // https://github.com/facebook/folly/blob/master/folly/experimental/EventCount.h
 
-    // A piece of a spread: its participants run the pieces they claim
-    // synchronously and know when they are done, so a piece arrives nowhere
+    // A chunk of a spread: its participants run the chunks they claim
+    // synchronously and know when they are done, so a chunk arrives nowhere
     // (see spread_slot in generic.cpp).
     struct spread_work_base
     {
@@ -147,9 +147,9 @@ private:
 
     using spread_work_template_t = psi::functionoid::callable<void(), spread_worker_template_traits>;
 
-    // The piece of a spread that calls work( start, end ).
+    // What a spread runs for each of its chunks: a call of work( start, end ).
     template <typename Work>
-    static spread_work_template_t make_piece( Work & work ) noexcept
+    static spread_work_template_t make_work( Work & work ) noexcept
     {
         struct spread_wrapper : spread_work_base
         {
@@ -166,7 +166,7 @@ private:
         }; // struct spread_wrapper
         static_assert( std::is_standard_layout_v<spread_wrapper> ); // required for correctness of work_t::target_as() usage
         auto const p_work{ static_cast<void const *>( std::addressof( work ) ) };
-        // The range is filled in when the piece is claimed (spread_work).
+        // The range is filled in when the chunk is claimed (spread_work).
 #   ifndef BOOST_MSVC // 16.7 ICE
         BOOST_ASSERT(( spread_work_template_t{ spread_wrapper{ { .p_work = p_work, .start_iteration = 0, .end_iteration = 0 } } }.target_as<spread_work_base>().p_work == p_work ));
 #   endif // BOOST_MSVC
@@ -199,7 +199,7 @@ public:
     bool spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t const parallelizable_iterations_count = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
-        return spread_work( make_piece( work ), iterations, std::max<iterations_t>( 1, parallelizable_iterations_count ) );
+        return spread_work( make_work( work ), iterations, std::max<iterations_t>( 1, parallelizable_iterations_count ) );
     }
 
     template <typename F> class spread_awaiter;
@@ -207,13 +207,13 @@ public:
     /// The awaitable form of spread_the_sweat(), for a coroutine:
     /// `co_await shop.spread_async( iterations, work )` runs the iterations as
     /// spread_the_sweat() does and resumes the coroutine once all of them are
-    /// done. The awaiting thread runs pieces of the spread like any caller, but
-    /// it does not wait for its helpers: once it has no pieces left the
-    /// coroutine suspends, and the helper that leaves the spread last resumes
+    /// done. The awaiting thread runs chunks of the spread like any caller, but
+    /// it does not wait for the other workers: once it has no chunks left the
+    /// coroutine suspends, and the worker that leaves the spread last resumes
     /// it on its own thread, inline. The state of the spread lives in the
     /// awaiter, that is in the coroutine's frame, so nothing is allocated, and
     /// a coroutine on one of the pool's workers frees that worker while it
-    /// waits: spreads awaited from inside the pieces of other spreads never
+    /// waits: spreads awaited from inside the chunks of other spreads never
     /// hold a thread. <VAR>work</VAR> is kept by reference when it is an
     /// lvalue and moved into the awaiter otherwise.
     /// \note After the co_await the coroutine may run on another thread (see
@@ -238,7 +238,7 @@ public:
     /// std::monostate for a child that returns nothing, or nothing when no
     /// child returns a value. It is spread_async() over the children, one
     /// iteration each: the awaiting thread runs children like any caller, the
-    /// helper that returns from the last child resumes the coroutine, and the
+    /// worker that returns from the last child resumes the coroutine, and the
     /// state, including the results, lives in the awaiter, so nothing is
     /// allocated. A throw from a child does not stop the others: every child
     /// runs, and when all of them have returned the co_await rethrows the first
@@ -549,26 +549,26 @@ private:
     void perform_caller_work
     (
         iterations_t                   iterations,
-        spread_work_template_t const & work_part_template
+        spread_work_template_t const & work_template
     ) noexcept;
 
     bool spread_work
     (
-        spread_work_template_t work_part_template,
+        spread_work_template_t work_template,
         iterations_t           iterations,
         iterations_t           parallelizable_iterations_count
     ) noexcept;
 
-    // The state of a spread, whose iterations are claimed piece by piece by the
+    // The state of a spread, whose iterations are claimed chunk by chunk by the
     // caller and the workers that turn up: it lives on the caller's stack
     // (see stack_spread in generic.cpp), and the workers get to it only
     // through one of the shop's slots (spread_slot).
     struct stack_spread;
     struct spread_slot;
 
-    bool spread_with_helpers
+    bool spread_with_workers
     (
-        spread_work_template_t const & work_part_template,
+        spread_work_template_t const & work_template,
         iterations_t                   iterations,
         iterations_t                   parallelizable_iterations_count,
         bool                           caller_is_worker
@@ -580,7 +580,7 @@ private:
     struct spread_setup { spread_slot * p_slot; hardware_concurrency_t workers; };
     inline spread_setup set_up_spread
     (
-        spread_work_template_t const & work_part_template,
+        spread_work_template_t const & work_template,
         iterations_t                   iterations,
         iterations_t                   parallelizable_iterations_count,
         bool                           caller_is_worker,
@@ -598,9 +598,9 @@ private:
     std::uint32_t spinning_workers() const noexcept;
 #endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    // A waiting caller runs pieces of spreads nested in its own (generic.cpp).
+    // A waiting caller runs chunks of spreads nested in its own (generic.cpp).
     bool leapfrog( spread_slot const & waiting ) noexcept;
-#endif // EWS
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
     // An awaited spread (spread_async()): its state lives in the awaiter, in
     // the frame of the awaiting coroutine. The spread itself (a stack_spread)
@@ -616,25 +616,25 @@ private:
         iterations_t  iterations;
         iterations_t  parallelizable_iterations_count;
         PSI_THRD_LITE_NO_UNIQUE_ADDRESS spread_count counted{};
-        alignas( spread_work_template_t ) std::byte piece [ sizeof( spread_work_template_t ) ];
+        alignas( spread_work_template_t ) std::byte work  [ sizeof( spread_work_template_t ) ];
         alignas( std::max_align_t       ) std::byte spread[ spread_size + spread_align - 1 ];
     }; // struct async_spread
     static_assert( std::is_trivially_destructible_v<spread_work_template_t> );
 
-    // Builds the spread in the state, runs pieces of it on this thread and
-    // returns whether the coroutine has to suspend (helpers are still in: the
+    // Builds the spread in the state, runs chunks of it on this thread and
+    // returns whether the coroutine has to suspend (workers are still in: the
     // last one to leave resumes it).
-    bool spread_async_start ( async_spread &, spread_work_template_t const & piece, std::coroutine_handle<> awaiting ) noexcept;
-    // Releases the slot of the spread once every helper has left.
+    bool spread_async_start ( async_spread &, spread_work_template_t const & work, std::coroutine_handle<> awaiting ) noexcept;
+    // Releases the slot of the spread once every worker has left.
     void spread_async_finish( async_spread & ) noexcept;
     static stack_spread & spread_in( async_spread & ) noexcept; // the spread in the state's storage
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-    // How the caller of a spread spins for its helpers (see generic.cpp): for
-    // up to rounds, and, unless patience is 0, only while a helper leaves
-    // every patience rounds.
-    struct join_spin_t { std::uint32_t rounds; std::uint32_t patience; };
-    join_spin_t join_spin( bool caller_is_worker ) const noexcept;
+    // How the caller of a spread spins for the other workers (see generic.cpp):
+    // for up to rounds, and, unless rounds_without_progress is 0, only until
+    // that many rounds pass without a worker leaving.
+    struct wait_spin_t { std::uint32_t rounds; std::uint32_t rounds_without_progress; };
+    wait_spin_t wait_spin( bool caller_is_worker ) const noexcept;
 #endif // PSI_SWEATER_SPIN_BEFORE_SUSPENSION
 
     template <typename Functor, typename ... Args>
@@ -749,7 +749,7 @@ private:
     // shared semaphore to signal, signals count. Waking a sleeping worker is
     // a system call, signalling one that is awake is not. The queued work the
     // caller wants them for has to be queued before the call (see the idle
-    // set). With a slot, each claimed worker is handed an invitation to the
+    // set). With a slot, each claimed worker is handed an invite to the
     // spread open in it, on its own queue. Without one, it gets a bare signal
     // and goes on to wake workers for the items that are still queued when it
     // has taken one (see wake_for_queued_items() in generic.cpp).
@@ -767,10 +767,10 @@ private:
     hardware_concurrency_t wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
 
     // The nesting rule (see generic.cpp): whether it invited a worker, left
-    // the idle workers to the spread around this one, or found none idle.
-    enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
+    // the idle workers to the enclosing spread, or found none idle.
+    enum struct invite_result : std::uint8_t { sent, left_to_enclosing, nobody_idle };
     void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
-    invite_result invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
+    invite_result invite_workers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
@@ -782,7 +782,7 @@ private:
     // the caller is blocked until every iteration has run, so there is no
     // fire-and-move-on window for in_flight_count()/wait_until_idle() to
     // observe). What a spread may leave queued after it returns is the
-    // ticket of its slot (see spread_with_helpers()): it is counted in
+    // ticket of its slot (see spread_with_workers()): it is counted in
     // number_of_items() until a worker discards it (or uses it for the next
     // spread in the slot), and it runs none of the caller's work. Routing a
     // spread's ticket and invites through the tracked work_added() above would
@@ -804,10 +804,10 @@ private:
         shop * p_parent{ nullptr }; // set before the thread starts, which gets a pointer to this object (see worker_loop())
 
         // event_ gets its own cache line: the worker side spins/waits on (and
-        // CASes) its words while the producer side takes token_mutex_ and
-        // manipulates token_ on every enqueue -- sharing a line makes every
-        // producer token operation a coherence miss against the worker's spin
-        // (measured on the fire path's flat profile).
+        // CASes) its words while the producer side takes producer_token_mutex_
+        // and manipulates producer_token_ on every enqueue -- sharing a line
+        // makes every producer token operation a coherence miss against the
+        // worker's spin (measured on the fire path's flat profile).
         alignas( thrd_lite::destructive_interference_size ) thrd_lite::semaphore event_;
         // Set while the worker runs an item, which event_'s token count does
         // not show (see next_dispatch_target()). Shares event_'s line -
@@ -819,8 +819,8 @@ private:
         // still queued (see wake_for_queued_items() in generic.cpp). It stays
         // set in a worker that finds no item and sleeps again.
         std::atomic<bool> wakes_more_{ false };
-        alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
-        std::optional<my_queue::producer_token_t>                                token_;
+        alignas( thrd_lite::destructive_interference_size ) thrd_lite::spin_lock producer_token_mutex_; // producer tokens are not thread safe (support concurrent spread_the_sweat calls)
+        std::optional<my_queue::producer_token_t>                                producer_token_;
 #   ifdef __linux__
         // The id of the worker's thread. The thread stores it when it starts,
         // so this waits for a worker that has not started yet.
@@ -863,7 +863,7 @@ private:
     void withdraw_idle        ( hardware_concurrency_t worker_index ) noexcept;
     bool leave_idle           ( hardware_concurrency_t worker_index ) noexcept; // whether it was still in the set (not claimed)
     bool claim_idle           ( hardware_concurrency_t worker_index ) noexcept; // if it is idle: claims it (the caller signals it)
-    void propagate_spread_wake( hardware_concurrency_t worker_index ) noexcept;
+    void propagate_wake       ( hardware_concurrency_t worker_index ) noexcept;
     void begin_executing      ( hardware_concurrency_t worker_index ) noexcept;
     // A worker that is about to run something wakes others for the items that
     // are still queued: up to this many itself, which wake the rest.
@@ -879,7 +879,7 @@ private:
 #   endif
 
     hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
-    bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
+    bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_workers())
 #else // PSI_SWEATER_EXACT_WORKER_SELECTION
     using worker_thread = thrd_lite::thread;
 
@@ -887,27 +887,27 @@ private:
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
     // The item counter changes with every item that is queued or done, and
-    // the rotor changes with fired items. They get a cache line of their own,
-    // apart from the members that the workers and the spreads read all the
-    // time and change seldom (the exit flag, the address of the idle set,
-    // the size of the pool): otherwise every change of the counter would take
-    // that line away from their readers (see docs/spread.md). The counter
-    // counts queued and running items, which can far outnumber the workers,
-    // so it is wider than hardware_concurrency_t (8 bits on Apple and on Arm
-    // outside Windows).
+    // the next worker to dispatch to changes with fired items. They get a cache
+    // line of their own, apart from the members that the workers and the
+    // spreads read all the time and change seldom (the exit flag, the address
+    // of the idle set, the size of the pool): otherwise every change of the
+    // counter would take that line away from their readers (see
+    // docs/spread.md). The counter counts queued and running items, which can
+    // far outnumber the workers, so it is wider than hardware_concurrency_t (8
+    // bits on Apple and on Arm outside Windows).
     alignas( thrd_lite::destructive_interference_size )
-    std::atomic<std::uint32_t         > work_items_     = 0;
+    std::atomic<std::uint32_t         > work_items_           = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
-    std::atomic<std::uint32_t         > dispatch_rotor_ = 0; // see next_dispatch_target()
+    std::atomic<std::uint32_t         > next_dispatch_worker_ = 0; // see next_dispatch_target()
 #endif
     alignas( thrd_lite::destructive_interference_size )
-    std::atomic<bool                  > brexit_         = false;
+    std::atomic<bool                  > brexit_               = false;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // The idle set: the workers are divided into groups, each in a word of
     // its own cache line, so that workers that run out of work at the same
     // time (the end of a spread) do not all update the same line, nor do the
     // spinning workers that join a spread at the same time and leave the set
-    // (see spin_for_work()). With 16 workers to a line, 15 helpers that left
+    // (see spin_for_work()). With 16 workers to a line, 15 workers that left
     // the set at once took about 2 us longer to join a spread of 16 iterations
     // of 1.3 us each on a 16 core AMD Zen 5 machine than with 4 to a line (7.7
     // against 5.6 us per spread); with one worker to a line it was 5.6 us too.
@@ -965,18 +965,18 @@ class [[ nodiscard ]] shop::spread_awaiter
 public:
     spread_awaiter( shop & pool, iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
         : work_ ( std::forward<F>( work ) ),
-          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = std::max<iterations_t>( 1, parallelizable_iterations_count ), .piece = {}, .spread = {} }
+          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = std::max<iterations_t>( 1, parallelizable_iterations_count ), .work = {}, .spread = {} }
     {}
     // The spread points at the work and at the state, which therefore never move.
     spread_awaiter( spread_awaiter const & ) = delete;
     spread_awaiter & operator=( spread_awaiter const & ) = delete;
 
     bool await_ready  () const noexcept { return state_.iterations == 0; }
-    // The piece is made here and not in the constructor: here the awaiter is
+    // The callable is made here and not in the constructor: here the awaiter is
     // where it stays until the coroutine resumes. Once this has handed the
-    // coroutine to the helpers, the last of them may resume (and finish, and
+    // coroutine to the workers, the last of them may resume (and finish, and
     // destroy) it before this returns: nothing here reads the awaiter after.
-    bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return state_.pool->spread_async_start( state_, make_piece( work_ ), awaiting ); }
+    bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return state_.pool->spread_async_start( state_, make_work( work_ ), awaiting ); }
     void await_resume () noexcept { state_.pool->spread_async_finish( state_ ); }
 
 private:

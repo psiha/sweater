@@ -178,8 +178,8 @@ namespace
             ::CloseHandle( process.hThread );
             process_ = process.hProcess;
 #else
-            std::string arguments[]{ self_path, "--child", scenario, shm.name(), view };
-            char * argv[]{ arguments[ 0 ].data(), arguments[ 1 ].data(), arguments[ 2 ].data(), arguments[ 3 ].data(), arguments[ 4 ].data(), nullptr };
+            std::string arguments[]{ self_path, "--child", scenario, shm.name(), view, std::to_string( ::getpid() ) };
+            char * argv[]{ arguments[ 0 ].data(), arguments[ 1 ].data(), arguments[ 2 ].data(), arguments[ 3 ].data(), arguments[ 4 ].data(), arguments[ 5 ].data(), nullptr };
             if ( ::posix_spawn( &pid_, self_path, nullptr, nullptr, argv, environ ) != 0 )
                 std::abort();
 #endif
@@ -275,6 +275,20 @@ namespace
     }; // struct fixture
 
     [[ noreturn ]] void sleep_until_killed() { for ( ; ; ) std::this_thread::sleep_for( 1h ); }
+
+#ifndef _WIN32
+    // When the test is killed, nobody kills or wakes its children: they end by
+    // themselves.
+    void end_with( ::pid_t const parent )
+    {
+        std::thread{ [ parent ]
+        {
+            while ( ::getppid() == parent )
+                std::this_thread::sleep_for( 100ms );
+            std::_Exit( 1 );
+        } }.detach();
+    }
+#endif // !Windows
 
     // The other processes. Exit code 0 means success.
     int child_main( std::string_view const scenario, char const * const segment_name, char const * const parent_view )
@@ -708,8 +722,13 @@ int main( int argc, char * argv[] )
 {
 #if PSI_THRD_LITE_HAS_SHARED_FUTEX
     psi::thrd_lite::self_path = argv[ 0 ];
-    if ( argc == 5 && std::string_view{ argv[ 1 ] } == "--child" )
+    if ( argc >= 5 && std::string_view{ argv[ 1 ] } == "--child" )
+    {
+#ifndef _WIN32
+        psi::thrd_lite::end_with( static_cast<::pid_t>( std::strtol( argv[ 5 ], nullptr, 10 ) ) );
+#endif // !Windows
         return psi::thrd_lite::child_main( argv[ 2 ], argv[ 3 ], argv[ 4 ] );
+    }
 #endif
     ::testing::InitGoogleTest( &argc, argv );
     return RUN_ALL_TESTS();

@@ -91,7 +91,7 @@ double cpu_time() noexcept
     return 1e6 * static_cast<double>( usage.ru_utime.tv_sec + usage.ru_stime.tv_sec ) + static_cast<double>( usage.ru_utime.tv_usec + usage.ru_stime.tv_usec );
 }
 
-void run_process( shared_state & state, std::uint32_t const index, limit const limit, shape const shape, std::chrono::milliseconds const duration, std::chrono::microseconds const pause )
+void run_process( shared_state & state, ::pid_t const parent, std::uint32_t const index, limit const limit, shape const shape, std::chrono::milliseconds const duration, std::chrono::microseconds const pause )
 {
     shop pool;
 #if PSI_SWEATER_CPU_SHARING
@@ -120,7 +120,11 @@ void run_process( shared_state & state, std::uint32_t const index, limit const l
     loop();
     ++state.ready;
     while ( !state.start )
+    {
+        if ( ::getppid() != parent )
+            std::_Exit( EXIT_FAILURE ); // the parent was killed: nobody starts the run any more
         std::this_thread::yield();
+    }
 
     std::vector<double> times;
     auto const cpu_before{ cpu_time()        };
@@ -149,7 +153,8 @@ result run( std::uint32_t const processes, limit const limit, shape const shape,
     auto const p_memory{ ::mmap( nullptr, sizeof( shared_state ), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0 ) };
     if ( p_memory == MAP_FAILED )
         std::exit( EXIT_FAILURE );
-    auto & state{ *static_cast<shared_state *>( p_memory ) };
+    auto &     state { *static_cast<shared_state *>( p_memory ) };
+    auto const parent{ ::getpid() };
     for ( std::uint32_t index{ 0 }; index < processes; ++index )
     {
         auto const child{ ::fork() };
@@ -157,7 +162,7 @@ result run( std::uint32_t const processes, limit const limit, shape const shape,
             std::exit( EXIT_FAILURE );
         if ( child == 0 )
         {
-            run_process( state, index, limit, shape, duration, pause );
+            run_process( state, parent, index, limit, shape, duration, pause );
             std::_Exit( EXIT_SUCCESS );
         }
     }
@@ -228,10 +233,10 @@ int main( int const argc, char const * const argv[] )
         {
             std::vector<result> results[ std::size( limits ) ];
             for ( auto round{ 0 }; round < rounds; ++round )
-                for ( std::size_t arm{ 0 }; arm < std::size( limits ); ++arm )
-                    results[ arm ].push_back( run( processes, limits[ arm ], shape, duration, pause ) );
-            for ( std::size_t arm{ 0 }; arm < std::size( limits ); ++arm )
-                std::printf( "%-10u %-13s %14.0f %18.0f %22.0f\n", processes, names[ static_cast<int>( limits[ arm ] ) ], median( results[ arm ], &result::loops_per_second ), median( results[ arm ], &result::cpu_per_loop ), median( results[ arm ], &result::slow_loop ) );
+                for ( std::size_t variant{ 0 }; variant < std::size( limits ); ++variant )
+                    results[ variant ].push_back( run( processes, limits[ variant ], shape, duration, pause ) );
+            for ( std::size_t variant{ 0 }; variant < std::size( limits ); ++variant )
+                std::printf( "%-10u %-13s %14.0f %18.0f %22.0f\n", processes, names[ static_cast<int>( limits[ variant ] ) ], median( results[ variant ], &result::loops_per_second ), median( results[ variant ], &result::cpu_per_loop ), median( results[ variant ], &result::slow_loop ) );
         }
         std::puts( "" );
     }

@@ -124,8 +124,9 @@ private:
 }; // class rw_mutex
 
 // SRWLOCK offers no API to select or query a preference (unlike POSIX's NP
-// rwlockattr kind-setting) -- it is undocumented but empirically writer-favouring
-// (see rrw_mutex.hpp for the citations). There is therefore only ever one Windows
+// rwlockattr kind-setting) -- and Microsoft documents no order: a writer has no
+// guarantee to get in while reads overlap (rw_preference.hpp; rrw_mutex.hpp has
+// the citations). There is therefore only ever one Windows
 // rw_mutex; writer_preferring_rw_mutex (rw_mutex.hpp) is a plain alias for it, and
 // reader_preferring_rw_mutex (rrw_mutex.hpp) is NOT this type -- it's the
 // per-thread hold-tracking wrapper, since there is no Windows backend to select a

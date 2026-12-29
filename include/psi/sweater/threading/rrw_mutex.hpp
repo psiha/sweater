@@ -29,7 +29,8 @@ namespace psi::thrd_lite
 // The underlying-primitive limitation this works around
 // ---------------------------------------------------------------------------
 // rw_mutex wraps the platform shared/exclusive lock with default attributes:
-// writer-preferring and NON-recursive. Recursively taking the *read* side while a
+// writer-preferring (on Windows without a guarantee, rw_preference.hpp) and
+// NON-recursive. Recursively taking the *read* side while a
 // writer is queued is documented as a hang on every backend:
 //
 //   - POSIX pthread_rwlock_t: a thread may hold multiple concurrent read locks, but
@@ -44,9 +45,9 @@ namespace psi::thrd_lite
 //     keeps no shared-owner set, so it cannot even detect the reuse -- BUT a nested shared
 //     acquire DEADLOCKS if an exclusive waiter queued in between: a shared acquire defers
 //     to a pending writer, so the inner reader waits on the writer while the writer waits
-//     on the outer reader. This is the same writer-preference hang as the POSIX case, and
-//     implies SRWLOCK is effectively writer-favouring for shared/exclusive contention
-//     (undocumented -- reverse-engineered / per Raymond Chen; not a hard guarantee).
+//     on the outer reader. This is the same hang as the POSIX case. That a new reader
+//     waits behind a queued writer is undocumented (reverse-engineered / per Raymond
+//     Chen) and does not promise a writer that it gets in (rw_preference.hpp).
 //       https://learn.microsoft.com/en-us/windows/win32/sync/slim-reader-writer--srw--locks
 //       https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-acquiresrwlockshared
 //       https://devblogs.microsoft.com/oldnewthing/20220304-00/?p=106309 (recursive shared -> deadlock once a writer waits)
@@ -68,7 +69,7 @@ namespace psi::thrd_lite
 // platform (Windows SRWLOCK, macOS pthread_rwlock -- neither offers a preference-
 // selecting API), THIS file's mechanism is what reader_preferring_rw_mutex (and so
 // rrw_mutex) actually is: safe nested reads via hold-collapsing, still writer-
-// preferring underneath.
+// preferring underneath (on Windows without a guarantee, rw_preference.hpp).
 //
 // ---------------------------------------------------------------------------
 // How it works

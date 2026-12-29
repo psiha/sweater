@@ -1,7 +1,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 /// \file libuv.cpp
 /// ---------------
-/// Non-template ('F-independent') parts of the libuv psi::sweater backend.
+/// Non-template ('F-independent') parts of the libuv psi::sweater
+/// implementation.
 ////////////////////////////////////////////////////////////////////////////////
 //------------------------------------------------------------------------------
 #include "libuv.hpp"
@@ -23,12 +24,13 @@ namespace psi::sweater::libuv
 
 namespace
 {
-    // Chunk lifecycle: pending -> queued        (queuer, loop thread)
-    //                  pending -> done_inline   (caller steal, or queuer on uv_queue_work failure)
+    // Chunk lifecycle: pending -> queued        (loop thread)
+    //                  pending -> done_inline   (caller steal, or loop thread
+    //                                             when uv_queue_work fails)
     // All transitions happen under the owning spread_node's spin lock — the
-    // queuer's queue-and-mark step and the caller's steal are short critical
-    // sections, so no intermediate 'queueing' state (nor any bespoke waiting)
-    // is needed. A queued chunk either runs on a pool worker or is
+    // loop thread's queue-and-mark step and the caller's steal are short
+    // critical sections, so no intermediate 'queueing' state (nor any bespoke
+    // waiting) is needed. A queued chunk either runs on a pool worker or is
     // uv_cancel-reclaimed and run by the caller; its after-work callback
     // fires in both cases.
     enum chunk_state : std::uint8_t { chunk_pending, chunk_queued, chunk_done_inline };
@@ -53,7 +55,7 @@ struct shop::spread_node
     spread_node                * next;
     iterations_t           const count;
     std::atomic<std::uint32_t>   refs;
-    thrd_lite::spin_lock         lock; // serializes queuer vs steal-back per spread
+    thrd_lite::spin_lock         lock; // serializes the loop thread vs steal-back per spread
     req_bundle                   bundles[ 1 ]; // trailing storage: `count` entries
 
     [[ nodiscard ]] static std::size_t allocation_size( iterations_t const count ) noexcept
@@ -62,7 +64,7 @@ struct shop::spread_node
     }
 
     // All per-spread state lives in this single allocation, freed when the
-    // last reference drops: caller + queuer + one per successfully queued
+    // last reference drops: caller + loop thread + one per successfully queued
     // chunk (released by its after-work callback), so no participant can
     // ever observe freed state. Stack storage is not an option: after-work
     // callbacks fire on later loop iterations, possibly after the spread
@@ -74,7 +76,7 @@ struct shop::spread_node
         {
             return nullptr;
         }
-        // Refs: caller + queuer.
+        // Refs: caller + loop thread.
         auto * const node{ new ( storage ) spread_node{ .next = nullptr, .count = count, .refs = 2, .lock = {}, .bundles = {} } };
         for ( iterations_t i{ 1 }; i < count; ++i ) // [0] constructed by the placement new above
         {
@@ -307,12 +309,12 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
         sync.count_down();
     }
 
-    // Steal-back pass, tail first (the queuer works head first). Each claim is
-    // a short critical section under the node's spin lock (shared with the
-    // queuer) — a pending chunk is claimed outright, a queued one is reclaimed
-    // iff uv_cancel still can (its after-work callback then fires with
-    // UV_ECANCELED and drops the queuer's ref); either way the chunk runs
-    // outside the lock.
+    // Steal-back pass, tail first (the loop thread works head first). Each
+    // claim is a short critical section under the node's spin lock (shared with
+    // the loop thread) — a pending chunk is claimed outright, a queued one is
+    // reclaimed iff uv_cancel still can (its after-work callback then fires
+    // with UV_ECANCELED and drops the queued chunk's ref); either way the chunk
+    // runs outside the lock.
     for ( auto i{ queued_chunks }; i-- > 0; )
     {
         auto & bundle{ node->bundles[ i ] };
@@ -341,7 +343,7 @@ void shop::spread_impl( iterations_t const iterations, void const * const p_work
     sync.wait();
     spread_node::release( node );
 
-    // The pieces that ran on pool workers may have called submit_raw(): their
+    // The chunks that ran on pool workers may have called submit_raw(): their
     // calls reach the pool now, without waiting for the loop to turn. (A spread
     // from a pool worker leaves them to the work that it is part of.)
     if ( uv_thread_equal( &self_thread, &loop_thread_ ) )

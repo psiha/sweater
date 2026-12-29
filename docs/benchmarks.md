@@ -33,8 +33,8 @@ runs every case.
 ## Reading the table
 
 Every case is run once unmeasured, then `--runs` times (3 for smoke, 7 by default, 11 for
-large). The columns are the median and the minimum of those runs and the spread,
-`(max - min) / median`. A large spread means the machine was not quiet. Cases that measure
+large). The columns are the median and the minimum of those runs and the range,
+`(max - min) / median`. A large range means the machine was not quiet. Cases that measure
 a single operation (latency) take a batch of operations per run and report the mean of the
 batch per operation. Run it on an idle machine, one benchmark at a time, and state the
 machine, the compiler and the load with every figure.

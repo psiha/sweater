@@ -15,20 +15,20 @@
 /// spreads divide the CPUs also when it is alone. With as many open spreads as
 /// CPUs, a new spread runs on its caller alone.
 ///
-/// A spread that starts inside a piece of another one is not counted as a
+/// A spread that starts inside a chunk of another one is not counted as a
 /// spread. Only the workers that it gets besides its caller are counted, and
 /// it may get as many of them as a spread of its own would. Spreads with others
 /// nested in them can therefore use more than their share, but never more than
 /// the threads of the pool. An awaited spread (spread_async()) that gets
-/// workers there is counted as a spread as well, because the piece that started
+/// workers there is counted as a spread as well, because the chunk that started
 /// it may return before it ends. Until then the thread that started it stays
-/// counted, whatever it does meanwhile. A piece that spreads on another pool
+/// counted, whatever it does meanwhile. A chunk that spreads on another pool
 /// opens a spread like any thread outside that pool, so its thread is counted
 /// twice.
 ///
 /// The caller of a spread always runs, so no spread waits for CPUs, and a
 /// spread that has started keeps its workers. Fired items, long tasks and
-/// spreads that run on their caller because they have a single piece or found
+/// spreads that run on their caller because they have a single chunk or found
 /// no free slot in the pool are not counted.
 ///
 /// Nobody has to repair anything after a process that was killed or stopped

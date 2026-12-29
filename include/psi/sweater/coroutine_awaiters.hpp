@@ -9,7 +9,7 @@
 ///
 /// `shop.template submit_raw<fn>( ctx )` queues one call of `fn( ctx )` on the
 /// shop and returns whether it did. `fn` is a template argument (not a runtime
-/// pointer) because the native pools take a bare function and one pointer of
+/// pointer) because the system's pools take a bare function and one pointer of
 /// context: with the function known at compile time, a pointer-sized context
 /// is all that has to travel and nothing is allocated. When it returns false
 /// the call was not queued and `fn` has not run and will not run: the caller
@@ -142,7 +142,7 @@ public:
         // be queued.
         inside_.store( participants_, std::memory_order_relaxed );
         iterations_t queued{ 1 }; // the awaiting thread
-        while ( ( queued < participants_ ) && shop_.template submit_raw<&help>( this ) )
+        while ( ( queued < participants_ ) && shop_.template submit_raw<&take_part>( this ) )
             ++queued;
         if ( queued != participants_ ) // never reaches zero: the awaiting thread is still counted
             inside_.fetch_sub( participants_ - queued, std::memory_order_relaxed );
@@ -156,7 +156,7 @@ public:
     static void await_resume() noexcept {}
 
 private:
-    static void help( void * const context ) noexcept
+    static void take_part( void * const context ) noexcept
     {
         auto & self{ *static_cast<counted_spread_awaiter *>( context ) };
         self.run_chunks();
@@ -247,7 +247,7 @@ namespace coroutines
         explicit when_all_children( F && ... children ) noexcept( ( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> && ... ) )
             : children_( std::forward<F>( children ) ... ) {}
 
-        // The piece of the spread: runs the children with the indices in [begin, end).
+        // The chunk of the spread: runs the children with the indices in [begin, end).
         void operator()( std::uint32_t const begin, std::uint32_t const end ) noexcept
         {
             for ( auto child{ begin }; child < end; ++child )

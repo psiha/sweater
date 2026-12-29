@@ -286,8 +286,8 @@ public:
     /// Convenience for the fire-and-forget-worker pattern: invoke work and
     /// route its result or exception into the paired future. Never throws --
     /// work's exception is captured, not propagated (the same contract every
-    /// sweater dispatch()/fire_and_forget backend already requires of the
-    /// work it schedules).
+    /// sweater dispatch()/fire_and_forget implementation already requires of
+    /// the work it schedules).
     template <typename F>
     void run( F && work ) noexcept
     {
@@ -301,8 +301,8 @@ private:
     explicit promise( detail::future_state<T> & state ) noexcept : p_state_{ &state } {}
 
     // Dropped without ever completing (dispatch_lite() itself never does
-    // this -- every backend guarantees run() executes, or fails the future
-    // explicitly; this is a safety net for direct make_promise_future()
+    // this -- every implementation guarantees run() executes, or fails the
+    // future explicitly; this is a safety net for direct make_promise_future()
     // misuse) -- fail the future instead of leaving its wait()/get() blocked
     // forever.
     void abandon() noexcept

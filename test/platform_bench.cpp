@@ -12,7 +12,7 @@
 ///   fire         N no-op fire_and_forget items: submit and completion ns/item.
 ///   fire_latency one item fired into an idle pool after a gap (20 us: workers
 ///                may still spin; 3 ms: they sleep): ns from the call to the
-///                item's start, and to the submitter seeing it done.
+///                item's start, and to the calling thread seeing it done.
 ///   spread_noop  no-op spreads of P (= number_of_workers()) and 1024
 ///                iterations, and of 10M: the cost of the spread itself.
 ///   spread_work  W1: P iterations of 20 us; W2: 1024 of 1 us; W3: one spread
@@ -21,7 +21,7 @@
 ///   nested       N1: depth 2, fan-out P, 20 us leaves; N2: depth 3, fan-out
 ///                8, 5 us leaves (every leaf counted).
 ///   concurrent   4 and 12 outside threads spreading W1 at once.
-///   saturated    every participant held by a spread of blocking parts while
+///   saturated    every participant held by a spread of blocking chunks while
 ///                100k and 600k items are fired: submit ns/item, and how long
 ///                the pool takes to run them once the hold ends.
 ///   idle_cpu     CPU time the process burns in a second of doing nothing,
@@ -217,7 +217,7 @@ void calibrate()
     }
 }
 
-// The threads that ran a part of the current spread.
+// The threads that ran a chunk of the current spread.
 struct participation
 {
     static constexpr unsigned max_threads{ 4096 };

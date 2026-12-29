@@ -195,7 +195,7 @@ namespace
 {
     // Awaits a spread over `hits` (each iteration adds one to its element)
     // and then sums the elements, without atomics: the sum is right only if
-    // every piece happened before the resumption.
+    // every chunk happened before the resumption.
     detached await_spread( shop & pool, std::vector<std::uint32_t> & hits, std::uint64_t & sum, outcome & result )
     {
         result.before = std::this_thread::get_id();
@@ -228,7 +228,7 @@ namespace
         } );
     }
 
-    // Hops onto the pool and awaits a spread there, twice, each piece of
+    // Hops onto the pool and awaits a spread there, twice, each chunk of
     // which spreads `depth` levels deep with blocking spreads.
     detached on_the_pool( shop & pool, unsigned const depth, std::atomic<std::uint64_t> & leaves, outcome & result )
     {
@@ -350,9 +350,9 @@ TEST( SpreadAsync, RunsOnTheCallerWithAParallelismOfOne )
 }
 
 // More coroutines than the pool has threads, each on a worker, each awaiting
-// spreads whose pieces spread four levels deep (deeper than a worker has
+// spreads whose chunks spread four levels deep (deeper than a worker has
 // slots of its own) with blocking spreads: the pool is full all the time. An
-// awaiting coroutine holds no thread, and a blocking spread runs its pieces
+// awaiting coroutine holds no thread, and a blocking spread runs its chunks
 // itself when nobody joins, so all of them complete.
 TEST( SpreadAsync, CoroutinesOnAFullPoolAwaitDeeplyNestedSpreads )
 {
