@@ -2,7 +2,8 @@
 //
 // The cgroup CPU quota parsing is pure text processing: it is tested with
 // literal inputs, without a real cgroup. The implementation file is compiled
-// into this executable with the cgroup support enabled (it is opt-in).
+// into this executable with the cgroup support enabled, whatever the option
+// PSI_SWEATER_DOCKER_LIMITS says for the library.
 //
 ////////////////////////////////////////////////////////////////////////////////
 #ifndef PSI_SWEATER_DOCKER_LIMITS

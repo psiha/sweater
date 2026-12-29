@@ -219,7 +219,7 @@ sweater_add_semaphore_test( sweater_semaphore_condvar_test         PSI_SWEATER_E
 sweater_add_test( sweater_hardware_concurrency_test hardware_concurrency_test.cpp )
 
 # cgroup CPU quota text parsing (pure functions): hardware_concurrency.cpp is compiled
-# straight into the executable with the opt-in cgroup support enabled.
+# straight into the executable with the cgroup support enabled.
 if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" )
     add_executable( sweater_cgroup_quota_test cgroup_quota_test.cpp )
     target_include_directories( sweater_cgroup_quota_test PRIVATE ../include )

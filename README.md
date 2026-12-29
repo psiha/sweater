@@ -127,6 +127,25 @@ creating process. The kernel objects get the default security of the process
 that creates them, so the processes that share an object run as one user.
 
 
+#### The number of threads
+
+A shop has as many threads as the process can use CPUs, the calling thread of a spread
+included: `thrd_lite::get_hardware_concurrency_max()`. That is the smallest of
+- the CPUs of the machine,
+- the CPUs that the process may run on (its affinity mask, `taskset`, a cpuset),
+- on Linux, its CPU quota (cgroup v1 or v2: `docker run --cpus`, a CPU limit in
+  Kubernetes, `CPUQuota=` in systemd), rounded to the nearest whole CPU and at least 1.
+
+It is read once, before the first shop starts its threads. `shop::set_max_allowed_threads()`
+changes the number for one shop of the generic pool. More than the number above is a mistake
+that debug builds stop at, also where the quota is what makes that number small.
+
+The quota is counted where the CMake option `PSI_SWEATER_DOCKER_LIMITS` is on: by default on
+Linux, not on Android. **For present users this is a change:** the option used to be a macro
+that was off, so a container with a quota of 2 CPUs on a machine with 64 got a pool for 64
+and now gets one for 2. Without a quota nothing changes. `-DPSI_SWEATER_DOCKER_LIMITS=OFF`
+brings the old number back.
+
 #### Processes that share the CPUs
 
 Several processes on one machine that each have a pool start more threads than there

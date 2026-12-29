@@ -168,7 +168,7 @@ cpu_limits_t read_cpu_limits( cgroup_paths const & = {} ) noexcept;
 
 // The directory of the process's own cgroup in the unified (v2) hierarchy,
 // written to `out` NUL terminated. False when the process has no such cgroup
-// (or the support for cgroup limits is not built in, PSI_SWEATER_DOCKER_LIMITS).
+// (or the CMake option PSI_SWEATER_DOCKER_LIMITS is off).
 bool own_cgroup_v2_directory( char * out, std::size_t size, cgroup_paths const & = {} ) noexcept;
 
 extern struct hardware_concurrency_max_t

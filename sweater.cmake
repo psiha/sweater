@@ -40,6 +40,17 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     # thread pool's .cpp is excluded from compilation on those platforms.
     set_source_files_properties( ${src_root}/impls/generic.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
+# On a Linux server or in a container the pool gets no more threads than the CPU
+# quota of the process allows: see "The number of threads" in README.md.
+if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # not on Android, whose name is "Android"
+    set( _sweater_docker_limits_default ON  )
+else()
+    set( _sweater_docker_limits_default OFF )
+endif()
+option( PSI_SWEATER_DOCKER_LIMITS "Count a CPU quota (cgroup v1 and v2, as set by Docker, Kubernetes or systemd) as a limit of the CPUs of the process (Linux)" ${_sweater_docker_limits_default} )
+if ( PSI_SWEATER_DOCKER_LIMITS AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" )
+    message( FATAL_ERROR "PSI_SWEATER_DOCKER_LIMITS reads the control groups of the Linux kernel: Linux and Android only" )
+endif()
 # Off by default, and then nothing of them is compiled: see "Processes that share
 # the CPUs" in README.md. Only the generic pool can limit its spreads this way.
 option( PSI_SWEATER_CPU_SHARING        "Build shop::share_cpus(): processes on one machine divide the CPUs between their spreads" OFF )
@@ -324,6 +335,10 @@ endif()
 # consumers through impls/generic.hpp.
 if ( PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
     target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+endif()
+# PRIVATE: only hardware_concurrency.cpp asks for it.
+if ( PSI_SWEATER_DOCKER_LIMITS )
+    target_compile_definitions( psi_sweater PRIVATE PSI_SWEATER_DOCKER_LIMITS=1 )
 endif()
 # PUBLIC: they change the layout of the shop.
 if ( PSI_SWEATER_CPU_SHARING )
