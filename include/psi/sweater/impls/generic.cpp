@@ -1138,16 +1138,9 @@ shop::shop()
     :
     consumer_token_{ queue_.consumer_token() }
 {
-#ifdef __GNUC__ // compilers with init_priority attribute (see hardware_concurency.hpp)
-    hardware_concurrency_t local_hardware_concurrency( thrd_lite::hardware_concurrency_max );
-#else
-    /// \note Avoid the static-initialization-order-fiasco (for compilers
-    /// not supporting the init_priority attribute) by not using the
-    /// global hardware_concurrency_max variable (i.e. allow users to
-    /// safely create plain global-variable sweat_shop singletons).
-    ///                                   (01.05.2017.) (Domagoj Saric)
+    // Not hardware_concurrency_max: a static object of another file may create
+    // a shop before that is initialised.
     hardware_concurrency_t local_hardware_concurrency( thrd_lite::get_hardware_concurrency_max() );
-#endif // __GNUC__
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
     /// \note Fail-safe for possible future devices that may overflow
     /// PSI_SWEATER_MAX_HARDWARE_CONCURRENCY or for cases like running an
