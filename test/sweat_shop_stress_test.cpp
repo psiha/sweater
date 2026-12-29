@@ -608,6 +608,32 @@ TEST( SweatShopStress, ItemsFiredPastQueuedRawCallsAllStart )
             << burst - fired.started() << " of " << burst << " fired items wait beside free workers, " << raw.started() << " of " << raw_calls << " raw calls started, round " << round;
     }
 }
+
+// Many more threads than CPUs queue work for one worker, so most of them wait for
+// its lock. While all that waited wrote to the lock, ThreadSanitizer kept the
+// thread that held it from releasing it, for minutes.
+TEST( SweatShopStress, ManyThreadsFireAtOneWorker )
+{
+    constexpr std::size_t firing_threads  { 80 };
+    constexpr std::size_t items_per_thread{ 300 };
+    std::atomic<std::size_t> completed{ 0 };
+    shop work_shop;
+    work_shop.set_max_allowed_threads( 1 );
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve( firing_threads );
+        for ( std::size_t thread{ 0 }; thread < firing_threads; ++thread )
+        {
+            threads.emplace_back( [ & ]
+            {
+                for ( std::size_t item{ 0 }; item < items_per_thread; ++item )
+                    EXPECT_TRUE( work_shop.fire_and_forget( [ & ]() noexcept { completed.fetch_add( 1, std::memory_order_relaxed ); } ) );
+            } );
+        }
+    }
+    EXPECT_TRUE( wait_until_idle( stress_deadline ) );
+    EXPECT_EQ( completed.load(), firing_threads * items_per_thread );
+}
 #endif // the generic pool
 
 #if SWEATER_TEST_HOOKS_WORKERS
