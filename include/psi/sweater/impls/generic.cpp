@@ -79,7 +79,7 @@ namespace
 {
     // The pool the current thread is a worker of, and which of its workers it
     // is. Asking the shop's item counter instead whether a spread is a
-    // recursive one does not work: an item is counted only after it was
+    // nested one does not work: an item is counted only after it was
     // queued, so it can already be running (and spreading) while the shop
     // still looks empty.
     constinit thread_local shop const *           this_threads_shop  { nullptr };
@@ -275,7 +275,7 @@ struct shop::stack_spread
     // it invites as soon as the nesting rule lets it (see
     // shop::invite_workers()).
     // A caller that found no idle worker to invite (or left them to the
-    // spread around it) takes more chunks at a time while nobody has joined:
+    // enclosing spread) takes more chunks at a time while nobody has joined:
     // each claim twice the one before, up to the even shares of alone_claim_shares participants. On a pool whose workers
     // are all busy the caller usually runs the whole spread alone, and every
     // claim is an atomic read-modify-write: a spread of 1024 tiny iterations
@@ -286,7 +286,7 @@ struct shop::stack_spread
     // much longer than the caller has already been alone, and none takes more
     // than an eighth of a spread over 32 threads. As soon as a worker has
     // joined, the caller takes one chunk at a time again. Inside a spread of
-    // this pool the busy workers are those of the spread around, who
+    // this pool the busy workers are those of the enclosing spread, who
     // come by the ticket as soon as their chunks end; the nested spreads of
     // 64 short leaves, each run by its caller alone, took 10.7 instead of 8.5
     // us on an 8 thread AMD machine when their callers claimed chunk by
@@ -311,7 +311,7 @@ struct shop::stack_spread
     //       the 5 us limit below protects).
     static constexpr std::uint8_t             alone_claim_shares{ 4 };
     static constexpr std::chrono::nanoseconds alone_short_chunk { 5000 };
-    void run_chunks( spread_slot & slot, hardware_concurrency_t participant, spread_slot const * quiet_inside = nullptr, bool alone_on_a_busy_pool = false ) const noexcept;
+    void run_chunks( spread_slot & slot, hardware_concurrency_t participant, spread_slot const * enclosing_to_yield_to = nullptr, bool alone_on_a_busy_pool = false ) const noexcept;
 
     // A round's chunks are size iterations long, the first longer_ones of
     // them one more.
@@ -738,7 +738,7 @@ shop::stack_spread::range shop::stack_spread::chunk_range( cursor_t const index 
     return { start, start + round.size + longer };
 }
 
-void shop::stack_spread::run_chunks( spread_slot & slot, hardware_concurrency_t const participant, spread_slot const * quiet_inside, bool alone_on_a_busy_pool ) const noexcept
+void shop::stack_spread::run_chunks( spread_slot & slot, hardware_concurrency_t const participant, spread_slot const * enclosing_to_yield_to, bool alone_on_a_busy_pool ) const noexcept
 {
     auto const enclosing{ spread_slot::running_in };
     spread_slot::running_in = &slot;
@@ -845,10 +845,10 @@ void shop::stack_spread::run_chunks( spread_slot & slot, hardware_concurrency_t 
             else // a chunk of a round is half the size of one of the round before
                 claim = std::min<std::uint32_t>( claim * 2, ( alone_claim_shares * 2U ) << round_of( first + count - 1 ) );
         }
-        if ( quiet_inside && !all_claimed() ) [[ unlikely ]]
+        if ( enclosing_to_yield_to && !all_claimed() ) [[ unlikely ]]
         {
-            if ( slot.p_parent->invite_workers( slot, quiet_inside, false ) != invite_result::quiet )
-                quiet_inside = nullptr;
+            if ( slot.p_parent->invite_workers( slot, enclosing_to_yield_to, false ) != invite_result::left_to_enclosing )
+                enclosing_to_yield_to = nullptr;
         }
     }
     spread_slot::running_in = enclosing;
@@ -1378,8 +1378,8 @@ void shop::perform_caller_work
     // A worker that runs a spread on its own is already counted: it runs an
     // item of the shop. Counting the spread too adds nothing to what the
     // count is read for, and every worker would update the counter at every
-    // nested spread: with recursive spreads that run on their callers (fork-
-    // join recursion past the slots of the workers) the updates of that one
+    // nested spread: with fork-join recursion past the slots of the workers,
+    // where every spread runs on its caller, the updates of that one
     // cache line took most of the time.
     if ( this_threads_shop == this )
     {
@@ -1415,7 +1415,7 @@ bool shop::spread_work
 
     events::spread_begin( iterations );
 
-    // The calling worker of a recursive spread cannot wait for work queued
+    // The calling worker of a nested spread cannot wait for work queued
     // behind the very item it is running, and neither can anybody else count
     // on the workers being there, which is why the caller is a participant
     // like any other.
@@ -1577,11 +1577,11 @@ bool shop::spread_with_workers
         queue_ticket( slot );
     // None if the spread relies on a worker that is on its way (see
     // spread_slot).
-    auto const invitation { published.invite ? invite_workers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
+    auto const invited{ published.invite ? invite_workers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
     work_added_untracked();
-    spread.run_chunks( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation != invite_result::sent ) );
+    spread.run_chunks( slot, 0, ( invited == invite_result::left_to_enclosing ) ? p_enclosing : nullptr, ( invited != invite_result::sent ) );
     work_completed      ();
     events::caller_work_end();
 
@@ -1638,11 +1638,11 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
         announce_unless_nested( slot, p_enclosing );
     if ( published.queue_ticket )
         queue_ticket( slot );
-    auto const invitation { published.invite ? invite_workers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
+    auto const invited{ published.invite ? invite_workers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
     work_added_untracked();
-    spread.run_chunks( slot, 0, ( invitation == invite_result::quiet ) ? p_enclosing : nullptr, ( invitation != invite_result::sent ) );
+    spread.run_chunks( slot, 0, ( invited == invite_result::left_to_enclosing ) ? p_enclosing : nullptr, ( invited != invite_result::sent ) );
     work_completed      ();
     events::caller_work_end();
 
@@ -2011,30 +2011,31 @@ hardware_concurrency_t shop::wake_idle( hardware_concurrency_t count, [[ maybe_u
 
 // One invite for the spread open in the slot (the workers invite the rest,
 // see spread_slot::entry), unless the spread that it is nested in can still
-// use every idle worker: the sleepers then belong to the outer spread, whose
-// invites are on their way to them and whose chunks are the coarser ones, and
-// a ticket of the inner spread is queued for any worker that runs out of work.
-// The caller tests again after each of its chunks (see
-// stack_spread::run_chunks()), so the inner spread turns to inviting within
-// one of its chunks once the outer one is full or has nothing left. An outer
-// spread that is narrower than the idle set leaves workers for the inner one
-// at once. Returns whether it invited, left the idle workers to the spread
-// around, or found none idle (docs/spread.md has the measurements).
+// use every idle worker: the sleepers then belong to the enclosing spread,
+// whose invites are on their way to them and whose chunks are the coarser ones,
+// and a ticket of the nested spread is queued for any worker that runs out of
+// work. The caller tests again after each of its chunks (see
+// stack_spread::run_chunks()), so the nested spread turns to inviting within
+// one of its chunks once the enclosing one is full or has nothing left. An
+// enclosing spread that is narrower than the idle set leaves workers for the
+// nested one at once. Returns whether it invited, left the idle workers to the
+// enclosing spread, or found none idle (docs/spread.md has the measurements).
 // The leading fence of wake_idle() is the producer half of the idle pairing
-// for the ticket queued just before: a top-level spread, and one whose outer
-// spread is closed, always take it. Only the quiet case reads the idle set
-// without it, which is bounded by the test after each chunk.
+// for the ticket queued just before: a top-level spread, and one whose
+// enclosing spread is closed, always take it. Only a spread that leaves the
+// idle workers to the enclosing one reads the idle set without it, which is
+// bounded by the test after each chunk.
 // On x86, a spread that finds the whole pool asleep invites every worker it
 // wants at once instead (see pool_sleeps()).
 // TODO: nested spreads of depth 3 with 100 us leaves take about 3% longer than
 //       on master (6.80 against 6.60 ms on an 8 thread AMD machine), and the
 //       stack before the invites is level, so the cost is here: each inner
-//       spread invites workers that the spread around it would have reached
+//       spread invites workers that the enclosing spread would have reached
 //       a moment later anyway. The nesting rule already skips the invite while
-//       the outer spread can use every idle worker; a tighter test (for
-//       example, count the outer spread's unclaimed chunks against the idle
+//       the enclosing spread can use every idle worker; a tighter test (for
+//       example, count the enclosing spread's unclaimed chunks against the idle
 //       workers, not only how many it wants) would skip more of them, at the
-//       price of reading one more atomic per inner spread.
+//       price of reading one more atomic per nested spread.
 shop::invite_result shop::invite_workers( spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing, bool const ticket_queued ) noexcept
 {
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
@@ -2042,7 +2043,7 @@ shop::invite_result shop::invite_workers( spread_slot & slot, [[ maybe_unused ]]
     {
         auto const enclosing_wants{ p_enclosing->wanted() };
         if ( enclosing_wants && ( idle_workers() <= enclosing_wants ) )
-            return invite_result::quiet;
+            return invite_result::left_to_enclosing;
     }
 #   if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     if ( p_enclosing && ( p_enclosing->p_parent == this ) ) // the others were announced when they opened

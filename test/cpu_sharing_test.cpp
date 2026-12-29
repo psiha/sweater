@@ -554,7 +554,7 @@ TEST_F( CpuSharingShop, SpreadsInsideOneThatRunsAloneAreNotCountedAsSpreads )
     }
 }
 
-// An awaited spread can still run when the one around it has ended.
+// An awaited spread can still run when the enclosing one has ended.
 TEST_F( CpuSharingShop, AnAwaitedSpreadInsideAChunkIsASpreadOfItsOwn )
 {
     cpu_sharing const many_cpus{ word, 1000, test_clock }; // so that it gets the worker that it wants

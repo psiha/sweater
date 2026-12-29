@@ -18,8 +18,8 @@
 ///                 every leaf counted so that a lost or repeated iteration is an
 ///                 ERROR line.
 ///   after_spreads bursts of small spreads on an idle pool, then one fired item:
-///                 the queue entries a spread leaves behind (invitations to help
-///                 that nobody took before the caller finished) show up as the
+///                 the queue entries a spread leaves behind (invites that
+///                 nobody took before the caller finished) show up as the
 ///                 latency of that item and as the peak of number_of_items();
 ///                 the time of the burst, and from its start to the start of
 ///                 the fired item, show what the burst itself cost.
@@ -182,13 +182,13 @@
 // Set by test/CMakeLists.txt from the library sources (older revisions lack
 // them): 0 = a spread queues its chunks on workers and waits on a barrier,
 // 1 = like 0 while workers are free; a spread from a busy pool shares its
-// iterations through a heap object and queues pointer-only invitations,
+// iterations through a heap object and queues pointer-only invites,
 // 2 = every spread's iterations are claimed chunk by chunk that way,
-// 3 = the state is on the caller's stack, invitations name its slot,
+// 3 = the state is on the caller's stack, invites name its slot,
 // 4 = one queue entry per spread, put back while it can use workers,
 // 5 = workers look for spreads on a board of the active ones,
 // 6 = state on the caller's stack, one ticket per slot, invites for idle workers,
-// 7 = 6, and a nested spread leaves the sleepers to the spread around it.
+// 7 = 6, and a nested spread leaves the sleepers to the enclosing spread.
 #ifndef SWEATER_BENCH_SPREAD_MECHANISM
 #   define SWEATER_BENCH_SPREAD_MECHANISM 0
 #endif
@@ -399,7 +399,7 @@ namespace
         return n > 0 ? static_cast<std::uint32_t>( n ) : 0;
     }
 
-    // Waits for the shop to report no items (stale invitations discarded,
+    // Waits for the shop to report no items (stale invites discarded,
     // fired items done); returns how long it took, or a negative value on timeout.
     double drain_ns( shop_t const & shop, clk::duration const limit = std::chrono::seconds{ 2 } )
     {
@@ -1801,7 +1801,7 @@ int main( int const argc, char const * const * const argv )
     calibrate();
     background_load const load{ opt.background };
 
-    constexpr char const * mechanisms[]{ "barrier-chunks", "chunks-or-shared-when-busy", "shared-spread", "stack-slots-invitations", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
+    constexpr char const * mechanisms[]{ "barrier-chunks", "chunks-or-shared-when-busy", "shared-spread", "stack-slots-invites", "single-requeued-entry", "registry", "slots-tickets-invites", "slots-tickets-invites-nesting" };
     std::println( "sweater_spread_bench revision={} mechanism={} participants={} hardware_threads={} quick={} seed={} background_load={} spin_ns_per_round={:.4f} spin_20us_measured_ns={:.0f} events={} semaphore_counts={}",
         SWEATER_BENCH_REVISION, mechanisms[ SWEATER_BENCH_SPREAD_MECHANISM ], participants, std::thread::hardware_concurrency(), opt.quick, opt.seed, opt.background, g_ns_per_round, check_20us(), events_seen.available, bool{ SWEATER_BENCH_SLEEPS } );
 

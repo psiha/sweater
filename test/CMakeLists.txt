@@ -371,7 +371,7 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # the 
 endif()
 file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/impls/generic.hpp" sweater_bench_generic_hpp )
 if ( sweater_bench_generic_hpp MATCHES "invite_(helpers|workers)" )
-    set( sweater_bench_mechanism 7 ) # 6, and a nested spread leaves the sleepers to the spread around it
+    set( sweater_bench_mechanism 7 ) # 6, and a nested spread leaves the sleepers to the enclosing spread
 elseif ( sweater_bench_generic_hpp MATCHES "queue_ticket" )
     set( sweater_bench_mechanism 6 ) # state on the caller's stack, one ticket per slot, invites for idle workers
 elseif ( sweater_bench_generic_hpp MATCHES "spread_publications_" )
@@ -379,7 +379,7 @@ elseif ( sweater_bench_generic_hpp MATCHES "spread_publications_" )
 elseif ( sweater_bench_generic_hpp MATCHES "struct entry_slot" )
     set( sweater_bench_mechanism 4 ) # one queue entry per spread, put back while it can use workers
 elseif ( sweater_bench_generic_hpp MATCHES "struct spread_slot" )
-    set( sweater_bench_mechanism 3 ) # state on the caller's stack, invitations naming its slot
+    set( sweater_bench_mechanism 3 ) # state on the caller's stack, invites naming its slot
 elseif ( sweater_bench_generic_hpp MATCHES "struct shared_spread" AND NOT sweater_bench_generic_hpp MATCHES "dispatch_workers" )
     set( sweater_bench_mechanism 2 ) # every spread shares its iterations
 elseif ( sweater_bench_generic_hpp MATCHES "struct shared_spread" )

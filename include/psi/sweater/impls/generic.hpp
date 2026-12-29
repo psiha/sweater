@@ -749,7 +749,7 @@ private:
     // shared semaphore to signal, signals count. Waking a sleeping worker is
     // a system call, signalling one that is awake is not. The queued work the
     // caller wants them for has to be queued before the call (see the idle
-    // set). With a slot, each claimed worker is handed an invitation to the
+    // set). With a slot, each claimed worker is handed an invite to the
     // spread open in it, on its own queue. Without one, it gets a bare signal
     // and goes on to wake workers for the items that are still queued when it
     // has taken one (see wake_for_queued_items() in generic.cpp).
@@ -767,8 +767,8 @@ private:
     hardware_concurrency_t wake_for_spread( spread_slot &, hardware_concurrency_t count, bool ticket_queued ) noexcept;
 
     // The nesting rule (see generic.cpp): whether it invited a worker, left
-    // the idle workers to the spread around this one, or found none idle.
-    enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
+    // the idle workers to the enclosing spread, or found none idle.
+    enum struct invite_result : std::uint8_t { sent, left_to_enclosing, nobody_idle };
     void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
     invite_result invite_workers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 

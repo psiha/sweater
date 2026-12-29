@@ -269,7 +269,7 @@ TEST( SpreadLifetime, WorkersSpreadingAtEveryDepthNeverLeadToAStackThatWasLeft )
 // its own for the inner spread: the inner spread returns while another worker of
 // the outer one is still inside a chunk (here: one that waits for the inner spread
 // to return), and the outer spread stays open to workers afterwards.
-TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheSpreadAroundIt )
+TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheEnclosingSpread )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )

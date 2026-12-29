@@ -1,6 +1,6 @@
 //==============================================================================
 // spread_the_sweat called while the generic pool already has work: from inside
-// work running on one of its workers (a recursive spread), and from outside
+// work running on one of its workers (a nested spread), and from outside
 // while every worker is taken. In both cases the caller must make progress by
 // itself (it can never wait for work queued behind the very workers that are
 // busy), free workers must join in, and every iteration must run exactly once.
@@ -1841,7 +1841,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesO
 // after each of its chunks, and invites once the outer spread has nothing
 // left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
 // brings workers either way.
-TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotUseTheIdleWorkers )
+TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheEnclosingSpreadCannotUseTheIdleWorkers )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 3 )
@@ -1911,8 +1911,8 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotUseTheIdl
             )
         ) << "round " << round;
         ASSERT_TRUE( outer_ran_out ) << "the outer spread did not run out of chunks, round " << round;
-        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the spread around it could use every idle worker, round " << round;
-        EXPECT_GT( invites_after_a_chunk, 0u ) << "the nested spread did not invite once the spread around it had nothing left, round " << round;
+        EXPECT_EQ( invites_at_start, 0u ) << "the nested spread invited while the enclosing spread could use every idle worker, round " << round;
+        EXPECT_GT( invites_after_a_chunk, 0u ) << "the nested spread did not invite once the enclosing spread had nothing left, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
@@ -1961,7 +1961,7 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneInvitesAtItsStart )
             )
         ) << "round " << round;
         ASSERT_TRUE( all_asleep ) << "round " << round;
-        EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow one around it, round " << round;
+        EXPECT_GT( invites_at_start, 0u ) << "the nested spread waited for the narrow enclosing one, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
