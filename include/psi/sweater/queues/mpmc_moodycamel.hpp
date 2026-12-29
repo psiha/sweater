@@ -40,7 +40,11 @@
 #include <boost/align/aligned_alloc.hpp>
 #endif // PSI_SWEATER_AUX_ALIGNED_MALLOC
 
+#include <boost/config.hpp>
+
 #include <cstdint>
+#include <exception>
+#include <new>
 #include <type_traits>
 
 #ifdef __APPLE__
@@ -95,7 +99,19 @@ public:
     bool dequeue_from_producer( Work & work, producer_token_t & token ) noexcept( std::is_nothrow_move_assignable<Work>::value ) { return queue_.try_dequeue_from_producer( token, work ); }
 
     consumer_token_t consumer_token() noexcept { return consumer_token_t( queue_ ); }
-    producer_token_t producer_token() noexcept { return producer_token_t( queue_ ); }
+    // Without memory for the producer moodycamel returns a token that must not be
+    // used.
+    producer_token_t producer_token()
+    {
+        producer_token_t token( queue_ );
+        if ( !token.valid() )
+#       ifdef BOOST_NO_EXCEPTIONS
+            std::terminate();
+#       else
+            throw std::bad_alloc();
+#       endif
+        return token;
+    }
 
     auto empty() const noexcept { return depth() == 0; }
     auto depth() const noexcept { return queue_.size_approx(); }

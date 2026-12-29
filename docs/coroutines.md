@@ -21,8 +21,8 @@ asynchronous layer would look like, and why some related designs are not planned
   from one of the pool's workers goes to that worker's own queue, without a signal
   (a yield): fired like other items, the hops of many workers would all queue on
   the one worker that the fire path picks. If the
-  pool has no workers or the item cannot be queued, the coroutine continues on the
-  calling thread.
+  shop has no workers (the single-threaded one) or the item cannot be queued, the
+  coroutine continues on the calling thread.
 - **`shop::spread_async()`** (every shop) is the awaitable spread. Grand
   Central Dispatch, the Windows thread pool, libuv and the single-threaded shop share one
   awaiter (`counted_spread_awaiter`): one `submit_raw` call per worker besides the

@@ -37,11 +37,6 @@
 #   define PSI_SWEATER_X86_CORES 0
 #endif
 //------------------------------------------------------------------------------
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && defined( _WIN32 ) && !defined( _WIN64 )
-struct _IMAGE_DOS_HEADER;
-extern "C" _IMAGE_DOS_HEADER __ImageBase;
-#endif
-//------------------------------------------------------------------------------
 namespace psi::sweater::generic
 {
 //------------------------------------------------------------------------------
@@ -52,7 +47,7 @@ namespace psi::sweater::generic
 #pragma clang diagnostic ignored "-Wunknown-attributes"
 #endif // clang
 
-namespace events
+namespace events // see generic.hpp
 {
 #if defined( __GNUC__ )
 #   define WEAK __attribute__(( weak ))
@@ -549,20 +544,26 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
     // The owner of an awaited spread, once it has no pieces left: closes the
     // slot to newcomers and, while helpers are still joined, hands them the
     // coroutine to resume. Returns whether it did (the coroutine then
-    // suspends); if not, every helper has left already.
+    // suspends); if not, every worker has left already. wait_until_idle() has to
+    // wait for a suspended coroutine, which no item in a queue stands for: it is
+    // counted from before a worker can resume it until it has returned to that
+    // worker (see leave()).
     bool hand_over( std::coroutine_handle<> const awaiting ) noexcept
     {
         // Read only by a helper that saw continuation_bit, which is set below.
         continuation = awaiting;
         auto current{ gate.fetch_and( ~seats_mask, std::memory_order_acquire ) };
-        for ( ; ; )
+        if ( !( current & joined_mask ) )
+            return false;
+        detail::in_flight_inc();
+        do
         {
-            if ( !( current & joined_mask ) )
-                return false;
             // Release: the helper that leaves last reads continuation.
             if ( gate.compare_exchange_weak( current, current | continuation_bit, std::memory_order_acq_rel, std::memory_order_acquire ) )
                 return true;
-        }
+        } while ( current & joined_mask );
+        detail::in_flight_dec();
+        return false;
     }
 
     // The coroutine of an awaited spread runs again: every helper has left.
@@ -649,6 +650,7 @@ struct alignas( thrd_lite::destructive_interference_size ) shop::spread_slot
             [[ maybe_unused ]] auto const synchronised{ gate.load( std::memory_order_acquire ) };
             auto const awaiting{ continuation };
             awaiting.resume();
+            detail::in_flight_dec(); // the coroutine has ended or awaits something else
         }
     }
 
@@ -928,69 +930,23 @@ void shop::spread_slot::spinner_entry::operator()() noexcept
 
 // A worker's spreads take the worker's slots, one per level of nesting
 // (frames nest, so the one at the thread's depth is free); every other caller
-// takes one of the shared slots, looking at a few only, starting at one picked
-// by its thread and its depth: each look is a cache line that other callers
-// may be changing. A spread that finds no slot runs on its caller alone.
+// takes one of the shared slots. It starts to look at one picked by its thread
+// and its depth, as each look is a cache line that other callers may be
+// changing. A spread that finds no slot runs on its caller alone.
 static constexpr std::uint32_t spread_slots_per_worker       {  4 };
 static constexpr std::uint32_t spread_slots_for_other_threads{ 64 };
-static constexpr std::uint32_t spread_slots_looked_at        {  8 };
 
 auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_worker_index ) noexcept
 {
-    /// \note PSI_SWEATER_EXACT_WORKER_SELECTION requires the worker
-    /// index to be captured by the worker lambda - this makes it larger
-    /// than a void pointer and thus requries the 'synchronized_invocation'
-    /// path in the create thread call. This in turn causes deadlocks when
-    /// shops are created as global variables under
-    /// - Windows in DLLs (as the DLL entry procedure then blocks when it
-    ///   must not do so). As a workaround the worker index and the shop
-    ///   instance pointer are packed together (expecting to never be
-    ///   further apart than 2GB, avoiding the 64bit address canonical
-    ///   form pointer tagging complexities)
-    /// - Emscripten because threads are not created until control is
-    ///   yielded back to JS code (and sweat_shop constructor dead locks
-    ///   waiting for the workers to start - as control is never returned
-    ///   JS).
-    /// https://lwn.net/Articles/718888
-    /// https://source.android.com/devices/tech/debug/tagged-pointers
-    ///                                   (13.08.2020.) (Domagoj Saric)
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && ( defined( _WIN64 ) || defined( __LP64__ ) )
-    static_assert( sizeof( void * ) == 8 );
-    static std::byte /*const - MSVC '& on constant'!?*/ dummy_reference_object{};
-    auto const shop_offset{ reinterpret_cast<std::byte const *>( this ) - &dummy_reference_object };
-#   ifdef BOOST_GCC // narrowing into the bit field, the assertion below checks that nothing is lost
-#       pragma GCC diagnostic push
-#       pragma GCC diagnostic ignored "-Wconversion"
-#   endif
-    struct shop_and_worker_t
-    {
-        std:: int64_t shop_offset  : 48;
-        std::uint64_t worker_index : 16;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
-#   ifdef BOOST_GCC
-#       pragma GCC diagnostic pop
-#   endif
-    static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
-    BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
-#elif PSI_SWEATER_EXACT_WORKER_SELECTION
-    static_assert( sizeof( void * ) == 4 );
-#   ifdef _WIN32
-    using global_offset_t = std::uint32_t;
-    static std::byte const & dummy_reference_object{ reinterpret_cast<std::byte const &>( __ImageBase ) };
-#   else
-    using global_offset_t = std::int32_t;
-    static std::byte const dummy_reference_object{};
-#   endif
-    auto const shop_offset{ static_cast<global_offset_t>( reinterpret_cast<std::byte const *>( this ) - &dummy_reference_object ) };
-    struct shop_and_worker_t
-    {
-        global_offset_t shop_offset  : 27;
-        std::uint32_t   worker_index :  5;
-    } const shop_and_worker{ .shop_offset = shop_offset, .worker_index = new_worker_index };
-    static_assert( sizeof( void * ) == sizeof( shop_and_worker ) );
-    BOOST_ASSERT( shop_and_worker.shop_offset  == shop_offset  );
-    BOOST_ASSERT( shop_and_worker.worker_index == new_worker_index );
+    // The functor holds one pointer, so that the thread gets a copy of it as its
+    // argument (see thrd_lite::thread). One that is larger would have to be
+    // allocated, or the constructor of the shop would have to wait for the new
+    // thread to copy it. It must not wait: a thread that is created while a DLL
+    // is loaded (a global shop in the DLL) starts only after that, and
+    // Emscripten starts threads only when control returns to JavaScript.
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    auto const p_worker{ &pool_[ new_worker_index ] };
+    p_worker->p_parent = this;
 #else
     auto const p_shop{ this };
 #endif // EWS
@@ -999,10 +955,8 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
         [=]() noexcept
         {
 #       if PSI_SWEATER_EXACT_WORKER_SELECTION
-            // Integer arithmetic: the offset leaves the dummy object, which pointer arithmetic may not do
-            // (and GCC rightly flags as out of bounds).
-            auto & parent{ *reinterpret_cast<shop *>( reinterpret_cast<std::uintptr_t>( &dummy_reference_object ) + static_cast<std::uintptr_t>( static_cast<std::ptrdiff_t>( shop_and_worker.shop_offset ) ) ) };
-            auto const worker_index{ static_cast<hardware_concurrency_t>( shop_and_worker.worker_index ) };
+            auto & parent{ *p_worker->p_parent };
+            auto const worker_index{ static_cast<hardware_concurrency_t>( p_worker - &parent.pool_[ 0 ] ) };
 #       else
             auto & parent{ *p_shop };
             auto const worker_index{ static_cast<hardware_concurrency_t>( -1 ) };
@@ -1173,47 +1127,30 @@ auto shop::worker_loop( [[ maybe_unused ]] hardware_concurrency_t const new_work
 
 auto shop::number_of_worker_threads() const noexcept
 {
-    auto const worker_threads{ static_cast<hardware_concurrency_t>( pool_.size() ) };
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    BOOST_ASSUME( worker_threads <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    return worker_threads;
+    return static_cast<hardware_concurrency_t>( pool_.size() );
 }
+
+namespace
+{
+    // The largest number_of_workers(): PSI_SWEATER_MAX_HARDWARE_CONCURRENCY, for
+    // which 0 means no limit.
+    constexpr hardware_concurrency_t most_threads{ PSI_SWEATER_MAX_HARDWARE_CONCURRENCY ? PSI_SWEATER_MAX_HARDWARE_CONCURRENCY : std::numeric_limits<hardware_concurrency_t>::max() };
+} // anonymous namespace
 
 shop::shop()
     :
     consumer_token_{ queue_.consumer_token() }
 {
-#ifdef __GNUC__ // compilers with init_priority attribute (see hardware_concurency.hpp)
-    hardware_concurrency_t local_hardware_concurrency( thrd_lite::hardware_concurrency_max );
-#else
-    /// \note Avoid the static-initialization-order-fiasco (for compilers
-    /// not supporting the init_priority attribute) by not using the
-    /// global hardware_concurrency_max variable (i.e. allow users to
-    /// safely create plain global-variable sweat_shop singletons).
-    ///                                   (01.05.2017.) (Domagoj Saric)
-    hardware_concurrency_t local_hardware_concurrency( thrd_lite::get_hardware_concurrency_max() );
-#endif // __GNUC__
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    /// \note Fail-safe for possible future devices that may overflow
-    /// PSI_SWEATER_MAX_HARDWARE_CONCURRENCY or for cases like running an
-    /// ARMv7 slice on modern ARMv8 hardware.
-    ///                                   (14.12.2021.) (Domagoj Saric)
-    local_hardware_concurrency = std::min<hardware_concurrency_t>( local_hardware_concurrency, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    BOOST_ASSUME( local_hardware_concurrency > 0 );
-    create_pool( local_hardware_concurrency - PSI_SWEATER_USE_CALLER_THREAD );
+    // Not hardware_concurrency_max: a static object of another file may create
+    // a shop before that is initialised.
+    create_pool( std::min( thrd_lite::get_hardware_concurrency_max(), most_threads ) );
 }
 
 shop::~shop() noexcept { stop_and_destroy_pool(); }
 
 hardware_concurrency_t shop::number_of_workers() const noexcept
 {
-    auto const actual_number_of_workers{ number_of_worker_threads() + PSI_SWEATER_USE_CALLER_THREAD };
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    BOOST_ASSUME( actual_number_of_workers <= PSI_SWEATER_MAX_HARDWARE_CONCURRENCY );
-#endif
-    return static_cast<hardware_concurrency_t>( actual_number_of_workers );
+    return static_cast<hardware_concurrency_t>( spread_workers_ + PSI_SWEATER_USE_CALLER_THREAD );
 }
 
 // https://web.archive.org/web/20161026022836/http://www.route32.net/2016/09/ticks-scheduling-and-confighz-overview.html
@@ -1254,7 +1191,7 @@ bool shop::set_priority( thrd_lite::priority const new_priority ) noexcept
 #   if PSI_SWEATER_USE_CALLER_THREAD
         auto const caller_id{ ::gettid() };
 #   endif // PSI_SWEATER_USE_CALLER_THREAD
-        std::atomic<bool> all_set{ true };
+        std::atomic<bool> all_set{ spread_workers_ != 0 }; // the one worker of a parallelism of one takes part in no spread
         spread_the_sweat
         (
             thrd_lite::hardware_concurrency_max,
@@ -1288,7 +1225,7 @@ bool shop::bind_worker
     cpu_affinity_mask      const mask
 ) noexcept
 {
-    if ( worker_index >= number_of_worker_threads() ) // e.g. an empty pool (a parallelism of one)
+    if ( worker_index >= number_of_worker_threads() )
         return false;
     auto & thread{ pool_[ worker_index ] };
     auto succeeded{ thread.bind_to_cpu( mask ) };
@@ -1313,7 +1250,7 @@ bool shop::bind_worker
                 }
             }
         );
-        BOOST_ASSERT( result != 2 );
+        BOOST_ASSERT( ( result != 2 ) || !spread_workers_ ); // the one worker of a parallelism of one takes part in no spread
         succeeded |= ( result == 1 ); // the bool of thread::bind_to_cpu()
 #       endif // EWS or spread version
 #   endif // Linux
@@ -1334,8 +1271,11 @@ bool shop::bind_worker_to_cpu( hardware_concurrency_t const worker_index, unsign
 }
 
 PSI_COLD
-void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
+void shop::set_max_allowed_threads( hardware_concurrency_t max_threads )
 {
+    max_threads = std::clamp<hardware_concurrency_t>( max_threads, 1, most_threads );
+    if ( ( max_threads == number_of_workers() ) && !pool_.empty() )
+        return;
     // The tickets of spreads that have already completed may still be queued
     // (see spread_with_helpers()), and so may an invite handed to a worker
     // that has not woken up yet: the workers discard them as they stop.
@@ -1346,7 +1286,7 @@ void shop::set_max_allowed_threads( hardware_concurrency_t const max_threads )
 #endif // !NDEBUG
     BOOST_ASSERT_MSG( queue_.empty() || ( number_of_items() <= tickets + number_of_worker_threads() ), "Cannot change parallelism level while items are in queue." );
     stop_and_destroy_pool();
-    create_pool( max_threads - PSI_SWEATER_USE_CALLER_THREAD );
+    create_pool( max_threads );
 }
 
 std::uint32_t shop::number_of_items() const noexcept
@@ -1355,48 +1295,43 @@ std::uint32_t shop::number_of_items() const noexcept
 }
 
 PSI_COLD
-void shop::create_pool( hardware_concurrency_t const size )
+void shop::create_pool( hardware_concurrency_t const max_threads )
 {
+    BOOST_ASSERT( pool_.empty() );
+    auto const spread_workers{ static_cast<hardware_concurrency_t>( max_threads - PSI_SWEATER_USE_CALLER_THREAD ) };
+    auto const size          { std::max<hardware_concurrency_t>( 1, spread_workers ) };
     BOOST_ASSERT_MSG( size <= thrd_lite::get_hardware_concurrency_max(), "Requested parallelism level not offered in hardware." );
-    auto const current_size( pool_.size() );
-    if ( size == current_size )
-        return;
-    stop_and_destroy_pool();
     brexit_.store( false, std::memory_order_relaxed );
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
     open_spread_.store( 0, std::memory_order_relaxed ); // names a slot of the pool that is gone
 #endif
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    pool_.resize( size );
-#else
-    auto p_workers( std::make_unique<worker_thread[]>( size ) );
-    pool_ = { p_workers.get(), size };
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-
-#   if PSI_SWEATER_EXACT_WORKER_SELECTION
-    idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
-#   endif // EWS
-    if ( size )
+    pool_ = { new worker_thread[ size ], size };
+    BOOST_TRY
     {
+#   if PSI_SWEATER_EXACT_WORKER_SELECTION
+        idle_ = std::make_unique<idle_word[]>( ( size + idle_group - 1U ) / idle_group ); // zeroed: workers set their own bits
+#   endif // EWS
         auto const slot_count{ std::uint32_t{ size } * spread_slots_per_worker + spread_slots_for_other_threads };
         slots_      = std::make_unique<spread_slot[]>( slot_count );
         slot_count_ = slot_count;
         for ( std::uint32_t slot{ 0 }; slot < slot_count_; ++slot )
             slots_[ slot ].p_parent = this;
+        for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
+        {
+#       if PSI_SWEATER_EXACT_WORKER_SELECTION
+            pool_[ worker_index ].token_.emplace( queue_.producer_token() );
+#       endif // PSI_SWEATER_EXACT_WORKER_SELECTION
+            pool_[ worker_index ] = worker_loop( worker_index );
+        }
+        spread_workers_ = spread_workers;
     }
-    for ( hardware_concurrency_t worker_index{ 0 }; worker_index < size; ++worker_index )
+    BOOST_CATCH( ... ) // no memory, or a thread could not be started: the workers before it already run
     {
-#   if PSI_SWEATER_EXACT_WORKER_SELECTION
-        pool_[ worker_index ].token_.emplace( queue_.producer_token() );
-#   endif // PSI_SWEATER_EXACT_WORKER_SELECTION
-        pool_[ worker_index ] = worker_loop( worker_index );
+        stop_and_destroy_pool();
+        BOOST_RETHROW
     }
-#if !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    p_workers.release();
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    std::atomic_thread_fence( std::memory_order_seq_cst );
+    BOOST_CATCH_END
 }
-
 
 PSI_COLD
 void shop::stop_and_destroy_pool() noexcept
@@ -1404,10 +1339,14 @@ void shop::stop_and_destroy_pool() noexcept
     brexit_.store( true, std::memory_order_relaxed );
     wake_all_workers();
     for ( auto & worker : pool_ )
-        worker.join();
-    // Whatever the workers left queued (they do not stop before the queue is
-    // empty, this is the backstop) is run here: in particular, the entries
-    // for spreads look at their slots, which are freed only after that.
+    {
+        if ( worker.joinable() ) // not after a failure in create_pool()
+            worker.join();
+    }
+    // A worker stops when the queue looks empty to it, which it can do for a
+    // moment while others take from it. What is left is run here, on this
+    // thread: in particular, the entries for spreads look at their slots, which
+    // are freed only after that.
     {
         work_t work;
         while ( queue_.dequeue( work, consumer_token_ ) )
@@ -1417,16 +1356,13 @@ void shop::stop_and_destroy_pool() noexcept
         }
     }
     slots_.reset();
-    slot_count_ = 0;
+    slot_count_     = 0;
+    spread_workers_ = 0;
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     idle_.reset();
 #endif
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-    pool_.clear();
-#else
     delete[] pool_.data();
     pool_ = {};
-#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 }
 
 BOOST_NOINLINE
@@ -1504,7 +1440,7 @@ shop::spread_slot * shop::take_slot( [[ maybe_unused ]] bool const caller_is_wor
     // No counter shared by the callers: the address of a thread-local, hashed,
     // so that the spreads of one thread keep finding the same slot.
     auto const first{ static_cast<std::uint32_t>( ( ( reinterpret_cast<std::uintptr_t>( &this_threads_spread_depth ) >> 6 ) * 0x9E3779B1U ) >> 8 ) + depth };
-    for ( std::uint32_t tried{ 0 }; tried < spread_slots_looked_at; ++tried )
+    for ( std::uint32_t tried{ 0 }; tried < spread_slots_for_other_threads; ++tried )
     {
         auto & slot{ shared[ ( first + tried ) % spread_slots_for_other_threads ] };
         if ( slot.take() )
@@ -1564,14 +1500,13 @@ shop::spread_setup shop::set_up_spread
     parallelizable_iterations_count = 1;
 #endif // PSI_SWEATER_USE_PARALLELIZATION_COST
 
-    auto const worker_threads{ static_cast<hardware_concurrency_t>( number_of_worker_threads() ) };
-    auto const other_workers { static_cast<hardware_concurrency_t>( worker_threads - caller_is_worker ) };
-    auto const parts         { static_cast<hardware_concurrency_t>( std::min<iterations_t>( std::max<iterations_t>( 1, iterations / parallelizable_iterations_count ), other_workers + 1U ) ) };
+    auto const threads{ spread_workers_ + 1U - caller_is_worker }; // 0 for the one worker of a parallelism of one, which spreads alone
+    auto const parts  { std::max<iterations_t>( 1, std::min<iterations_t>( iterations / parallelizable_iterations_count, threads ) ) };
     // No limit on what a spread may leave queued is needed: one ticket per
     // slot, one invite per idle worker. The number of workers wanted is not
     // lowered before the last piece is claimed: doing that as pieces are
     // claimed makes small spreads slower (see docs/spread.md).
-    auto       wanted        { static_cast<hardware_concurrency_t>( parts - 1 ) };
+    auto       wanted { static_cast<hardware_concurrency_t>( parts - 1 ) };
 #if PSI_SWEATER_MACHINE_LOAD_LIMIT
     wanted = leave_cpus( wanted );
 #endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
@@ -1600,6 +1535,18 @@ shop::spread_setup shop::set_up_spread
     return { p_slot, wanted };
 }
 
+// The spinning workers learn of a spread that is not nested before anything
+// else is done for it (a nested one is announced only when it invites, see
+// invite_helpers()).
+BOOST_FORCEINLINE
+void shop::announce_unless_nested( [[ maybe_unused ]] spread_slot & slot, [[ maybe_unused ]] spread_slot const * const p_enclosing ) noexcept
+{
+#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
+    if ( !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
+        announce_spread( slot );
+#endif
+}
+
 BOOST_NOINLINE
 bool shop::spread_with_helpers
 (
@@ -1621,13 +1568,8 @@ bool shop::spread_with_helpers
     auto const p_enclosing{ spread_slot::running_in };
     slot.enclosing.store( p_enclosing, std::memory_order_relaxed ); // published by publish()
     auto const published{ slot.publish( spread, wanted ) };
-#if PSI_SWEATER_EXACT_WORKER_SELECTION && PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-    // The spinning workers learn of a spread that is not nested before
-    // anything else is done for it (a nested one is announced only when it
-    // invites, see invite_helpers()).
-    if ( published.invite && !( p_enclosing && ( p_enclosing->p_parent == this ) ) )
-        announce_spread( slot );
-#endif
+    if ( published.invite )
+        announce_unless_nested( slot, p_enclosing );
     // A worker that opens a spread inside a piece of another spread of this
     // pool tells that spread's caller where to find it (see leapfrog()).
     auto const nested_bit{ ( caller_is_worker && p_enclosing && ( p_enclosing->p_parent == this ) ) ? ( std::uint64_t{ 1 } << ( this_threads_worker % 64 ) ) : 0 };
@@ -1692,10 +1634,12 @@ bool shop::spread_async_start( async_spread & state, spread_work_template_t cons
     // Not nested in the sense of leapfrog(): the piece that awaits this may
     // return before it ends.
     slot.enclosing.store( nullptr, std::memory_order_relaxed );
-    auto const published{ slot.publish( spread, wanted ) };
+    auto const p_enclosing{ spread_slot::running_in };
+    auto const published  { slot.publish( spread, wanted ) };
+    if ( published.invite )
+        announce_unless_nested( slot, p_enclosing );
     if ( published.queue_ticket )
         queue_ticket( slot );
-    auto const p_enclosing{ spread_slot::running_in };
     auto const invitation { published.invite ? invite_helpers( slot, p_enclosing, published.queue_ticket ) : invite_result::sent };
 
     events::caller_work_begin( iterations );
@@ -1750,9 +1694,9 @@ void shop::spread_async_finish( async_spread & state ) noexcept
 // claimed piece by piece followed a similar rule: a spread from a shop with as
 // many items as threads waited on a barrier without spinning.
 #if PSI_SWEATER_X86_CORES
-static constexpr std::uint32_t crowded_caller_patience{ 300 };
+[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 300 };
 #else
-static constexpr std::uint32_t crowded_caller_patience{ 0 };
+[[ maybe_unused ]] static constexpr std::uint32_t crowded_caller_patience{ 0 };
 #endif // PSI_SWEATER_X86_CORES
 shop::join_spin_t shop::join_spin( [[ maybe_unused ]] bool const caller_is_worker ) const noexcept
 {

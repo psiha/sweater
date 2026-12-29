@@ -38,12 +38,11 @@
 
 #include <boost/core/no_exceptions_support.hpp>
 #include <boost/config_ex.hpp>
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-#include <psi/vm/containers/fc_vector.hpp>
-#endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <psi/functionoid/functionoid.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
@@ -52,20 +51,23 @@
 #include <memory>
 #include <new>
 #include <optional>
-#if !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <span>
-#endif // !PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
 #include <type_traits>
 #include <utility>
 #include <variant>
 //------------------------------------------------------------------------------
 
-// This impl owns its worker threads and so offers a per-worker thread-init hook
-// (events::worker_thread_init, a weak no-op a consumer may override with a
-// strong definition — same mechanism as the other generic-impl event hooks).
+// This impl owns its worker threads and so offers a per-worker thread-init hook:
+// events::worker_thread_init(), which a program can replace like the other event
+// functions (see namespace events below). 0 where it cannot, with MSVC and
+// clang-cl: those have no weak definitions, and a second one does not link.
 // Impls that run on OS-managed threads we do not create (apple/GCD, windows
 // thread pool) do not define this — callers must do per-task init there.
-#define PSI_SWEATER_HAS_WORKER_INIT_HOOK 1
+#ifdef __GNUC__
+#   define PSI_SWEATER_HAS_WORKER_INIT_HOOK 1
+#else
+#   define PSI_SWEATER_HAS_WORKER_INIT_HOOK 0
+#endif // __GNUC__
 
 //------------------------------------------------------------------------------
 namespace psi::sweater::queues { template <typename Work> class mpmc_moodycamel; }
@@ -201,7 +203,7 @@ public:
     bool spread_the_sweat( iterations_t const iterations, F && __restrict work, iterations_t const parallelizable_iterations_count = 1 ) noexcept
     {
         static_assert( noexcept( work( iterations, iterations ) ), "F must be noexcept" );
-        return spread_work( make_piece( work ), iterations, parallelizable_iterations_count );
+        return spread_work( make_piece( work ), iterations, std::max<iterations_t>( 1, parallelizable_iterations_count ) );
     }
 
     template <typename F> class spread_awaiter;
@@ -220,6 +222,12 @@ public:
     /// lvalue and moved into the awaiter otherwise.
     /// \note After the co_await the coroutine may run on another thread (see
     /// schedule()). The rules of spread_the_sweat() for <VAR>work</VAR> apply.
+    /// \note A coroutine that suspended is counted by wait_until_idle() until
+    /// it has been resumed and has ended or suspended again. Like fired work, it
+    /// must not call wait_until_idle() itself, which would wait for it.
+    /// \note The workers take part in at most 64 awaited spreads of a shop at a
+    /// time. The spreads of threads outside the pool count among these 64. One
+    /// that starts while 64 are open runs on its thread alone.
     template <typename F>
     [[ nodiscard ]] spread_awaiter<F> spread_async( iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count = 1 ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
     {
@@ -266,9 +274,8 @@ public:
     /// item. From one of the pool's own workers it queues the item on the
     /// worker's own queue, without a signal, like a yield: the worker takes
     /// it as soon as the item it runs now returns, unless an idle worker
-    /// steals it first. Returns false when the pool has no workers (a
-    /// parallelism of one) and when the item cannot be queued. The call is
-    /// counted by wait_until_idle().
+    /// steals it first. Returns false when the item cannot be queued. The call
+    /// is counted by wait_until_idle().
     template <void ( * fn )( void * ) noexcept>
     bool submit_raw( void * const context ) noexcept
     {
@@ -492,6 +499,20 @@ public:
     bool bind_worker       ( hardware_concurrency_t worker_index, cpu_affinity_mask ) noexcept;
     bool bind_worker_to_cpu( hardware_concurrency_t worker_index, unsigned cpu_id   ) noexcept;
 
+    /// Changes how many threads work on a spread, its caller included. With 1,
+    /// every spread runs on its caller alone and one worker runs what is fired;
+    /// 0 counts as 1, and more than PSI_SWEATER_MAX_HARDWARE_CONCURRENCY as that
+    /// number, if it is set. Unless that is already their number, all workers are
+    /// stopped and new ones are started, without the priority and the CPUs that
+    /// set_priority() and bind_worker() gave to the old ones.
+    ///
+    /// The shop must have nothing to do: no spread may run and no item may wait
+    /// or run, and no other thread may use the shop during the call. Work that
+    /// runs on the shop must therefore not call this either.
+    ///
+    /// Throws when a thread cannot be started or there is no memory. The shop
+    /// then has no workers: spreads run on their callers and nothing can be
+    /// fired, until a later call succeeds.
     void set_max_allowed_threads( hardware_concurrency_t max_threads );
 
     std::uint32_t number_of_items() const noexcept;
@@ -523,7 +544,7 @@ private:
     struct spread_count {};
 #endif // PSI_SWEATER_CPU_SHARING
 
-    void create_pool( hardware_concurrency_t size );
+    void create_pool( hardware_concurrency_t max_threads );
 
     void stop_and_destroy_pool() noexcept;
 
@@ -627,6 +648,9 @@ private:
     {
         static_assert( noexcept( std::declval<Functor &>()() ), "Fire and forget work has to be noexcept" );
 
+        if ( PSI_UNLIKELY( this->pool_.empty() ) ) // see set_max_allowed_threads()
+            return false;
+
         if constexpr( work_t::requires_allocation<Functor> )
         {
             struct self_destructed_work
@@ -655,9 +679,6 @@ private:
                 Functor * __restrict p_functor = nullptr;
             }; // struct self_destructed_work
             static_assert( std::is_trivially_destructible_v<self_destructed_work> );
-
-            if ( PSI_UNLIKELY( this->pool_.empty() ) )
-                return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
 
             return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
@@ -701,9 +722,6 @@ private:
                 alignas( alignof( Functor ) ) char storage[ sizeof( Functor ) ];
             }; // struct self_destructed_work
 
-            if ( PSI_UNLIKELY( this->pool_.empty() ) )
-                return fire_on_a_detached_thread( self_destructed_work{ std::forward<Args>( args )... } );
-
             return enqueue_or_discard( self_destructed_work{ std::forward<Args>( args )... } );
         }
     }
@@ -718,33 +736,6 @@ private:
             return true;
         item.template target_as<Work>().discard();
         return false;
-    }
-
-    // A parallelism of one leaves the pool empty (the caller of a spread is the
-    // one thread): a fired item then gets a detached thread of its own that
-    // owns it and touches nothing of the shop, so the shop does not wait for it
-    // (also not in its destructor). No thread setup: it inherits that of the
-    // firing thread. A thread that cannot be started is a failed fire.
-    template <typename Work>
-    static bool fire_on_a_detached_thread( Work && work ) noexcept
-    {
-        auto const p_work{ new ( std::nothrow ) Work{ std::move( work ) } };
-        if ( !p_work )
-        {
-            work.discard();
-            return false;
-        }
-        detail::in_flight_inc(); // the in_flight_dec() is in the work
-        thrd_lite::thread thread;
-        if ( !thread.try_start( [ p_work ]() noexcept { ( *p_work )(); delete p_work; } ) )
-        {
-            detail::in_flight_dec();
-            p_work->discard();
-            delete p_work;
-            return false;
-        }
-        thread.detach();
-        return true;
     }
 
     // Queues a fired item and signals a worker for it. The item is counted
@@ -780,6 +771,7 @@ private:
     // The nesting rule (see generic.cpp): whether it invited a worker, left
     // the idle workers to the spread around this one, or found none idle.
     enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
+    void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
     invite_result invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
@@ -810,6 +802,8 @@ private:
         void notify() noexcept;
 
         bool enqueue( work_t &&, my_queue & ) noexcept;
+
+        shop * p_parent{ nullptr }; // set before the thread starts, which gets a pointer to this object (see worker_loop())
 
         // event_ gets its own cache line: the worker side spins/waits on (and
         // CASes) its words while the producer side takes token_mutex_ and
@@ -860,9 +854,11 @@ private:
     // the set is not touched while a worker has items to run. By the idle
     // pairing (see fence_after_rmw() in generic.cpp) either the worker sees a
     // queued item or its producer sees the worker (and claims and signals it).
-    // A worker never sleeps (or exits) while the queue has items either, so an
-    // item that a dequeue spuriously reports as missing (concurrent dequeues
-    // in progress make the queue look empty for a moment) is still found.
+    // A worker never sleeps while the queue has items either, so an item that a
+    // dequeue spuriously reports as missing (concurrent dequeues in progress
+    // make the queue look empty for a moment) is still found. A worker that is
+    // told to stop exits without that second look: stop_and_destroy_pool() runs
+    // what is left.
     // What the set cannot say is that a worker that is not in it runs an
     // item: executing_ does (see enqueue_on()).
     void set_idle             ( hardware_concurrency_t worker_index ) noexcept; // followed by a fence
@@ -959,18 +955,10 @@ private:
     // For the last-resort drain of the queue (see stop_and_destroy_pool()).
     my_queue::consumer_token_t consumer_token_;
 
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY
-#   ifdef __ANDROID__
-#       define NUM_THREAD_CORRECTIONS 0
-#   else
-#       define NUM_THREAD_CORRECTIONS PSI_SWEATER_USE_CALLER_THREAD
-#   endif
-    using pool_threads_t = psi::vm::fc_vector<worker_thread, PSI_SWEATER_MAX_HARDWARE_CONCURRENCY - NUM_THREAD_CORRECTIONS>;
-#   undef NUM_THREAD_CORRECTIONS
-#else
-    using pool_threads_t = std::span<worker_thread>;
-#endif
-    pool_threads_t pool_;
+    std::span<worker_thread> pool_;
+    // The workers that take part in spreads: all of them, or none when the one
+    // worker of the pool is there only for fired work (a parallelism of one).
+    hardware_concurrency_t spread_workers_{ 0 };
 }; // class shop
 
 template <typename F>
@@ -979,7 +967,7 @@ class [[ nodiscard ]] shop::spread_awaiter
 public:
     spread_awaiter( shop & pool, iterations_t const iterations, F && work, iterations_t const parallelizable_iterations_count ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
         : work_ ( std::forward<F>( work ) ),
-          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = parallelizable_iterations_count, .piece = {}, .spread = {} }
+          state_{ .pool = &pool, .iterations = iterations, .parallelizable_iterations_count = std::max<iterations_t>( 1, parallelizable_iterations_count ), .piece = {}, .spread = {} }
     {}
     // The spread points at the work and at the state, which therefore never move.
     spread_awaiter( spread_awaiter const & ) = delete;
@@ -998,16 +986,41 @@ private:
     async_spread state_;
 }; // class shop::spread_awaiter
 
+/// The pool calls these functions on the thread that the event happens on. They
+/// do nothing, and where PSI_SWEATER_HAS_WORKER_INIT_HOOK is 1 they are weak
+/// symbols (see generic.cpp) that a program can replace with its own definition.
+/// Define them with their qualified name,
+/// `void psi::sweater::generic::events::spread_begin( std::uint32_t ) noexcept {}`:
+/// one whose parameters are not those declared here then does not compile.
+/// Without exact worker selection every worker index is -1.
 namespace events
 {
-    /// Invoked once on each pool worker thread, on that thread, just before it
-    /// begins processing work. A weak no-op by default (defined in generic.cpp,
-    /// like the instrumentation hooks alongside it); a consumer may override it
-    /// with a strong definition to perform per-thread initialisation the pool
-    /// is unaware of — e.g. mimalloc's mi_thread_init() so a worker whose first
-    /// allocation is an in-place realloc does not dereference a not-yet-
-    /// initialised (NULL) thread heap.
-    void worker_thread_init( hardware_concurrency_t worker_index ) noexcept;
+    /// Invoked once on each pool worker thread just before it begins processing
+    /// work, for per-thread initialisation the pool is unaware of — e.g.
+    /// mimalloc's mi_thread_init() so a worker whose first allocation is an
+    /// in-place realloc does not dereference a not-yet-initialised (NULL) thread
+    /// heap.
+    void worker_thread_init     ( hardware_concurrency_t worker_index                                       ) noexcept;
+
+    void worker_work_begin      ( hardware_concurrency_t worker_index                                       ) noexcept; ///< takes a queued item: fired work, or a ticket or an invite of a spread
+    void worker_work_end        ( hardware_concurrency_t worker_index                                       ) noexcept;
+    void worker_sleep_begin     ( hardware_concurrency_t worker_index                                       ) noexcept;
+    void worker_sleep_end       ( hardware_concurrency_t worker_index                                       ) noexcept;
+
+    void spread_begin           ( std::uint32_t iterations                                                  ) noexcept;
+    void spread_preexisting_work( hardware_concurrency_t items_in_shop                                      ) noexcept; ///< a thread outside the pool spreads while the shop has other work
+    void spread_recursive_call  ( hardware_concurrency_t worker_index, hardware_concurrency_t items_in_shop ) noexcept; ///< a worker of the pool spreads
+    void spread_without_slot    ( std::uint32_t iterations                                                  ) noexcept; ///< every slot is taken: the spread runs on its caller alone
+    void spread_invite          ( hardware_concurrency_t workers                                            ) noexcept; ///< idle workers are asked to join
+    void spread_entry_enters    ( bool invited                                                              ) noexcept; ///< a worker is about to join, by an invite or by the ticket
+    void spread_leapfrog        (                                                                           ) noexcept; ///< a caller that waits for its spread joins one nested in it
+    void alone_claims_decided   ( std::chrono::nanoseconds alone_for, bool larger_claims                    ) noexcept; ///< whether a caller that nobody joined takes more at a time
+    void spread_end             ( hardware_concurrency_t workers, bool caller_used                          ) noexcept; ///< how many workers joined
+
+    void caller_work_begin      ( std::uint32_t iterations                                                  ) noexcept; ///< the caller of a spread runs its share
+    void caller_work_end        (                                                                           ) noexcept;
+    void caller_join_begin      ( bool spinning                                                             ) noexcept; ///< the caller waits for the workers that joined
+    void caller_join_end        (                                                                           ) noexcept;
 } // namespace events
 
 //------------------------------------------------------------------------------

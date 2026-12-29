@@ -83,7 +83,8 @@ template <typename Shop>
 
 // The threads of the pool that run fired work and the pieces of spreads (the
 // generic pool counts the calling thread of a spread as a worker, where it
-// takes part).
+// takes part). None for a generic pool with a parallelism of one, whose one
+// worker only runs what is fired.
 template <typename Shop>
 unsigned worker_threads( Shop const & work_shop ) noexcept
 {

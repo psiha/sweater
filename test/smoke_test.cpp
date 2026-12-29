@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -262,7 +263,7 @@ namespace
 TEST( SweaterSmoke, FiringWorkThatThrowsWhenMovedThrows )
 {
     psi::sweater::shop work_shop;
-    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending on detached threads
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) ); // the work of earlier cases may still be ending
     check_failure_to_fire( work_shop );
     EXPECT_EQ( psi::sweater::in_flight_count(), 0U );
     EXPECT_TRUE( work_shop.fire_and_forget( large_work<true>{} ) );
@@ -377,26 +378,19 @@ namespace
 {
     // A shop used by the constructor of a static object, before main() and maybe
     // before the library's own static objects are initialised.
-    template <typename Shop>
-    unsigned spread_and_count()
+    unsigned const spread_before_main{ []
     {
-        Shop work_shop;
+        psi::sweater::shop work_shop;
         std::atomic<unsigned> sum{ 0 };
         work_shop.spread_the_sweat( 1000, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); } );
         psi::sweater::spread_chunked( work_shop, [ &sum ]( auto const begin, auto const end ) noexcept { sum += static_cast<unsigned>( end - begin ); }, 1000 );
-        return sum;
-    }
-    // The generic pool still reads hardware_concurrency_max in its constructor.
-    constexpr bool works_before_main{ !std::is_same_v<psi::sweater::shop, psi::sweater::generic::shop> };
-
-    unsigned const spread_before_main{ spread_and_count<std::conditional_t<works_before_main, psi::sweater::shop, psi::sweater::single_threaded::shop>>() };
+        return sum.load();
+    }() };
 } // anonymous namespace
 
 TEST( SweaterSmoke, SpreadsBeforeMain )
 {
     EXPECT_EQ( spread_before_main, 2000U );
-    if ( !works_before_main )
-        GTEST_SKIP() << "tried with the single-threaded shop only";
 }
 
 // The caller takes part in a spread, so one completes when the pool has no thread
@@ -461,10 +455,6 @@ TEST( SweaterSmoke, DispatchLiteIntoASlotAllocatesNothing )
             GTEST_SKIP() << "allocations are not counted under a sanitizer";
         }
         psi::sweater::shop work_shop;
-        if ( work_shop.number_of_workers() < 2 )
-        {
-            GTEST_SKIP() << "without workers fired work runs on a thread of its own";
-        }
         psi::thrd_lite::result_slot<int> number;
         for ( int value{ 0 }; value < 1'000; ++value ) // the queues get their blocks
         {
@@ -503,9 +493,7 @@ TEST( SweaterSmoke, DispatchOutcomeCapturesException )
 //------------------------------------------------------------------------------
 // The cases below hold for any parallelism. Their point is a parallelism of
 // one (a single CPU machine, affinity mask or container quota): the shop then
-// has no pool threads, a spread runs on its caller and each fired item on a
-// detached thread of its own, which nothing joins - the tests that fire wait
-// for their fired work with wait_until_idle() before their locals go away.
+// has one worker, which runs what is fired, and a spread runs on its caller.
 // EveryCaseWithOneCpu runs this whole file that way.
 //------------------------------------------------------------------------------
 
@@ -553,6 +541,18 @@ TEST( SweaterSmoke, FiredWorkDoesNotRunInsideTheFireCall )
     fire_returned.store( true, std::memory_order_release );
     EXPECT_TRUE( wait_for( done ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+}
+
+// The number of iterations that are worth a thread: 0 counts as 1.
+TEST( SweaterSmoke, NoParallelizableIterationsCountAsOne )
+{
+    std::atomic<int> sum{ 0 };
+    psi::sweater::shop work_shop;
+    work_shop.spread_the_sweat( 1000, [ & ]( auto const start, auto const end ) noexcept
+    {
+        sum.fetch_add( static_cast<int>( end - start ), std::memory_order_relaxed );
+    }, 0 );
+    EXPECT_EQ( sum.load(), 1000 );
 }
 
 TEST( SweaterSmoke, SpreadCompletesWhileFiredWorkIsInFlight )
@@ -652,69 +652,53 @@ TEST( SweaterSmoke, AParallelismOfOneSpreadsOnTheCaller )
     EXPECT_TRUE( wait_for( done ) );
 
     EXPECT_EQ( sum.load(), 2000 );
-    EXPECT_EQ( off_caller.load(), 0 );
+    // Not counting the caller (PSI_SWEATER_USE_CALLER_THREAD), the one is a worker
+    // that takes part.
+    if ( psi::sweater::test::worker_threads( work_shop ) == 0 )
+    {
+        EXPECT_EQ( off_caller.load(), 0 );
+    }
 
     auto future{ work_shop.dispatch( []() noexcept -> int { return 42; } ) };
     EXPECT_EQ( future.get(), 42 );
 
-    // There is no pool thread to bind.
-    EXPECT_FALSE( work_shop.bind_worker_to_cpu( 0, static_cast<unsigned>( ::sched_getcpu() ) ) );
+    // There is one worker to bind. (Without exact worker selection a worker binds
+    // itself in a spread, and this one takes part in none.)
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
+    EXPECT_TRUE ( work_shop.bind_worker_to_cpu( 0, static_cast<unsigned>( ::sched_getcpu() ) ) );
+#endif // EWS
+    EXPECT_FALSE( work_shop.bind_worker_to_cpu( 1, static_cast<unsigned>( ::sched_getcpu() ) ) );
     EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
 }
 
-// A thread that cannot be created is a failed fire: reported as one, the work
-// neither run nor leaked, and the shop usable afterwards.
-TEST( SweaterSmoke, AParallelismOfOneReportsAThreadItCannotCreate )
+// What is fired runs on the one worker, one item after the other, also when it
+// comes from an item, and spreads that start in an item stay on the worker.
+TEST( SweaterSmoke, AParallelismOfOneRunsFiredWorkOnOneWorker )
 {
-    ::rlimit original;
-    ASSERT_EQ( ::getrlimit( RLIMIT_NPROC, &original ), 0 );
-    struct restores_limit
-    {
-        ::rlimit const & limit;
-        ~restores_limit() noexcept { ::setrlimit( RLIMIT_NPROC, &limit ); }
-    };
-
-    struct counted
-    {
-        counted( std::atomic<int> & counter ) noexcept : alive{ &counter } { counter.fetch_add( 1 ); }
-        counted( counted && other ) noexcept : alive{ std::exchange( other.alive, nullptr ) } {}
-        ~counted() noexcept { if ( alive ) alive->fetch_sub( 1 ); }
-        std::atomic<int> * alive;
-    };
-    std::atomic<int> captures_alive{ 0 };
-    std::atomic<int> runs          { 0 };
-
     psi::sweater::shop work_shop;
     work_shop.set_max_allowed_threads( 1 );
+    std::set<std::thread::id> threads; // no lock: only the worker uses it
+    std::atomic<int> sum{ 0 };
+    for ( int i{ 0 }; i < 100; ++i )
     {
-        restores_limit const restore{ original };
-        // No more threads for this user (the limit counts those of all its
-        // processes; it does not apply to a privileged process).
-        ::rlimit const none{ .rlim_cur = 1, .rlim_max = original.rlim_max };
-        ASSERT_EQ( ::setrlimit( RLIMIT_NPROC, &none ), 0 );
+        ASSERT_TRUE( work_shop.fire_and_forget( [ & ]() noexcept
         {
-            pthread_t probe;
-            if ( ::pthread_create( &probe, nullptr, []( void * ) -> void * { return nullptr; }, nullptr ) == 0 )
+            threads.insert( std::this_thread::get_id() );
+            auto const chunk{ [ & ]( auto const start, auto const end ) noexcept
             {
-                ::pthread_join( probe, nullptr );
-                GTEST_SKIP() << "the thread limit does not apply to this process";
-            }
-        }
-
-        EXPECT_FALSE( work_shop.fire_and_forget( [ &runs, capture = counted{ captures_alive } ]() noexcept { runs.fetch_add( 1 ); } ) );
-        EXPECT_EQ( captures_alive.load(), 0 );
-
-        auto future{ work_shop.dispatch( [ &runs, capture = counted{ captures_alive } ]() noexcept -> int { runs.fetch_add( 1 ); return 1; } ) };
-        EXPECT_THROW( future.get(), std::bad_alloc );
-        auto lite_future{ work_shop.dispatch_lite( [ &runs, capture = counted{ captures_alive } ]() noexcept -> int { runs.fetch_add( 1 ); return 1; } ) };
-        EXPECT_THROW( lite_future.get(), std::bad_alloc );
-        EXPECT_EQ( captures_alive.load(), 0 );
+                threads.insert( std::this_thread::get_id() );
+                sum.fetch_add( static_cast<int>( end - start ), std::memory_order_relaxed );
+            } };
+            work_shop.spread_the_sweat( 10, chunk );
+            auto const await_spread{ [ & ]() -> psi::sweater::test::detached { co_await work_shop.spread_async( 10, chunk ); } };
+            await_spread();
+            fire( work_shop, [ & ]() noexcept { threads.insert( std::this_thread::get_id() ); } );
+        } ) );
     }
-    EXPECT_EQ( runs.load(), 0 );
-    EXPECT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
-
-    auto after{ work_shop.dispatch( []() noexcept -> int { return 43; } ) };
-    EXPECT_EQ( after.get(), 43 );
+    ASSERT_TRUE( psi::sweater::wait_until_idle( std::chrono::seconds( 30 ) ) );
+    EXPECT_EQ( sum.load(), 2000 );
+    EXPECT_EQ( threads.size(), 1U );
+    EXPECT_FALSE( threads.contains( std::this_thread::get_id() ) );
 }
 #endif // __linux__
 
@@ -729,6 +713,9 @@ namespace
             ids.insert( static_cast<pid_t>( std::stol( entry.path().filename().string() ) ) );
         return ids;
     }
+
+    // One worker also with a parallelism of one.
+    unsigned pool_threads( psi::sweater::shop const & work_shop ) noexcept { return std::max( 1U, psi::sweater::test::worker_threads( work_shop ) ); }
 
     // Calls set_up( shop ) on a shop that was constructed just now, whose workers
     // may not have started yet, and then check( id ) for the thread of each worker.
@@ -748,7 +735,7 @@ namespace
                 ++workers;
                 check( id );
             }
-            EXPECT_EQ( workers, psi::sweater::test::worker_threads( work_shop ) );
+            EXPECT_EQ( workers, pool_threads( work_shop ) );
         }
     }
 } // anonymous namespace
@@ -777,7 +764,7 @@ TEST( SweaterSmoke, BindWorkerBindsTheWorkerAndNotTheCaller )
     (
         [ & ]( psi::sweater::shop & work_shop )
         {
-            for ( auto worker{ 0U }; worker < psi::sweater::test::worker_threads( work_shop ); ++worker )
+            for ( auto worker{ 0U }; worker < pool_threads( work_shop ); ++worker )
                 EXPECT_TRUE( work_shop.bind_worker_to_cpu( static_cast<psi::thrd_lite::hardware_concurrency_t>( worker ), static_cast<unsigned>( cpus.front() ) ) );
         },
         [ & ]( pid_t const worker )

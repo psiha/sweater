@@ -159,16 +159,16 @@ TEST( Schedule, HopsAllocateNothing )
     EXPECT_TRUE( settles( pool ) );
 }
 
-// With a parallelism of one the pool has no workers: the coroutine goes on
-// on the calling thread, as a spread runs on its caller alone.
-TEST( Schedule, StaysOnTheCallerWithoutWorkers )
+// With a parallelism of one, too, there is a worker for the coroutine.
+TEST( Schedule, MovesToTheWorkerOfAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
     outcome result;
     hop( pool, 3, result );
-    ASSERT_TRUE( result.done.load( std::memory_order_acquire ) );
-    EXPECT_EQ( result.after, std::this_thread::get_id() );
+    result.wait();
+    EXPECT_NE( result.after, std::this_thread::get_id() );
+    EXPECT_TRUE( settles( pool ) );
 }
 
 // Many coroutines hopping at once, from several threads: every hop resumes
@@ -291,10 +291,55 @@ TEST( SpreadAsync, AwaitingASpreadAllocatesNothing )
     EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ spreads } );
 }
 
-TEST( SpreadAsync, RunsOnTheCallerWithoutWorkers )
+// An awaited spread is not idle work: not while a worker still runs a chunk of
+// it, and not while the coroutine that this worker then resumes runs.
+TEST( SpreadAsync, IsCountedUntilTheResumedCoroutineReturns )
+{
+    shop pool;
+    if ( pool.number_of_workers() < 2 )
+        GTEST_SKIP() << "the pool has no worker besides the calling thread";
+    ASSERT_TRUE( detail::wait_until_idle( std::chrono::seconds{ 30 } ) );
+
+    auto const caller{ std::this_thread::get_id() };
+    std::atomic<bool> joined       { false };
+    std::atomic<bool> end_chunk    { false };
+    std::atomic<bool> resumed      { false };
+    std::atomic<bool> end_coroutine{ false };
+    std::atomic<bool> ended        { false };
+    auto const await_spread_and_wait{ [ & ]() -> detached // outlives the coroutine, which uses its captures
+    {
+        co_await pool.spread_async( 2, [ & ]( std::uint32_t, std::uint32_t ) noexcept
+        {
+            if ( std::this_thread::get_id() == caller )
+                test::wait_for( [ & ] { return joined.load(); } );
+            else
+            {
+                joined = true;
+                test::wait_for( [ & ] { return end_chunk.load(); } );
+            }
+        } );
+        resumed = true;
+        test::wait_for( [ & ] { return end_coroutine.load(); } );
+        ended = true;
+    } };
+    await_spread_and_wait();
+    // The awaiting thread is back here, the worker is in its chunk.
+    EXPECT_TRUE ( test::wait_for( [ & ] { return joined.load(); } ) );
+    EXPECT_FALSE( detail::wait_until_idle( std::chrono::milliseconds{ 50 } ) ) << "in the spread";
+    end_chunk = true;
+    EXPECT_TRUE ( test::wait_for( [ & ] { return resumed.load(); } ) );
+    EXPECT_FALSE( detail::wait_until_idle( std::chrono::milliseconds{ 50 } ) ) << "in the resumed coroutine";
+    end_coroutine = true;
+    EXPECT_TRUE ( test::wait_for( [ & ] { return ended.load(); } ) );
+    EXPECT_TRUE ( detail::wait_until_idle( std::chrono::seconds{ 30 } ) );
+}
+
+TEST( SpreadAsync, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
+    if ( test::worker_threads( pool ) )
+        GTEST_SKIP() << "the one thread is a worker that takes part in spreads (PSI_SWEATER_USE_CALLER_THREAD)";
     std::vector<std::uint32_t> hits( 1'000, 0 );
     std::uint64_t sum{ 0 };
     outcome result;
@@ -462,10 +507,12 @@ TEST( WhenAll, AwaitingAllocatesNothing )
     EXPECT_EQ( allocations.load( std::memory_order_relaxed ) - before, std::uint64_t{ awaits } );
 }
 
-TEST( WhenAll, RunsOnTheCallerWithoutWorkers )
+TEST( WhenAll, RunsOnTheCallerWithAParallelismOfOne )
 {
     shop pool;
     pool.set_max_allowed_threads( 1 );
+    if ( test::worker_threads( pool ) )
+        GTEST_SKIP() << "the one thread is a worker that takes part in spreads (PSI_SWEATER_USE_CALLER_THREAD)";
     std::uint64_t sum{ 0 };
     outcome result;
     await_sum( pool, sum, result );

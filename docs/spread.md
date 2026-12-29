@@ -86,8 +86,8 @@ the caller's closure only after it has claimed an index, with the reference coun
 heap object replaced by a gate that the shop owns.
 
 A worker uses its own slots, one per level of nesting, and every other thread takes
-one of a set of shared slots. A spread that finds no free slot runs on its caller
-alone and reports `events::spread_without_slot()`.
+one of 64 shared slots, as does every awaited spread. A spread that finds no free
+slot runs on its caller alone and reports `events::spread_without_slot()`.
 
 ## How the workers learn of a spread
 

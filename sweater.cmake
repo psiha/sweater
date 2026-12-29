@@ -357,20 +357,6 @@ if ( TARGET Boost::boost )
     target_link_libraries( psi_sweater PUBLIC Boost::boost )
 endif()
 
-# psi::vm::fc_vector — fixed-capacity worker pool when
-# PSI_SWEATER_MAX_HARDWARE_CONCURRENCY > 0 (mobile). Desktop builds leave
-# MAX=0 and use std::span + heap allocation instead, so the header is not
-# pulled in there. Prefer an already-built psi_vm target; otherwise a sibling
-# submodule at ../vm (host layout: deps/psiha/vm).
-if ( TARGET psi_vm )
-    target_link_libraries( psi_sweater PUBLIC psi_vm )
-else()
-    set( _sweater_vm_sibling "${CMAKE_CURRENT_LIST_DIR}/../vm/include" )
-    if ( EXISTS "${_sweater_vm_sibling}/psi/vm/containers/fc_vector.hpp" )
-        target_include_directories( psi_sweater PUBLIC "${_sweater_vm_sibling}" )
-    endif()
-endif()
-
 # ── Outcome (optional, opt-in) ───────────────────────────────────────────────
 # psi::thrd_lite::outcome_promise/outcome_future (threading/outcome_future.hpp)
 # and shop::dispatch_outcome() build atop ned14/outcome's outcome<T> (value /

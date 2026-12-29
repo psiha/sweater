@@ -95,6 +95,10 @@ target_compile_definitions( sweater_long_task_single_threaded_test PRIVATE SWEAT
 # the coroutines that the pool resumes.
 # Built where the generic pool is the library's implementation.
 if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
+    if ( CMAKE_SYSTEM_NAME STREQUAL "Linux" ) # --wrap lets the test count and refuse the threads of a pool, and refuse memory to its queue
+        sweater_add_test( sweater_pool_size_test pool_size_test.cpp )
+        target_link_options( sweater_pool_size_test PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=malloc -Wl,--wrap=posix_memalign )
+    endif()
     sweater_add_test( sweater_nested_spread_test   nested_spread_test.cpp   )
     sweater_add_test( sweater_spread_lifetime_test spread_lifetime_test.cpp )
     sweater_add_test( sweater_coroutine_test       coroutine_test.cpp       )
