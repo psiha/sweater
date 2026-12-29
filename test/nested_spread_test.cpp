@@ -1342,7 +1342,10 @@ TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
         }
         best_share = std::max( best_share, static_cast<double>( same ) / compared );
     }
-    EXPECT_GE( best_share * participants, 1.5 ) << "at best " << best_share << " of the pieces of the first round ran on the thread that ran them the time before, with " << participants << " threads";
+    if ( !test::thread_sanitizer ) // which keeps the workers off their cores for too long: races only
+    {
+        EXPECT_GE( best_share * participants, 1.5 ) << "at best " << best_share << " of the pieces of the first round ran on the thread that ran them the time before, with " << participants << " threads";
+    }
     EXPECT_TRUE( settles( work_shop ) );
 }
 
@@ -1595,6 +1598,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
 // spread waits in its pieces until it is.
 TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueued )
 {
+    workers_do_not_spin const no_spin{};
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
         GTEST_SKIP() << "needs at least two worker threads";
@@ -1611,8 +1615,9 @@ TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueue
                 []() noexcept {},
                 [&]
                 {
+                    if ( !stay_asleep( 1 ) ) // one that is awake would come without an invite
+                        return;
                     test_events::let_through = true;
-                    std::this_thread::sleep_for( std::chrono::milliseconds{ 20 } ); // the free worker goes to sleep
                     test_events::hold_inviters.store( true, std::memory_order_release );
                     auto const before{ test_events::invites_sent };
                     work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept
@@ -1858,7 +1863,7 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                     constexpr std::uint32_t    outer_iterations{ 1024 };
                     std::atomic<std::uint32_t> outer_ran       { 0     };
                     std::atomic<bool         > inner_started   { false };
-                    std::atomic<bool         > first_piece_done{ false };
+                    std::atomic<bool         > asked_again     { false };
                     auto const caller{ std::this_thread::get_id() };
                     bool       nested{ false };
                     work_shop.spread_the_sweat( outer_iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
@@ -1879,17 +1884,22 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                         {
                             if ( std::this_thread::get_id() != caller )
                             {
-                                wait_for( [ & ] { return first_piece_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
+                                // Not only until the caller's first piece ends: this
+                                // thread could then take all the others before the
+                                // caller asks again.
+                                wait_for( [ & ] { return asked_again.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } );
                                 return;
                             }
                             if ( !std::exchange( first, false ) )
+                            {
+                                asked_again.store( true, std::memory_order_release );
                                 return;
+                            }
                             invites_at_start = test_events::invites_sent - before;
                             inner_started.store( true, std::memory_order_release );
                             // The outer spread runs out of pieces: the free worker takes the rest.
                             outer_ran_out = wait_for( [ & ] { return outer_ran.load( std::memory_order_acquire ) == outer_iterations - own; }, std::chrono::seconds{ 5 } );
                             after_first_piece = test_events::invites_sent;
-                            first_piece_done.store( true, std::memory_order_release );
                         } );
                         invites_after_a_piece = test_events::invites_sent - after_first_piece;
                         outer_ran.fetch_add( own, std::memory_order_release );
