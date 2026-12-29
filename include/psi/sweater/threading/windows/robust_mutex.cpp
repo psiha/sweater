@@ -11,10 +11,9 @@
 //------------------------------------------------------------------------------
 #include "../robust_mutex.hpp"
 #include "kernel_object_name.hpp"
+#include "wait_until_deadline.hpp"
 
 #include <boost/assert.hpp>
-
-#include <algorithm>
 
 #include <windows.h>
 //------------------------------------------------------------------------------
@@ -50,38 +49,20 @@ namespace
     constexpr std::uint32_t held_bit           { 1 << 0 };
     constexpr std::uint32_t inconsistent_bit   { 1 << 1 };
     constexpr std::uint32_t not_recoverable_bit{ 1 << 2 };
-
-    DWORD milliseconds( std::chrono::nanoseconds const timeout ) noexcept
-    {
-        if ( timeout <= std::chrono::nanoseconds::zero() )
-            return 0;
-        auto const ms{ std::chrono::ceil<std::chrono::milliseconds>( timeout ).count() };
-        return static_cast<DWORD>( std::min<std::chrono::milliseconds::rep>( ms, INFINITE - 1 ) );
-    }
 } // anonymous namespace
 
 robust_mutex:: robust_mutex() noexcept : name_{ detail::new_kernel_object_id() }, owner_handle_{ 0 }, state_{ 0 }, owner_thread_{ 0 } {}
 robust_mutex::~robust_mutex() noexcept { BOOST_ASSERT_MSG( !( state_.load( std::memory_order_relaxed ) & held_bit ), "destroying a locked robust_mutex" ); }
 
-lock_status robust_mutex::acquire( unsigned long const milliseconds ) noexcept
+lock_status robust_mutex::acquire( std::chrono::nanoseconds const timeout ) noexcept
 {
     auto const mutex{ ::CreateMutexW( nullptr, FALSE, detail::kernel_object_name( L'm', name_ ) ) };
     bool const existed{ ::GetLastError() == ERROR_ALREADY_EXISTS };
     BOOST_ASSERT_MSG( mutex, "cannot create or open the robust_mutex's kernel mutex" );
     if ( !mutex ) [[ unlikely ]]
         return lock_status::busy;
-    // Windows ends a timed wait on a timer tick, up to a tick before the
-    // timeout elapsed, so a timed out wait waits again until the deadline.
-    auto const deadline{ std::chrono::steady_clock::now() + std::chrono::milliseconds{ milliseconds } };
-    auto       result  { ::WaitForSingleObject( mutex, milliseconds ) };
-    while ( ( result == WAIT_TIMEOUT ) && ( milliseconds != 0 ) && ( milliseconds != INFINITE ) )
-    {
-        auto const remaining{ deadline - std::chrono::steady_clock::now() };
-        if ( remaining <= std::chrono::nanoseconds::zero() )
-            break;
-        result = ::WaitForSingleObject( mutex, thrd_lite::milliseconds( remaining ) );
-    }
-    if ( result == WAIT_TIMEOUT )
+    DWORD result;
+    if ( !detail::wait_until_deadline( timeout, [ & ]( DWORD const ms ) noexcept { return ( result = ::WaitForSingleObject( mutex, ms ) ) != WAIT_TIMEOUT; } ) )
     {
         ::CloseHandle( mutex );
         return lock_status::busy;
@@ -92,7 +73,7 @@ lock_status robust_mutex::acquire( unsigned long const milliseconds ) noexcept
     auto const thread{ ::GetCurrentThreadId() };
     if ( existed && ( result == WAIT_OBJECT_0 ) && ( state & held_bit ) && ( owner_thread_.load( std::memory_order_relaxed ) == thread ) )
     {
-        BOOST_ASSERT_MSG( milliseconds != INFINITE, "lock of a robust_mutex that the calling thread already holds" );
+        BOOST_ASSERT_MSG( timeout != timeout.max(), "lock of a robust_mutex that the calling thread already holds" );
         BOOST_VERIFY( ::ReleaseMutex( mutex ) );
         ::CloseHandle( mutex );
         return lock_status::busy;
@@ -121,9 +102,9 @@ void robust_mutex::release() noexcept
     ::CloseHandle( mutex );
 }
 
-lock_status robust_mutex::lock        (                                        ) noexcept { return acquire( INFINITE                ); }
-lock_status robust_mutex::try_lock    (                                        ) noexcept { return acquire( 0                       ); }
-lock_status robust_mutex::try_lock_for( std::chrono::nanoseconds const timeout ) noexcept { return acquire( milliseconds( timeout ) ); }
+lock_status robust_mutex::lock        (                                        ) noexcept { return acquire( std::chrono::nanoseconds::max () ); }
+lock_status robust_mutex::try_lock    (                                        ) noexcept { return acquire( std::chrono::nanoseconds::zero() ); }
+lock_status robust_mutex::try_lock_for( std::chrono::nanoseconds const timeout ) noexcept { return acquire( timeout                          ); }
 
 void robust_mutex::unlock() noexcept
 {

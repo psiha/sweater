@@ -15,6 +15,7 @@
 //------------------------------------------------------------------------------
 #include "../futex.hpp"
 #include "kernel_object_name.hpp"
+#include "wait_until_deadline.hpp"
 
 #include <boost/assert.hpp>
 
@@ -26,36 +27,6 @@
 namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
-
-namespace
-{
-    // WaitOnAddress and SleepConditionVariableSRW take whole milliseconds:
-    // round up, and stay below INFINITE.
-    DWORD milliseconds( std::chrono::nanoseconds const timeout ) noexcept
-    {
-        if ( timeout <= std::chrono::nanoseconds::zero() )
-            return 0;
-        auto const ms{ std::chrono::ceil<std::chrono::milliseconds>( timeout ).count() };
-        return static_cast<DWORD>( std::min<std::chrono::milliseconds::rep>( ms, INFINITE - 1 ) );
-    }
-
-    // Windows ends a timed wait on a timer tick, so a wait may time out up to
-    // a tick before its timeout elapsed. The timed waits below therefore wait
-    // again until a steady clock deadline passed, so that they never report a
-    // timeout early.
-    template <typename Wait>
-    bool wait_until_deadline( std::chrono::nanoseconds const timeout, Wait && wait ) noexcept
-    {
-        auto const deadline{ std::chrono::steady_clock::now() + timeout };
-        for ( auto remaining{ timeout }; ; remaining = deadline - std::chrono::steady_clock::now() )
-        {
-            if ( wait( milliseconds( remaining ) ) )
-                return true;
-            if ( std::chrono::steady_clock::now() >= deadline )
-                return false;
-        }
-    }
-} // anonymous namespace
 
 // TODO cpp20 version
 template <sharing Sharing> void basic_futex<Sharing>::wake_one() const noexcept { ::WakeByAddressSingle( const_cast< basic_futex * >( this ) ); }
@@ -75,7 +46,7 @@ void basic_futex<Sharing>::wait_if_equal( value_type const desired_value, value_
 template <sharing Sharing>
 bool basic_futex<Sharing>::wait_if_equal_for( value_type const desired_value, std::chrono::nanoseconds const timeout, value_type ) const noexcept
 {
-    return wait_until_deadline( timeout, [ & ]( DWORD const ms ) noexcept
+    return detail::wait_until_deadline( timeout, [ & ]( DWORD const ms ) noexcept
     {
         auto const woken{ ::WaitOnAddress( const_cast< basic_futex * >( this ), const_cast< value_type * >( &desired_value ), sizeof( *this ), ms ) };
         BOOST_ASSERT( woken || ::GetLastError() == ERROR_TIMEOUT );
@@ -249,7 +220,7 @@ bool shared_futex::wait_if_equal_for( value_type const desired_value, std::chron
 {
     if ( timeout <= std::chrono::nanoseconds::zero() )
         return this->load( std::memory_order_relaxed ) != desired_value;
-    return wait_until_deadline( timeout, [ & ]( DWORD const ms ) noexcept { return wait( desired_value, ms ); } );
+    return detail::wait_until_deadline( timeout, [ & ]( DWORD const ms ) noexcept { return wait( desired_value, ms ); } );
 }
 
 //------------------------------------------------------------------------------

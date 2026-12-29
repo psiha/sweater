@@ -1,6 +1,7 @@
 #include <psi/sweater/impls/libuv.hpp>
 #include <psi/sweater/dispatch_tracking.hpp>
 
+#include "dispatch_contract.hpp"
 #include "test_support.hpp"
 
 #include <gtest/gtest.h>
@@ -175,10 +176,17 @@ TEST( SweaterLibuv, FiringWithoutALoopIsRefused )
     psi::sweater::libuv::shop shop;
     EXPECT_FALSE( shop.fire_and_forget( []() noexcept {}                   ) );
     EXPECT_FALSE( shop.fire_with_after( []() noexcept {}, []() noexcept {} ) );
-    psi::thrd_lite::result_slot<int> number;
-    shop.dispatch_lite( number, []() noexcept { return 1; } );
-    EXPECT_THROW( number.get(), std::bad_alloc );
+    psi::sweater::test::check_refused_dispatch( shop );
     EXPECT_EQ( psi::sweater::detail::in_flight_count(), 0u );
+}
+
+TEST( SweaterLibuv, DispatchReturnsWhatTheWorkReturnsOrThrows )
+{
+    loop_guard runner;
+    ASSERT_TRUE( runner.ok );
+    bound_shop bound{ runner };
+    psi::sweater::test::check_dispatch( bound.shop );
+    runner.drain();
 }
 
 namespace

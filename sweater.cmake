@@ -9,11 +9,12 @@ set( src_root "${CMAKE_CURRENT_LIST_DIR}/include/psi/sweater" )
 set( sweater_sources
     ${src_root}/bulk_scheduler.hpp
     ${src_root}/detail/config.hpp
+    ${src_root}/detail/first_exception.hpp
     ${src_root}/detail/long_task_thread.hpp
     ${src_root}/detail/process_exit.hpp
     ${src_root}/dispatch_tracking.hpp
+    ${src_root}/fired_work.hpp
     ${src_root}/long_task.hpp
-    ${src_root}/spread_chunked.cpp
     ${src_root}/spread_chunked.hpp
     ${src_root}/sweater.hpp
 )
@@ -232,6 +233,7 @@ set( sources_threading_windows
     ${src_root}/threading/windows/robust_mutex.cpp
     ${src_root}/threading/windows/rw_mutex.hpp
     ${src_root}/threading/windows/thread.hpp
+    ${src_root}/threading/windows/wait_until_deadline.hpp
 )
 source_group( "ThrdLite/Windows" FILES ${sources_threading_windows} )
 list( APPEND sweater_sources ${sources_threading_windows} )
@@ -249,14 +251,14 @@ endif()
 # other platform compiles the `generic` implementation (shop ctor/dtor/worker
 # loop plus the futex/thread/barrier/semaphore backends). The per-file
 # HEADER_FILE_ONLY properties set above exclude the wrong-platform TUs from
-# the compile; the platform-independent support TUs (hardware_concurrency,
-# chunked-spread arithmetic) compile everywhere.
+# the compile; the platform-independent support TU (hardware_concurrency)
+# compiles everywhere.
 
 # A STATIC library on every platform. Keeping the native-impl OSes (Windows / Apple)
 # from compiling the generic thread-pool infrastructure is the job of the per-platform
 # HEADER_FILE_ONLY exclusions above (generic.cpp, futex vs generic barrier/semaphore,
 # wrong-OS backends) -- NOT of dropping the library kind to INTERFACE: the
-# platform-independent support TUs (hardware_concurrency.cpp, spread_chunked.cpp, the
+# platform-independent support TUs (hardware_concurrency.cpp, the
 # platform futex backend) are needed everywhere, and an INTERFACE library silently left
 # them uncompiled (undefined symbols for any standalone consumer on Windows / Apple).
 #

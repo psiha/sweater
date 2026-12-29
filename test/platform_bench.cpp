@@ -125,7 +125,8 @@ cpu_times cpu_now() noexcept
     timespec p, t;
     ::clock_gettime( CLOCK_PROCESS_CPUTIME_ID, &p );
     ::clock_gettime( CLOCK_THREAD_CPUTIME_ID , &t );
-    return { p.tv_sec * 1e9 + p.tv_nsec, t.tv_sec * 1e9 + t.tv_nsec };
+    auto const ns{ []( timespec const & time ) { return static_cast<double>( time.tv_sec ) * 1e9 + static_cast<double>( time.tv_nsec ); } };
+    return { ns( p ), ns( t ) };
 }
 #endif
 

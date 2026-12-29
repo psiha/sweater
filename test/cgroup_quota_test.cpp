@@ -166,6 +166,19 @@ TEST( CpuLimits, ReadsTheTightestQuotaAlongTheOwnBranch )
     EXPECT_EQ( read_cpu_limits( cgroups.paths() ).quota, no_cpu_quota ) << "a huge quota limits nothing";
 }
 
+TEST( CpuLimits, TheCurrentCountFollowsAChangedQuota )
+{
+    fake_cgroups const cgroups;
+    cgroups.own( "0::/ctr\n" );
+    cgroups.v2( "ctr/cpu.max", "100000 100000\n" );
+    EXPECT_EQ( hardware_concurrency_current( cgroups.paths() ), 1 );
+    cgroups.v2( "ctr/cpu.max", "max 100000\n" );
+    auto const without_quota{ hardware_concurrency_current( cgroups.paths() ) };
+    EXPECT_EQ( without_quota, to_hardware_concurrency( round_cpus( make_cpu_limits( machine_cpu_count(), affinity_cpu_count(), no_cpu_quota ).effective ) ) );
+    cgroups.v2( "ctr/cpu.max", "160000 100000\n" );
+    EXPECT_EQ( hardware_concurrency_current( cgroups.paths() ), std::min<int>( without_quota, 2 ) );
+}
+
 TEST( CpuLimits, ReadsCgroupV1 )
 {
     fake_cgroups const cgroups;

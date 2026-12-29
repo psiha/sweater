@@ -11,17 +11,15 @@
 #include "../coroutine_awaiters.hpp"
 #include "../detail/config.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../detail/long_task_thread.hpp"
-#include "../threading/future.hpp"
 #include "../threading/hardware_concurrency.hpp"
 #include "../threading/thread.hpp"
 
 #include <boost/assert.hpp>
-#include <boost/core/no_exceptions_support.hpp>
 
 #include <atomic>
 #include <cstdint>
-#include <exception>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -35,7 +33,7 @@ namespace psi::sweater::libuv
 
 using hardware_concurrency_t = thrd_lite::hardware_concurrency_t;
 
-class shop : public with_counted_awaitables<shop>
+class shop : public with_counted_awaitables<shop>, public with_dispatch<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -101,7 +99,8 @@ public:
     }
 
     /// Fire `work` on the libuv thread pool (no loop-thread after callback).
-    /// Must be called on the loop thread, as fire_with_after(). wait_until_idle()
+    /// Must be called on the loop thread, as fire_with_after() and the calls of
+    /// with_dispatch, whose results the loop thread may wait for. wait_until_idle()
     /// counts the work until the worker has run and destroyed it, so also the loop
     /// thread can wait for it. Returns false when no loop is bound or the request
     /// cannot be allocated or queued.
@@ -158,6 +157,7 @@ public:
     }
 
     /// Run `work` on the libuv pool; `after` on the bound loop thread.
+    /// (On the other shops `after` runs where the work ran.)
     /// Must be called ON the loop thread (`uv_queue_work` is not thread-safe;
     /// off-loop dispatch is what spread_the_sweat's async bridge is for).
     /// wait_until_idle() counts it until `after` has run, for which the loop has
@@ -214,42 +214,6 @@ public:
             return false;
         }
         return true;
-    }
-
-    /// Runs `work` on the libuv pool and puts what it returns into a slot that
-    /// the caller keeps (thrd_lite::result_slot, threading/future.hpp): see
-    /// generic.hpp's dispatch_lite( slot, work ). Nothing is allocated for the
-    /// result; the work request is allocated. A failure to queue the work
-    /// arrives in the slot as an exception. Like fire_with_after(), which it
-    /// uses, it must be called on the bound loop thread. The loop thread may
-    /// wait for the slot: the work runs on a pool worker.
-    template <typename T, typename F>
-    void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
-    {
-        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
-        slot.expect_result();
-        BOOST_TRY
-        {
-            auto const queued
-            {
-                fire_and_forget
-                (
-                    [ p_slot = &slot, f = std::forward<F>( work ) ]() mutable noexcept
-                    {
-                        p_slot->run( f );
-                    }
-                )
-            };
-            if ( !queued ) [[ unlikely ]]
-            {
-                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            }
-        }
-        BOOST_CATCH( ... ) // the work did not move: it was not queued
-        {
-            slot.set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
     }
 
     /// Queues one call of `fn( context )` on the libuv pool (see

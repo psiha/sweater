@@ -81,9 +81,6 @@ constexpr hardware_concurrency_t to_hardware_concurrency( unsigned const cpus ) 
     return static_cast<hardware_concurrency_t>( std::min<unsigned>( cpus, std::numeric_limits<hardware_concurrency_t>::max() ) );
 }
 
-hardware_concurrency_t hardware_concurrency_current() noexcept;
-hardware_concurrency_t get_hardware_concurrency_max() noexcept;
-
 // Where the cgroup limits are read from (the defaults are the real system's).
 struct cgroup_paths
 {
@@ -165,6 +162,15 @@ struct cpu_limits_t
 // The pure combination of the numbers (0 for affinity and usable, no_cpu_quota for quota: not in place).
 cpu_limits_t make_cpu_limits( unsigned machine, unsigned affinity, millicpus quota, unsigned usable = 0 ) noexcept;
 cpu_limits_t read_cpu_limits( cgroup_paths const & = {} ) noexcept;
+
+// The whole CPUs that these limits leave to this process: the CPU count of the
+// machine, restricted to the CPUs the process may run on (affinity mask /
+// cpuset) and to the CPU quota of its cgroup, never below 1.
+hardware_concurrency_t hardware_concurrency_current( cgroup_paths const & = {} ) noexcept;
+// The same, computed once, on first use: the pool is sized from it, so it must
+// not change under a running process. A mask or quota changed later (taskset -p,
+// a cpuset or cpu.max rewritten) is not followed.
+hardware_concurrency_t get_hardware_concurrency_max() noexcept;
 
 // The directory of the process's own cgroup in the unified (v2) hierarchy,
 // written to `out` NUL terminated. False when the process has no such cgroup

@@ -49,11 +49,14 @@ namespace test_events
     // invites_sent when this worker took the item that it runs.
     constinit thread_local std::uint64_t          invites_sent_before_item{ 0 };
     // While set, a thread that asks for workers for a spread first waits for
-    // it to be cleared (for hold_for at most), unless it is let through.
+    // it to be cleared (for hold_for at most), unless it is let through. A
+    // test for which every thread has to be held until it lets go raises
+    // hold_for.
     std::atomic<bool>           hold_inviters{ false };
     constinit thread_local bool let_through  { false };
     std::atomic<unsigned>       held         { 0     }; // threads held up right now
-    constexpr auto              hold_for     { std::chrono::milliseconds{ 300 } };
+    constexpr auto              short_hold   { std::chrono::milliseconds{ 300 } };
+    std::atomic<std::chrono::milliseconds> hold_for{ short_hold };
     // What this thread's last spread decided about claiming in larger steps
     // while alone.
     constinit thread_local bool larger_claims_decided{ false };
@@ -110,7 +113,7 @@ void events::spread_invite      ( hardware_concurrency_t workers          ) noex
     if ( test_events::let_through || !test_events::hold_inviters.load( std::memory_order_acquire ) )
         return;
     test_events::held.fetch_add( 1, std::memory_order_acq_rel );
-    auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for };
+    auto const deadline{ std::chrono::steady_clock::now() + test_events::hold_for.load( std::memory_order_acquire ) };
     while ( test_events::hold_inviters.load( std::memory_order_acquire ) && ( std::chrono::steady_clock::now() < deadline ) )
         std::this_thread::sleep_for( std::chrono::microseconds{ 100 } );
     test_events::held.fetch_sub( 1, std::memory_order_acq_rel );
@@ -1300,55 +1303,44 @@ TEST( NestedSpread, TheLastChunksOfASpreadAreSmallerThanItsFirst )
 // the range has an owner, who takes it first. Chunks claimed in the order the
 // participants come would put a different thread on most of them every time,
 // and the data a thread worked on before would be in another core's cache.
-// The test looks at the chunks of the first round. It uses at most 8 threads:
-// a worker that is kept off its core loses its chunks to the others, as it
-// should, and on a machine whose cores are busy with other work a pool of
-// every hardware thread would measure that load.
+// The test looks at the chunks of the first round. Each of them waits until all
+// the participants have come, so that none is taken from a participant that is
+// late, and every one has to run on the same thread every time. Without exact
+// worker selection the workers have no numbers, and so no chunks of their own.
+#if PSI_SWEATER_EXACT_WORKER_SELECTION
 TEST( NestedSpread, ARepeatedSpreadRunsItsFirstChunksOnTheSameThreads )
 {
     shop work_shop;
-    work_shop.set_max_allowed_threads( std::min<hardware_concurrency_t>( work_shop.number_of_workers(), 8 ) );
+    work_shop.set_max_allowed_threads( std::min<hardware_concurrency_t>( work_shop.number_of_workers(), 8 ) ); // with more than 64 participants no chunk has an owner
     if ( worker_threads( work_shop ) < 3 )
         GTEST_SKIP() << "needs at least three worker threads";
 
     auto const participants{ worker_threads( work_shop ) + 1 };
     auto const iterations  { participants * 64 };
     auto const share       { iterations / 2 / participants }; // the size of a chunk of the first round
-    std::unique_ptr<std::atomic<std::thread::id>[]> ran_by  { new std::atomic<std::thread::id>[ participants ]{} };
-    std::vector<std::thread::id>                    previous( participants );
-    // Chunks that stay on their threads by chance: one in `participants`. A pool that
-    // hands the chunks out in the order the threads arrive stays at that, whatever
-    // the load. A thread that was kept off its core loses its chunks to the
-    // others, so a busy machine lowers the share too: the test passes if one of
-    // a few runs stays clearly above chance (one and a half times it).
-    double best_share{ 0 };
-    for ( auto attempt{ 0 }; ( attempt < 3 ) && ( best_share * participants < 1.5 ); ++attempt )
+    std::vector<std::thread::id> ran_by  ( participants ); // each written by the thread that runs the chunk
+    std::vector<std::thread::id> previous( participants );
+    for ( auto round{ 0 }; round < 40; ++round )
     {
-        unsigned same{ 0 }, compared{ 0 };
-        for ( auto round{ 0 }; round < 40; ++round )
+        std::atomic<std::uint32_t> begun{ 0 };
+        work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const ) noexcept
         {
-            work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
-            {
-                if ( ( start < share * participants ) && ( start % share == 0 ) )
-                    ran_by[ start / share ].store( std::this_thread::get_id(), std::memory_order_relaxed );
-                auto const until{ steady::now() + std::chrono::microseconds{ 20 } * ( end - start ) };
-                while ( steady::now() < until ) {}
-            } );
-            for ( unsigned chunk{ 0 }; chunk < participants; ++chunk )
-            {
-                auto const by{ ran_by[ chunk ].load( std::memory_order_relaxed ) };
-                if ( round > 0 ) { same += ( by == previous[ chunk ] ); ++compared; }
-                previous[ chunk ] = by;
-            }
+            if ( start >= share * participants )
+                return;
+            ran_by[ start / share ] = std::this_thread::get_id();
+            ++begun;
+            wait_for( [ & ] { return begun == participants; } );
+        } );
+        ASSERT_EQ( begun, participants ) << "round " << round;
+        if ( round > 0 )
+        {
+            EXPECT_EQ( ran_by, previous ) << "round " << round;
         }
-        best_share = std::max( best_share, static_cast<double>( same ) / compared );
-    }
-    if ( !test::thread_sanitizer ) // which keeps the workers off their cores for too long: races only
-    {
-        EXPECT_GE( best_share * participants, 1.5 ) << "at best " << best_share << " of the chunks of the first round ran on the thread that ran them the time before, with " << participants << " threads";
+        previous = ran_by;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
+#endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // Spreads nested in an outer spread that has every thread of the pool inside
 // one of its chunks cannot get another worker, and they leave nothing to pile
@@ -1588,7 +1580,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatIsWakingOthers )
                 }
             )
         ) << "round " << round;
-        EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
+        EXPECT_LT( took, test_events::short_hold / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }
@@ -1596,8 +1588,8 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatIsWakingOthers )
 // A spread that ran alone while the worker it invited was still on its way
 // leaves the spreads after it in its slot to that worker: they invite nobody
 // while its invite and the ticket are queued. Here the invited worker is held
-// up while it passes the wake on, before it takes its invite, and the first
-// spread waits in its chunks until it is.
+// up while it passes the wake on, before it takes its invite, until all the
+// spreads have returned, and the first spread waits in its chunks until it is.
 TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueued )
 {
     workers_do_not_spin const no_spin{};
@@ -1620,16 +1612,18 @@ TEST( NestedSpread, SpreadsAfterOneThatRanAloneInviteNobodyWhileItsInviteIsQueue
                     if ( !stay_asleep( 1 ) ) // one that is awake would come without an invite
                         return;
                     test_events::let_through = true;
-                    test_events::hold_inviters.store( true, std::memory_order_release );
+                    test_events::hold_for     .store( test::patience, std::memory_order_release );
+                    test_events::hold_inviters.store( true          , std::memory_order_release );
                     auto const before{ test_events::invites_sent };
                     work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept
                     {
-                        static_cast<void>( wait_for( [] { return test_events::held.load( std::memory_order_acquire ) != 0; }, test_events::hold_for / 2 ) );
+                        wait_for( [] { return test_events::held.load( std::memory_order_acquire ) != 0; } );
                     } );
                     for ( std::uint32_t spread{ 0 }; spread < spreads_after; ++spread )
                         work_shop.spread_the_sweat( 8, []( std::uint32_t, std::uint32_t ) noexcept {} );
                     invites = test_events::invites_sent - before;
-                    test_events::hold_inviters.store( false, std::memory_order_release );
+                    test_events::hold_inviters.store( false                  , std::memory_order_release );
+                    test_events::hold_for     .store( test_events::short_hold, std::memory_order_release );
                     test_events::let_through = false;
                 }
             )
@@ -1831,7 +1825,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesO
         ) << "round " << round;
         EXPECT_TRUE( wait_for( [&] { return item_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 4 } ) ) << "the fired item did not finish, round " << round;
         EXPECT_TRUE( fired.load( std::memory_order_relaxed ) && busy.load( std::memory_order_relaxed ) ) << "round " << round;
-        EXPECT_LT( took, test_events::hold_for / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
+        EXPECT_LT( took, test_events::short_hold / 2 ) << "the spread took " << std::chrono::duration_cast<std::chrono::milliseconds>( took ).count() << " ms, round " << round;
     }
     EXPECT_TRUE( settles( work_shop ) );
 }

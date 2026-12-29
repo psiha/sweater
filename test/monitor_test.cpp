@@ -5,6 +5,8 @@
 
 #include <psi/sweater/threading/monitor.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -192,28 +194,33 @@ TEST( Monitor, NotifyAllReleasesManyWaiters )
 
 TEST( Monitor, TimedWaitersExpireWhileUntimedWaitersKeepWaiting )
 {
+    constexpr int waiters{ 4 }; // of each kind
     monitor m;
-    bool open{ false };
+    bool open   { false };
+    int  untimed{ 0     }; // changed under the lock, so all that are counted wait once the lock is free
     std::atomic<int> timed_out{ 0 };
     std::atomic<int> released { 0 };
     std::vector<std::thread> threads;
-    for ( int i{ 0 }; i < 4; ++i )
+    for ( int i{ 0 }; i < waiters; ++i )
+        threads.emplace_back( [ & ] {
+            monitor::lock_t lock{ m };
+            ++untimed;
+            m.wait( lock, [ & ] { return open; } );
+            ++released;
+        } );
+    EXPECT_TRUE( sweater::test::wait_for( [ & ] { return with_lock( m, [ & ] { return untimed; } ) == waiters; } ) );
+    for ( int i{ 0 }; i < waiters; ++i )
         threads.emplace_back( [ & ] {
             monitor::lock_t lock{ m };
             if ( m.wait_for( lock, 30ms, [ & ] { return open; } ) ) ++released;
             else                                                    ++timed_out;
         } );
-    for ( int i{ 0 }; i < 4; ++i )
-        threads.emplace_back( [ & ] {
-            monitor::lock_t lock{ m };
-            m.wait( lock, [ & ] { return open; } );
-            ++released;
-        } );
-    std::this_thread::sleep_for( 300ms );
+    EXPECT_TRUE( sweater::test::wait_for( [ & ] { return timed_out == waiters; } ) );
+    EXPECT_EQ( released, 0 );
     m.change( [ & ] { open = true; } );
     for ( auto & t : threads ) t.join();
-    EXPECT_EQ( timed_out, 4 );
-    EXPECT_EQ( released , 4 );
+    EXPECT_EQ( timed_out, waiters );
+    EXPECT_EQ( released , waiters );
 }
 
 TEST( Monitor, TheLongestLimitsWait )

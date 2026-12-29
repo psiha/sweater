@@ -53,7 +53,7 @@ endfunction()
 # task, unloads it right after the task ended, and exits processes with such a
 # task still running (not on Emscripten, which has no such modules).
 sweater_add_long_task_test( sweater_long_task_test )
-if ( PSI_SWEATER_IMPL STREQUAL "generic" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
+if ( PSI_SWEATER_IMPL MATCHES "^(generic|single_threaded)$" OR ( NOT PSI_SWEATER_IMPL AND NOT WIN32 AND NOT APPLE ) )
     target_compile_definitions( sweater_long_task_test PRIVATE SWEATER_LONG_TASK_TEST_THREAD_PER_TASK )
 endif()
 if ( NOT EMSCRIPTEN )
@@ -78,12 +78,12 @@ if ( NOT EMSCRIPTEN )
     target_link_libraries( sweater_long_task_test PRIVATE ${CMAKE_DL_LIBS} )
 endif()
 
-# These use calls that the single_threaded and libuv shops do not have yet
-# (dispatch_lite() without a slot, dispatch_outcome(), set_max_allowed_threads()).
-if ( PSI_SWEATER_IMPL MATCHES "^(single_threaded|libuv)$" )
-    set( sweater_tests_of_every_call sweater_smoke_test sweater_shop_stress_test sweater_long_task_test )
-    set_target_properties( ${sweater_tests_of_every_call} PROPERTIES EXCLUDE_FROM_ALL ON )
-    set_tests_properties ( ${sweater_tests_of_every_call} PROPERTIES DISABLED         ON )
+# These need a shop that runs work without further ado: the libuv one needs a loop
+# (sweater_libuv_test and sweater_long_task_libuv_test test it).
+if ( PSI_SWEATER_IMPL STREQUAL "libuv" )
+    set( sweater_tests_without_a_loop sweater_smoke_test sweater_shop_stress_test sweater_long_task_test )
+    set_target_properties( ${sweater_tests_without_a_loop} PROPERTIES EXCLUDE_FROM_ALL ON )
+    set_tests_properties ( ${sweater_tests_without_a_loop} PROPERTIES DISABLED         ON )
 endif()
 
 # The single_threaded shop (a thread per task), on every platform.

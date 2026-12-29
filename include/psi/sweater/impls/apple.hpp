@@ -13,21 +13,15 @@
 //------------------------------------------------------------------------------
 #include "../detail/config.hpp"
 #include "../threading/hardware_concurrency.hpp"
-#include "../threading/future.hpp"
-#if PSI_SWEATER_HAS_OUTCOME
-#include "../threading/outcome_future.hpp"
-#endif
 #include "../coroutine_awaiters.hpp"
 #include "../spread_chunked.hpp"
 #include "../dispatch_tracking.hpp"
+#include "../fired_work.hpp"
 #include "../long_task.hpp"
 
 #include <boost/assert.hpp>
-#include <boost/core/no_exceptions_support.hpp>
 #include <algorithm>
 #include <cstdint>
-#include <exception>
-#include <future>
 #include <new>
 #include <thread>
 #include <type_traits>
@@ -106,7 +100,7 @@ namespace psi::sweater::apple
 // implementation, whose worker-thread pool happens to drain to empty before
 // honoring shutdown). Use wait_until_idle() to know fire_and_forget work has
 // actually completed -- do not rely on end-of-scope/destruction for this.
-class shop : public with_counted_awaitables<shop>
+class shop : public with_counted_awaitables<shop>, public with_fire_and_forget<shop>, public with_dispatch<shop>
 {
 public:
     using iterations_t = std::uint32_t;
@@ -137,8 +131,7 @@ public:
         // ...so we make it 4 (to be turned into a parameter if needed later)
         // but not larger (or simply <VAR>iterations</VAR>) to also mitigate
         // GCD (internal dispatch_apply loop) overheads.
-        // The index of a chunk has the type of a CPU count.
-        iterations_t const number_of_chunks{ thrd_lite::to_hardware_concurrency( 4U * number_of_workers() ) };
+        iterations_t const number_of_chunks{ 4U * number_of_workers() };
         auto /*const*/ worker
         {
             [
@@ -147,10 +140,8 @@ public:
             ]
             ( std::size_t const chunk ) noexcept
             {
-
-                auto const chunk_index{ static_cast<thrd_lite::hardware_concurrency_t>( chunk ) };
-                auto const range      { setup.chunk_range( chunk_index ) };
-                work( range.first, range.second );
+                auto const [ start, end ]{ setup.chunk_range( static_cast<iterations_t>( chunk ) ) };
+                work( start, end );
             }
         };
         /// \note dispatch_apply delegates to dispatch_apply_f so we avoid the
@@ -178,199 +169,6 @@ public:
         dispatch_async_f( default_queue, context, fn );
         return true;
     }
-
-    /// Returns false when there is no memory for the work. An exception from the
-    /// construction of the copy that the pool runs reaches the caller.
-    template <typename F>
-    static bool fire_and_forget( F && work ) noexcept( std::is_nothrow_constructible_v<std::remove_reference_t<F>, F &&> )
-    {
-        static_assert( noexcept( work() ), "Fire and forget work has to be noexcept" );
-
-        using Functor = std::remove_reference_t<F>;
-        if constexpr
-        (
-            ( sizeof ( work    ) <= sizeof ( void * ) ) &&
-            ( alignof( Functor ) <= alignof( void * ) ) &&
-            std::is_trivially_copyable    <Functor>::value &&
-            std::is_trivially_destructible<Functor>::value
-        )
-        {
-            void * context;
-            new ( &context ) Functor( std::forward<F>( work ) );
-            detail::in_flight_inc();
-            dispatch_async_f
-            (
-                default_queue,
-                context,
-                []( void * context ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    auto & __restrict the_work{ reinterpret_cast<Functor &>( context ) };
-                    the_work();
-                }
-            );
-        }
-        else
-        {
-            // Plain-function dispatch for ALL compilers -- the former
-            // clang-only path (a __block variable captured by an ObjC block,
-            // the workaround for blocks copying rather than moving lambdas,
-            // https://llvm.org/bugs/show_bug.cgi?id=20534) is gone for a
-            // correctness reason: __block does not move the captured object
-            // into the block, it places it in a SHARED byref cell that the
-            // caller's stack scope and the (heap-copied) block both reference,
-            // destroyed by whichever side releases last. For dispatch()'s
-            // promise-holding lambda that made the closure's destructor
-            // (~promise reads the shared state's __has_value) run on the
-            // CALLER thread ordered against the worker's set_value only by
-            // the blocks runtime's uninstrumented refcounting -- flagged by
-            // TSan, and one refcount-ordering subtlety more than this needs:
-            // a plain heap allocation handed to dispatch_async_f is destroyed
-            // exactly once, on the worker, sequenced after execution (and is
-            // no extra cost -- Block_copy heap-allocates the block AND the
-            // byref cell anyway).
-            auto const p_heap_work( new ( std::nothrow ) Functor( std::forward<F>( work ) ) );
-            if ( PSI_UNLIKELY( !p_heap_work ) )
-                return false;
-            detail::in_flight_inc();
-            dispatch_async_f
-            (
-                default_queue,
-                p_heap_work,
-                []( void * const p_context ) noexcept
-                {
-                    struct in_flight_guard
-                    {
-                        ~in_flight_guard() noexcept { detail::in_flight_dec(); }
-                    } const guard{};
-                    auto & __restrict the_work{ *static_cast<Functor *>( p_context ) };
-                    the_work();
-                    delete &the_work;
-                }
-            );
-        }
-        return true;
-    }
-
-    template <typename F>
-    static auto dispatch( F && work )
-    {
-#       if     __cplusplus >= 201703L
-        using result_t = typename std::invoke_result_t<F>;
-#       else
-        using result_t = typename std::result_of<F()>::type;
-#       endif
-
-        std::promise<result_t> promise;
-        std::future<result_t> future( promise.get_future() );
-        fire_and_forget
-        (
-            [promise = std::move( promise ), work = std::forward<F>( work )]
-            () mutable noexcept
-            {
-                try
-                {
-                    if constexpr ( std::is_same_v<result_t, void> )
-                    {
-                        work();
-                        promise.set_value();
-                    }
-                    else
-                    {
-                        promise.set_value( work() );
-                    }
-                }
-                catch( ... )
-                {
-                    promise.set_exception( std::current_exception() );
-                }
-
-            }
-        );
-        return future;
-    }
-
-    /// Leaner alternative to dispatch(): see generic.hpp's dispatch_lite()
-    /// and threading/future.hpp for the rationale. thrd_lite::promise's
-    /// user-declared move constructor keeps this out of fire_and_forget()'s
-    /// trivially-copyable fast path above regardless of F -- it always takes
-    /// the heap-allocated path, same as dispatch() already does.
-    template <typename F>
-    static auto dispatch_lite( F && work )
-    {
-        using result_t = std::invoke_result_t<F>;
-
-        auto pair( thrd_lite::make_promise_future<result_t>() );
-        fire_and_forget
-        (
-            [promise = std::move( pair.first ), work = std::forward<F>( work )]
-            () mutable noexcept
-            {
-                promise.run( work );
-            }
-        );
-        return std::move( pair.second );
-    }
-
-    /// dispatch_lite() into a result slot that the caller keeps: see
-    /// generic.hpp's dispatch_lite( slot, work ). Nothing is allocated for the
-    /// result. The closure, a pointer and the work, is allocated unless it
-    /// fits a pointer.
-    template <typename T, typename F>
-    static void dispatch_lite( thrd_lite::result_slot<T> & slot, F && work ) noexcept
-    {
-        static_assert( std::is_same_v<T, std::invoke_result_t<std::decay_t<F> &>>, "The slot holds what the work returns" );
-        slot.expect_result();
-        BOOST_TRY
-        {
-            auto const queued
-            {
-                fire_and_forget
-                (
-                    [ p_slot = &slot, work = std::forward<F>( work ) ]
-                    () mutable noexcept
-                    {
-                        p_slot->run( work );
-                    }
-                )
-            };
-            if ( !queued ) [[ unlikely ]]
-            {
-                slot.set_exception( std::make_exception_ptr( std::bad_alloc() ) );
-            }
-        }
-        BOOST_CATCH( ... ) // the work did not move or the closure did not get its memory: the work was not queued
-        {
-            slot.set_exception( std::current_exception() );
-        }
-        BOOST_CATCH_END
-    }
-
-#if PSI_SWEATER_HAS_OUTCOME
-    /// Third alternative to dispatch()/dispatch_lite(): see generic.hpp's
-    /// dispatch_outcome() and threading/outcome_future.hpp for the
-    /// rationale. Same trivially-copyable-fast-path note as dispatch_lite()
-    /// above applies to outcome_promise too.
-    template <typename F>
-    static auto dispatch_outcome( F && work )
-    {
-        using result_t = std::invoke_result_t<F>;
-
-        auto pair( thrd_lite::make_outcome_promise_future<result_t>() );
-        fire_and_forget
-        (
-            [promise = std::move( pair.first ), work = std::forward<F>( work )]
-            () mutable noexcept
-            {
-                promise.run( work );
-            }
-        );
-        return std::move( pair.second );
-    }
-#endif // PSI_SWEATER_HAS_OUTCOME
 
     /// Starts work that may run long or block on a serial dispatch queue of
     /// its own (see detail::gcd_long_task_queue), so that the task does not

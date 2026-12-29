@@ -11,6 +11,7 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include "detail/first_exception.hpp"
 #include "spread_chunked.hpp" // iterations_t
 
 #include <boost/assert.hpp>
@@ -19,7 +20,6 @@
 #include <atomic>
 #include <concepts>
 #include <cstdint>
-#include <exception>
 #include <type_traits>
 #include <utility>
 //------------------------------------------------------------------------------
@@ -36,34 +36,6 @@ struct run_part_directly
 
 namespace detail::each
 {
-    // The first exception that a call of the work throws. Work that cannot
-    // throw needs none of this, so it gets an empty record.
-    template <bool work_may_throw>
-    struct failure_record
-    {
-        void rethrow() const noexcept {}
-    };
-
-    template <>
-    struct failure_record<true>
-    {
-        std::atomic<bool>  taken{ false };
-        std::exception_ptr exception; // written by the thread that took the record, read after the join
-
-        // Called from a catch block. Only the first caller keeps its exception.
-        void record() noexcept
-        {
-            if ( !taken.exchange( true, std::memory_order_relaxed ) )
-                exception = std::current_exception();
-        }
-
-        void rethrow() const
-        {
-            if ( exception ) [[ unlikely ]]
-                std::rethrow_exception( exception );
-        }
-    };
-
     template <typename Work>
     constexpr bool nothrow_work{ noexcept( std::declval<Work &>()( iterations_t{} ) ) };
 } // namespace detail::each
@@ -117,7 +89,7 @@ void spread_each( Shop & shop, iterations_t const count, Work && work, PartScope
     // claims once more) cannot wrap the counter, whatever the count.
     std::atomic<std::uint64_t> next{ 0 };
 
-    detail::each::failure_record<!detail::each::nothrow_work<Work>> failure;
+    detail::first_exception<!detail::each::nothrow_work<Work>> failure;
 
     auto const run_part
     {

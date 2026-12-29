@@ -26,6 +26,9 @@
 //------------------------------------------------------------------------------
 #pragma once
 //------------------------------------------------------------------------------
+#include "detail/first_exception.hpp"
+#include "spread_chunked.hpp"
+
 #include <boost/config.hpp>
 #include <boost/core/no_exceptions_support.hpp>
 
@@ -169,15 +172,14 @@ private:
 
     void run_chunks() noexcept
     {
-        auto const per_chunk{ iterations_ / chunks_ };
-        auto const longer   { iterations_ % chunks_ }; // the first chunks take one iteration more
+        chunked_spread const chunks{ iterations_, chunks_ };
         for ( ;; )
         {
             auto const chunk{ next_chunk_.fetch_add( 1, std::memory_order_relaxed ) };
             if ( chunk >= chunks_ )
                 return;
-            auto const begin{ chunk * per_chunk + std::min( chunk, longer ) };
-            work_( begin, static_cast<iterations_t>( begin + per_chunk + ( chunk < longer ) ) );
+            auto const [ begin, end ]{ chunks.chunk_range( chunk ) };
+            work_( begin, end );
         }
     }
 
@@ -193,35 +195,6 @@ private:
 
 namespace coroutines
 {
-    // The first exception that a child of when_all() throws.
-    struct first_exception
-    {
-        // Called from a catch block. Only the first caller keeps its exception.
-        void record() noexcept
-        {
-            if ( !taken.exchange( true, std::memory_order_relaxed ) )
-            {
-                exception = std::current_exception();
-            }
-        }
-
-        void rethrow() const
-        {
-            if ( exception ) [[ unlikely ]]
-            {
-                std::rethrow_exception( exception );
-            }
-        }
-
-        std::atomic<bool>  taken{ false };
-        std::exception_ptr exception; // written by the thread that took the record, read after the spread
-    }; // struct first_exception
-    // Children that cannot throw need no record.
-    struct no_exception
-    {
-        static void rethrow() noexcept {}
-    }; // struct no_exception
-
     /// The children of a when_all() and what they leave behind, as the work of
     /// a spread with one iteration per child.
     template <typename ... F>
@@ -316,11 +289,9 @@ namespace coroutines
             return { std::move( *std::get<I>( results_ ) ) ... };
         }
 
-        using failure_t = std::conditional_t<may_throw, first_exception, no_exception>;
-
         std::tuple<F ...>                               children_; // references for lvalues, the children themselves otherwise
         std::tuple<std::optional<stored_result<F>> ...> results_ ;
-        BOOST_ATTRIBUTE_NO_UNIQUE_ADDRESS failure_t     failure_ ;
+        BOOST_ATTRIBUTE_NO_UNIQUE_ADDRESS detail::first_exception<may_throw> failure_;
     }; // class when_all_children
 } // namespace coroutines
 
