@@ -252,27 +252,19 @@ namespace
         );
     }
 
-    // Applies the affinity restriction and the unusable CPUs (if any) to a CPU count; never below 1.
-    unsigned restrict_to_affinity( unsigned cpus ) noexcept
+    // Docker allows non-whole core quota assignments - use some sort of
+    // heurestical rounding: to the nearest whole CPU (halves up), never below 1.
+    unsigned round_cpus( millicpus const limit ) noexcept
     {
-        auto const affinity{ affinity_cpu_count() };
-        if ( affinity != 0 )
-            cpus = std::min( cpus, affinity );
-        auto const usable{ usable_cpu_count() };
-        if ( usable != 0 )
-            cpus = std::min( cpus, usable );
-        return std::max( cpus, 1U );
+        BOOST_ASSERT( limit != no_cpu_quota );
+        auto const milli{ std::uint32_t( limit ) };
+        return std::max( milli / 1000 + ( ( milli % 1000 ) >= 500 ), 1U );
     }
 } // anonymous namespace
 
 #endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY != 1
 
-#if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY == 1
-
-hardware_concurrency_t hardware_concurrency_current() noexcept { return 1; }
-hardware_concurrency_t get_hardware_concurrency_max() noexcept { return 1; }
-
-#elif PSI_SWEATER_DOCKER_LIMITS
+#if PSI_SWEATER_DOCKER_LIMITS && PSI_SWEATER_MAX_HARDWARE_CONCURRENCY != 1
 
 namespace
 {
@@ -336,16 +328,6 @@ namespace
         BOOST_ASSERT( q <= ( std::numeric_limits<std::uint64_t>::max() / 1000 ) - p );
         auto const milli{ ( q * 1000 + ( p - 1 ) ) / p };
         return millicpus( std::min<std::uint64_t>( milli, std::uint32_t( no_cpu_quota ) ) );
-    }
-
-    // Docker allows non-whole core quota assignments - use some sort of
-    // heurestical rounding: to the nearest whole CPU (halves up), never below
-    // 1. Only for a quota that is in place.
-    unsigned round_cpus( millicpus const quota ) noexcept
-    {
-        BOOST_ASSERT( quota != no_cpu_quota );
-        auto const milli{ std::uint32_t( quota ) };
-        return std::max( milli / 1000 + ( ( milli % 1000 ) >= 500 ), 1U );
     }
 
     // cgroup v2 cpu.max contents: "$MAX $PERIOD\n", where MAX is the quota in
@@ -487,77 +469,9 @@ namespace
 
         return std::min( v2_limit, v1_limit );
     }
-
-    struct docker_quota_t // TODO extract a generalized 'prioritized value wrapper' template
-    {
-        docker_quota_t() noexcept : value{ get_docker_limit( cgroup_paths{} ) } {}
-        millicpus const value;
-        __attribute__(( pure )) operator millicpus() const noexcept { return value; }
-    } const docker_quota __attribute__(( init_priority( 101 ) ));
 } // anonymous namespace
 
-// Computed once, on first use (the pool is sized from it, so it must not change
-// under a running process): the CPU count of the machine, restricted to the CPUs
-// this process may run on (affinity mask / cpuset) and to the CPU quota of its
-// cgroup, never below 1. A mask or quota changed later (taskset -p, a cpuset
-// or cpu.max rewritten under the running process) is not followed.
-hardware_concurrency_t get_hardware_concurrency_max() noexcept
-{
-    static auto const value
-    {
-        []() noexcept
-        {
-            // Obey docker limits even when someone attempts to create a pool with
-            // more threads than allowed by the Docker container but use the number
-            // of all CPUs when there is no Docker CPU quota in place.
-            auto const machine{ machine_cpu_count() };
-            auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( machine, round_cpus( docker_quota ) ) : machine };
-            return to_hardware_concurrency( restrict_to_affinity( limited ) );
-        }()
-    };
-    return value;
-}
-
-hardware_concurrency_t hardware_concurrency_current() noexcept
-{
-    // As in the max getter: a quota above the CPU count does not add CPUs.
-    auto const online { static_cast<unsigned>( get_nprocs() ) };
-    auto const limited{ ( docker_quota != no_cpu_quota ) ? std::min( online, round_cpus( docker_quota ) ) : online };
-    return to_hardware_concurrency( restrict_to_affinity( limited ) );
-}
-
-#else // generic/standard impl
-
-// Computed once, on first use (the pool is sized from it, so it must not change
-// under a running process): the CPU count of the machine restricted to the CPUs
-// this process may run on (affinity mask / cpuset), never below 1.
-hardware_concurrency_t get_hardware_concurrency_max() noexcept
-{
-    static auto const value{ to_hardware_concurrency( restrict_to_affinity( machine_cpu_count() ) ) };
-    return value;
-}
-
-hardware_concurrency_t hardware_concurrency_current() noexcept
-{
-    return to_hardware_concurrency
-    (
-        restrict_to_affinity
-        (
-            static_cast<unsigned>
-            (
-#   if defined( __EMSCRIPTEN_PTHREADS__ )
-                get_hardware_concurrency_max()
-#   elif defined( __linux__ )
-                get_nprocs()
-#   else
-                std::thread::hardware_concurrency()
-#   endif
-            )
-        )
-    );
-}
-
-#endif // impl
+#endif // PSI_SWEATER_DOCKER_LIMITS && PSI_SWEATER_MAX_HARDWARE_CONCURRENCY != 1
 
 cpu_limits_t make_cpu_limits( unsigned const machine, unsigned const affinity, millicpus const quota, unsigned const usable ) noexcept
 {
@@ -587,10 +501,16 @@ cpu_limits_t make_cpu_limits( unsigned const machine, unsigned const affinity, m
 
 #if PSI_SWEATER_MAX_HARDWARE_CONCURRENCY == 1
 
+hardware_concurrency_t hardware_concurrency_current( cgroup_paths const & ) noexcept { return 1; }
 cpu_limits_t read_cpu_limits( cgroup_paths const & ) noexcept { return make_cpu_limits( 1, 0, no_cpu_quota ); }
 bool own_cgroup_v2_directory( char * const, std::size_t const, cgroup_paths const & ) noexcept { return false; }
 
 #else
+
+hardware_concurrency_t hardware_concurrency_current( cgroup_paths const & paths ) noexcept
+{
+    return to_hardware_concurrency( round_cpus( read_cpu_limits( paths ).effective ) );
+}
 
 cpu_limits_t read_cpu_limits( [[ maybe_unused ]] cgroup_paths const & paths ) noexcept
 {
@@ -615,6 +535,12 @@ bool own_cgroup_v2_directory( [[ maybe_unused ]] char * const out, [[ maybe_unus
 }
 
 #endif // PSI_SWEATER_MAX_HARDWARE_CONCURRENCY == 1
+
+hardware_concurrency_t get_hardware_concurrency_max() noexcept
+{
+    static auto const value{ hardware_concurrency_current() };
+    return value;
+}
 
 // http://clang-developers.42468.n3.nabble.com/Clang-equivalent-to-attribute-init-priority-td4034229.html
 // https://gcc.gnu.org/ml/gcc-help/2011-05/msg00221.html
