@@ -127,6 +127,76 @@ creating process. The kernel objects get the default security of the process
 that creates them, so the processes that share an object run as one user.
 
 
+#### Processes that share the CPUs
+
+Several processes on one machine that each have a pool start more threads than there
+are CPUs as soon as two of them spread at once. With `-DPSI_SWEATER_CPU_SHARING=ON` the
+generic pool can divide the CPUs between the open spreads of such processes, those that
+have started and not ended. The option is off by default, and then nothing of it is
+compiled in. The program supplies 8 bytes of memory that all the processes map, filled with
+zeros by whoever creates it:
+
+```cpp
+// The name carries cpu_sharing::layout: processes that count in another way must not share the word.
+int const file{ ::shm_open( name, O_RDWR | O_CREAT, 0600 ) };
+::ftruncate( file, sizeof( cpu_sharing::shared_word ) ); // adds zeros; once it has its size nothing changes (macOS then reports EINVAL)
+auto & word{ *static_cast<cpu_sharing::shared_word *>( ::mmap( nullptr, sizeof( cpu_sharing::shared_word ), PROT_READ | PROT_WRITE, MAP_SHARED, file, 0 ) ) };
+
+// The CPUs that the processes share, the same number in all of them. If all have the
+// same limits (affinity, container), that is thrd_lite::hardware_concurrency_max.
+cpu_sharing const sharing{ word, cpus };
+shop.share_cpus( &sharing );
+// ...
+shop.share_cpus( nullptr ); // both can go once the spreads started before this have ended
+```
+
+(For a file on a disk or in a full `/dev/shm`, reserve the space first, with
+`posix_fallocate()`: the first access ends the process with `SIGBUS` otherwise.)
+
+A new spread gets the CPUs that the open spreads of all the processes leave, or an equal
+share of the CPUs if that is more. No spread waits, and nothing has to be done after a
+process that was killed or stopped inside a spread: its threads are forgotten after 1 to 2
+seconds. Shares are per open spread and not per process: a process with many threads that
+spread at once gets as many shares, and its own spreads divide the CPUs also when no other
+process has one open. With 16 CPUs and 16 open spreads each new one runs on its caller
+alone. Share the word only with processes that you trust to run this code, because each of
+them can write to it (a wrong value costs speed, never a result). `cpu_sharing.hpp` says how
+nested, awaited and very long spreads are counted.
+
+On Linux, `-DPSI_SWEATER_MACHINE_LOAD_LIMIT=ON` (off by default as well) leaves CPUs to
+everything else that runs, with no word to share and nothing to agree on:
+
+```cpp
+shop.limit_by_machine_load(); // false if /proc/loadavg cannot be read
+```
+
+The kernel counts the threads on the machine that run or wait for a CPU. While fewer than
+four threads run besides the pool's own, a spread gets all the CPUs that they leave. While
+four or more run, it gets half of the CPUs that they and the busy threads of the pool leave,
+so that several programs that limit themselves this way do not all take the same free CPUs.
+Spreads of up to four threads are never limited (the first parameter changes the four). One
+read of the file, about a microsecond, serves all spreads of the pool for 100 us. What to
+know:
+
+- It gives way to programs that do not limit themselves, also when they are less important.
+- The count is the whole machine's, and so are the CPUs it is compared with. Do not use it
+  in a container with a CPU quota or a set of CPUs of its own.
+- The program's own threads that are not workers of the pool count as others.
+- Spreads that start within the same 100 us do not see each other's threads when they belong
+  to different processes, so for a short time more threads than CPUs can run.
+
+Among processes that can share a word, prefer `share_cpus()`: it counts only the spreads of
+the processes that take part, and leaves each new one at least an equal share. With both, a
+spread gets the smaller number. A spread that the load limit leaves to its caller alone (only
+possible with a minimum of one thread) is not counted in the word.
+
+Measure before switching either on (`sweater_processes_benchmark`, see
+[The benchmark suite](docs/benchmarks.md)). A limit saves the time that threads lose when
+they take CPUs from each other, but it can also leave a CPU idle that an extra thread would
+have used, and programs that do not take part get the CPUs that a limited spread leaves.
+Either can cost more than the limit saves.
+
+
 #### Testing
 
 CI (`.github/workflows`) builds and runs the full test suite on every push/PR across
@@ -219,6 +289,13 @@ Current test targets (`test/`, GoogleTest):
   single free worker joins a spread started from a held one; spreads from outside the
   pool and spreads from its workers running at the same time each run every iteration
   exactly once.
+- `sweater_cpu_sharing_test` — `cpu_sharing` (only with `PSI_SWEATER_CPU_SHARING`): the rule as
+  a table, a spread that another process overtakes, counts that are never taken off again,
+  processes that spread at once, and that the pool counts every kind of spread while it runs
+  and not after it.
+- `sweater_machine_load_test` — `machine_load` (only with `PSI_SWEATER_MACHINE_LOAD_LIMIT`): the
+  text of `/proc/loadavg` and what is not one, the rule as a table, one read per 100 us, and
+  that the pool tells its own threads from others by a file that the test writes.
 - `sweater_libuv_test` — optional, only built when libuv headers/library are found.
 
 **The iterations of `spread_the_sweat` do not all run on the calling thread — also

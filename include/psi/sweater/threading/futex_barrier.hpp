@@ -23,12 +23,6 @@ namespace psi::thrd_lite
 {
 //------------------------------------------------------------------------------
 
-#if defined( _MSC_VER )
-#   define PSI_THRD_LITE_NO_UNIQUE_ADDRESS [[ msvc::no_unique_address ]]
-#else
-#   define PSI_THRD_LITE_NO_UNIQUE_ADDRESS [[ no_unique_address ]]
-#endif
-
 namespace detail { struct no_spin_wait {}; }
 
 // Sharing: process_shared places the barrier in memory shared between

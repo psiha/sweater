@@ -44,6 +44,22 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) )
     # thread pool's .cpp is excluded from compilation on those platforms.
     set_source_files_properties( ${src_root}/impls/generic.cpp PROPERTIES HEADER_FILE_ONLY ON )
 endif()
+# Off by default, and then nothing of them is compiled: see "Processes that share
+# the CPUs" in README.md. Only the generic pool can limit its spreads this way.
+option( PSI_SWEATER_CPU_SHARING        "Build shop::share_cpus(): processes on one machine divide the CPUs between their spreads" OFF )
+option( PSI_SWEATER_MACHINE_LOAD_LIMIT "Build shop::limit_by_machine_load(): spreads leave CPUs to everything else that runs (Linux)" OFF )
+if ( ( PSI_SWEATER_CPU_SHARING OR PSI_SWEATER_MACHINE_LOAD_LIMIT ) AND NOT PSI_SWEATER_IMPL STREQUAL "generic" AND ( PSI_SWEATER_IMPL OR WIN32 OR APPLE ) )
+    message( FATAL_ERROR "PSI_SWEATER_CPU_SHARING and PSI_SWEATER_MACHINE_LOAD_LIMIT need the generic pool (PSI_SWEATER_IMPL=generic)" )
+endif()
+if ( PSI_SWEATER_MACHINE_LOAD_LIMIT )
+    if ( NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" )
+        message( FATAL_ERROR "PSI_SWEATER_MACHINE_LOAD_LIMIT reads /proc/loadavg: Linux only" )
+    endif()
+    list( APPEND sweater_sources ${src_root}/machine_load.cpp ${src_root}/machine_load.hpp )
+endif()
+if ( PSI_SWEATER_CPU_SHARING )
+    list( APPEND sweater_sources ${src_root}/cpu_sharing.cpp ${src_root}/cpu_sharing.hpp )
+endif()
 # The libuv backend's TU compiles only when libuv headers are reachable. A
 # host project that supplies its own libuv headers (e.g. a Node.js embedder
 # using the Node SDK's bundled uv.h) can point PSI_SWEATER_LIBUV_INCLUDE_DIR
@@ -293,6 +309,13 @@ endif()
 # consumers through impls/generic.hpp.
 if ( PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
     target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_FORCE_CONDVAR_SEMAPHORE )
+endif()
+# PUBLIC: they change the layout of the shop.
+if ( PSI_SWEATER_CPU_SHARING )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_CPU_SHARING=true )
+endif()
+if ( PSI_SWEATER_MACHINE_LOAD_LIMIT )
+    target_compile_definitions( psi_sweater PUBLIC PSI_SWEATER_MACHINE_LOAD_LIMIT=true )
 endif()
 
 if ( WIN32 )

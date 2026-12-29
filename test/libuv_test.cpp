@@ -1,17 +1,17 @@
 #include <psi/sweater/impls/libuv.hpp>
 #include <psi/sweater/dispatch_tracking.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <limits>
 #include <atomic>
 #include <chrono>
-#include <coroutine>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
-#include <exception>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -71,17 +71,7 @@ struct bound_shop
 };
 
 // A coroutine that starts at once and that nobody awaits.
-struct detached
-{
-    struct promise_type
-    {
-        detached            get_return_object  () const noexcept { return {}; }
-        std::suspend_never  initial_suspend    () const noexcept { return {}; }
-        std::suspend_never  final_suspend      () const noexcept { return {}; }
-        void                return_void        () const noexcept {}
-        [[ noreturn ]] void unhandled_exception() const noexcept { std::terminate(); }
-    };
-};
+using psi::sweater::test::detached;
 
 detached hop( psi::sweater::libuv::shop & shop, std::uint32_t const hops, std::thread::id & resumed_on, std::atomic<std::uint32_t> & finished )
 {

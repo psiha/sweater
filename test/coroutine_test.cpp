@@ -7,15 +7,15 @@
 
 #include <psi/sweater/impls/generic.hpp>
 
+#include "test_support.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <coroutine>
 #include <cstdint>
 #include <cstdlib>
-#include <exception>
 #include <new>
 #include <thread>
 #include <tuple>
@@ -80,17 +80,7 @@ namespace
 {
     // A coroutine that starts at once and that nobody awaits: the test waits
     // on a flag that the coroutine sets at its end.
-    struct detached
-    {
-        struct promise_type
-        {
-            detached            get_return_object  () const noexcept { return {}; }
-            std::suspend_never  initial_suspend    () const noexcept { return {}; }
-            std::suspend_never  final_suspend      () const noexcept { return {}; }
-            void                return_void        () const noexcept {}
-            [[ noreturn ]] void unhandled_exception() const noexcept { std::terminate(); }
-        };
-    };
+    using test::detached;
 
     struct outcome
     {

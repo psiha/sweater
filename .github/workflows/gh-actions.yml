@@ -34,6 +34,13 @@ jobs:
           # The library's own pool on the platforms whose default is the OS pool.
           - { os: windows-2025-vs2026, name: Clang-CL-Generic,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic }
           - { os: macos-26,            name: Apple-Clang-Generic, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic }
+          # The limits that are off by default (README.md). The counts between
+          # processes work wherever the library's own pool does, the load of the
+          # machine is read on Linux only. The benchmark of several processes
+          # needs one of the options, so it is built and tried here.
+          - { os: ubuntu-26.04,        name: Clang-CPU-Limits,        cc: clang, cxx: clang++, gen: '-G Ninja',                  cpu_sharing: 'ON', machine_load: 'ON', benchmarks: 'ON' }
+          - { os: windows-2025-vs2026, name: Clang-CL-CPU-Sharing,    cc: msvc,  cxx: msvc,    gen: '-T ClangCL', impl: generic, cpu_sharing: 'ON' }
+          - { os: macos-26,            name: Apple-Clang-CPU-Sharing, cc: clang, cxx: clang++, gen: '-G Ninja',   impl: generic, cpu_sharing: 'ON' }
           # Windows on Arm. The runner also runs ARM64EC binaries natively.
           - { os: windows-11-arm, name: MSVC-ARM64-Generic,    cc: msvc, cxx: msvc, gen: '',                         impl: generic }
           - { os: windows-11-arm, name: Clang-CL-ARM64,        cc: msvc, cxx: msvc, gen: '-T ClangCL'                              }
@@ -51,7 +58,7 @@ jobs:
         xcode-version: latest
 
     - name: Install LLVM/Clang 23
-      if: matrix.config.name == 'Clang' || matrix.config.name == 'Clang-Outcome'
+      if: matrix.config.name == 'Clang' || matrix.config.name == 'Clang-Outcome' || matrix.config.name == 'Clang-CPU-Limits'
       # https://apt.llvm.org
       run: |
         wget https://apt.llvm.org/llvm.sh
@@ -96,6 +103,9 @@ jobs:
             -DPSI_SWEATER_STRICT_WARNINGS=ON \
             -DPSI_SWEATER_WITH_OUTCOME=${{ matrix.config.outcome || 'OFF' }} \
             -DPSI_SWEATER_IMPL=${{ matrix.config.impl }} \
+            -DPSI_SWEATER_CPU_SHARING=${{ matrix.config.cpu_sharing || 'OFF' }} \
+            -DPSI_SWEATER_MACHINE_LOAD_LIMIT=${{ matrix.config.machine_load || 'OFF' }} \
+            -DSWEATER_BENCHMARKS=${{ matrix.config.benchmarks || 'OFF' }} \
             -S "${{ steps.strings.outputs.source-dir }}" && exit 0
           rm -rf "${{ steps.strings.outputs.build-output-dir }}"
           sleep $(( attempt * 20 ))
@@ -137,6 +147,8 @@ jobs:
             -DCMAKE_CXX_FLAGS=-fsanitize=thread \
             -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
             -DPSI_SWEATER_IMPL=generic \
+            -DPSI_SWEATER_CPU_SHARING=ON \
+            -DPSI_SWEATER_MACHINE_LOAD_LIMIT=ON \
             -S . && exit 0
           rm -rf build
           sleep $(( attempt * 20 ))
@@ -144,14 +156,14 @@ jobs:
         exit 1
 
     - name: Build
-      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test
+      run: cmake --build build -j --target sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test sweater_cpu_sharing_test sweater_machine_load_test
 
     - name: Test
       working-directory: build/test
       env:
         TSAN_OPTIONS: suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1 second_deadlock_stack=1
       run: |
-        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test; do
+        for t in sweater_smoke_test sweater_shop_stress_test sweater_nested_spread_test sweater_spread_lifetime_test sweater_schedule_test sweater_cpu_sharing_test sweater_machine_load_test; do
           ./$t --gtest_brief=1 || exit 1
         done
 

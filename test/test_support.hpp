@@ -3,7 +3,7 @@
 // Helpers that several tests of the pool use: waiting for a condition that
 // another thread brings about, waiting for a shop to run out of items, and
 // releasing blocked work when a test ends, also when it ends on a failed
-// assertion.
+// assertion, and a coroutine that nobody waits for.
 //
 ////////////////////////////////////////////////////////////////////////////////
 #pragma once
@@ -12,6 +12,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <coroutine>
+#include <exception>
 #include <thread>
 //------------------------------------------------------------------------------
 namespace psi::sweater::test
@@ -105,6 +107,19 @@ struct releases_on_exit
         flag.store( true, std::memory_order_release );
         flag.notify_all();
     }
+};
+
+// The return type of a coroutine that starts at once and that nobody waits for.
+struct detached
+{
+    struct promise_type
+    {
+        detached            get_return_object  () const noexcept { return {}; }
+        std::suspend_never  initial_suspend    () const noexcept { return {}; }
+        std::suspend_never  final_suspend      () const noexcept { return {}; }
+        void                return_void        () const noexcept {}
+        [[ noreturn ]] void unhandled_exception() const noexcept { std::terminate(); }
+    };
 };
 
 //------------------------------------------------------------------------------

@@ -19,8 +19,14 @@
 
 #include "../queues/mpmc_moodycamel.hpp"
 #include "../coroutine_awaiters.hpp"
+#if PSI_SWEATER_CPU_SHARING
+#include "../cpu_sharing.hpp"
+#endif // PSI_SWEATER_CPU_SHARING
 #include "../dispatch_tracking.hpp"
 #include "../detail/long_task_thread.hpp"
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+#include "../machine_load.hpp"
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 #include "../threading/future.hpp"
 #if PSI_SWEATER_HAS_OUTCOME
 #include "../threading/outcome_future.hpp"
@@ -490,7 +496,33 @@ public:
 
     std::uint32_t number_of_items() const noexcept;
 
+#if PSI_SWEATER_CPU_SHARING
+    /// The spreads that start from now on leave CPUs to the spreads of the
+    /// other processes that share them (see cpu_sharing.hpp) or, given a
+    /// nullptr, no longer do.
+    /// \pre The object and its word outlive every spread that started while
+    /// the shop had them.
+    void share_cpus( cpu_sharing const * const p_sharing ) noexcept { p_cpu_sharing_.store( p_sharing, std::memory_order_release ); }
+#endif // PSI_SWEATER_CPU_SHARING
+
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    /// The spreads that start from now on leave CPUs to the other threads that
+    /// run on the machine, of any program (see machine_load.hpp), but use up to
+    /// <VAR>minimum_threads</VAR> in any case. With 0 they no longer do. False
+    /// if they are not limited: the minimum is 0 or the file cannot be read.
+    /// (If it cannot be read later on, the limit ends by itself.)
+    /// <VAR>file</VAR> is for the tests, which supply counts of their own.
+    /// \pre No spread of the shop runs, except with 0.
+    bool limit_by_machine_load( hardware_concurrency_t minimum_threads = 4, char const * file = machine_load::loadavg ) noexcept;
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
+
 private:
+#if PSI_SWEATER_CPU_SHARING
+    using spread_count = cpu_sharing::open_spread;
+#else
+    struct spread_count {};
+#endif // PSI_SWEATER_CPU_SHARING
+
     void create_pool( hardware_concurrency_t size );
 
     void stop_and_destroy_pool() noexcept;
@@ -524,6 +556,28 @@ private:
     ) noexcept;
 
     spread_slot * take_slot( bool caller_is_worker ) noexcept;
+    // How many workers besides its caller a spread may have, and its slot. One
+    // without a slot has run on its caller when this returns.
+    struct spread_setup { spread_slot * p_slot; hardware_concurrency_t workers; };
+    inline spread_setup set_up_spread
+    (
+        spread_work_template_t const & work_part_template,
+        iterations_t                   iterations,
+        iterations_t                   parallelizable_iterations_count,
+        bool                           caller_is_worker,
+        bool                           awaited,
+        spread_count &                 counted
+    ) noexcept;
+#if PSI_SWEATER_CPU_SHARING
+    // How many of the workers it wants a spread may have. Counts it.
+    hardware_concurrency_t limit_and_count( hardware_concurrency_t wanted, bool awaited, spread_count & ) const noexcept;
+#endif // PSI_SWEATER_CPU_SHARING
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    // The same, by the load of the machine.
+    hardware_concurrency_t leave_cpus( hardware_concurrency_t wanted ) noexcept;
+    // Those of the idle workers that do not sleep yet.
+    std::uint32_t spinning_workers() const noexcept;
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
 #if PSI_SWEATER_EXACT_WORKER_SELECTION
     // A waiting caller runs pieces of spreads nested in its own (generic.cpp).
     bool leapfrog( spread_slot const & waiting ) noexcept;
@@ -542,6 +596,7 @@ private:
         spread_slot * p_slot{ nullptr }; // none: the spread ran on the awaiting thread alone, without a suspension
         iterations_t  iterations;
         iterations_t  parallelizable_iterations_count;
+        PSI_THRD_LITE_NO_UNIQUE_ADDRESS spread_count counted{};
         alignas( spread_work_template_t ) std::byte piece [ sizeof( spread_work_template_t ) ];
         alignas( std::max_align_t       ) std::byte spread[ spread_size + spread_align - 1 ];
     }; // struct async_spread
@@ -883,6 +938,12 @@ private:
     // entry that names one (the pool drains its queue before it frees them).
     std::unique_ptr<spread_slot[]> slots_;
     std::uint32_t                  slot_count_{ 0 };
+#if PSI_SWEATER_CPU_SHARING
+    std::atomic<cpu_sharing const *> p_cpu_sharing_{ nullptr };
+#endif // PSI_SWEATER_CPU_SHARING
+#if PSI_SWEATER_MACHINE_LOAD_LIMIT
+    machine_load                   machine_load_;
+#endif // PSI_SWEATER_MACHINE_LOAD_LIMIT
     // For the last-resort drain of the queue (see stop_and_destroy_pool()).
     my_queue::consumer_token_t consumer_token_;
 
