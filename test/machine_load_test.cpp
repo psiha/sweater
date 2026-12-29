@@ -16,6 +16,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <set>
 #include <string>
@@ -29,10 +31,19 @@ namespace psi::sweater::generic
 {
 //------------------------------------------------------------------------------
 
+namespace test_events
+{
+    std::atomic<std::uint32_t> asleep{ 0 }; // workers that found nothing to do and wait for a signal
+    std::atomic<std::uint64_t> wakes { 0 }; // how often one was woken
+} // namespace test_events
+void events::worker_sleep_begin( hardware_concurrency_t /*worker_index*/ ) noexcept { ++test_events::asleep; }
+void events::worker_sleep_end  ( hardware_concurrency_t /*worker_index*/ ) noexcept { ++test_events::wakes; --test_events::asleep; }
+
 namespace
 {
     using test::detached;
     using test::spin_for;
+    using test::wait_for;
 
     using iterations_t = shop::iterations_t;
 
@@ -55,6 +66,21 @@ namespace
         std::FILE * const file_{ std::tmpfile() };
         std::string const path_{ "/proc/self/fd/" + std::to_string( ::fileno( file_ ) ) };
     };
+
+    // The threads of this process that do not sleep, by the kernel.
+    std::uint32_t threads_awake()
+    {
+        std::uint32_t awake{ 0 };
+        for ( auto const & thread : std::filesystem::directory_iterator{ "/proc/self/task" } )
+        {
+            std::ifstream stat{ thread.path() / "stat" };
+            std::string   text;
+            std::getline( stat, text );
+            auto const name_end{ text.rfind( ')' ) }; // "11206 (name) S ..."
+            awake += ( name_end != text.npos ) && !text.substr( name_end ).starts_with( ") S" );
+        }
+        return awake;
+    }
 } // anonymous namespace
 
 TEST( MachineLoad, ReadsTheNumberOfRunningThreads )
@@ -152,8 +178,23 @@ namespace
             ASSERT_TRUE( pool.limit_by_machine_load( 1, file.path() ) );
         }
 
-        // Every worker sleeps, and the next spread looks at the file.
-        static void let_them_sleep() { std::this_thread::sleep_for( std::chrono::milliseconds{ 50 } ); }
+        // Waits until the workers sleep, except for those that the test keeps
+        // busy, and until the next spread looks at the file.
+        void let_them_sleep( std::uint32_t const busy = 0 ) const
+        {
+            // A worker that was signalled, but has not got a CPU yet, is not idle
+            // any more and still counts as asleep, but the kernel says that it
+            // is awake. It may have been signalled after this looked at it, by
+            // a worker that slept by the time this looked at that one. So this
+            // looks twice, and none may have woken since before the first look.
+            EXPECT_TRUE( wait_for( [ & ]
+            {
+                auto const wakes{ test_events::wakes.load() };
+                auto const sleep{ [ & ] { return ( threads_awake() == busy + 1 ) && ( test_events::asleep == test::worker_threads( pool ) - busy ); } };
+                return sleep() && sleep() && ( test_events::wakes == wakes );
+            } ) );
+            std::this_thread::sleep_for( std::chrono::nanoseconds{ machine_load::nanoseconds_per_look } );
+        }
 
         // Counts the threads that run chunks of a spread. The chunks take long
         // enough for all that are expected, and any that must not come.
@@ -244,9 +285,9 @@ TEST_F( MachineLoadShop, BusyWorkersAreNotOthers )
     ASSERT_TRUE( spin_for( [ & ] { return busy.load(); } ) );
     for ( auto const others : { 0U, 1U } )
     {
-        let_them_sleep();
+        let_them_sleep( 1 );
         file.set( others + 2 ); // it and the caller
-        auto const expected_workers{ std::min( workers - 1, expected( others, 2 ) ) };
+        auto const expected_workers{ std::min( test::worker_threads( pool ) - 1, expected( others, 2 ) ) };
         EXPECT_EQ( workers_in_a_spread( expected_workers ), expected_workers ) << others << " others";
     }
     release = true;
