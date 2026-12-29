@@ -370,7 +370,7 @@ if ( ( WIN32 OR APPLE ) AND NOT ( PSI_SWEATER_IMPL STREQUAL "generic" ) ) # the 
     target_sources( sweater_spread_bench PRIVATE ../include/psi/sweater/impls/generic.cpp )
 endif()
 file( READ "${CMAKE_CURRENT_SOURCE_DIR}/../include/psi/sweater/impls/generic.hpp" sweater_bench_generic_hpp )
-if ( sweater_bench_generic_hpp MATCHES "invite_helpers" )
+if ( sweater_bench_generic_hpp MATCHES "invite_(helpers|workers)" )
     set( sweater_bench_mechanism 7 ) # 6, and a nested spread leaves the sleepers to the spread around it
 elseif ( sweater_bench_generic_hpp MATCHES "queue_ticket" )
     set( sweater_bench_mechanism 6 ) # state on the caller's stack, one ticket per slot, invites for idle workers

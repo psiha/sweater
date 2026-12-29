@@ -66,7 +66,7 @@ semaphore_stats semaphore_stats_so_far() noexcept;
 // A thread that spins for a token holds its core all that time. When the
 // machine has more runnable threads than cores, the threads that wait for
 // that core can be the very ones the spinner waits for: a worker that was
-// woken for a spread, or a helper that has claimed a piece, and they can
+// woken for a spread, or one that has claimed a piece, and they can
 // wait until the spinner gives up and sleeps. On a 32 thread AMD Zen 5 machine
 // beside 16 busy threads this made spreads from a sleeping pool wait one spin
 // window (about 40 us with 300 rounds, 130 us with 1000) in most repetitions.

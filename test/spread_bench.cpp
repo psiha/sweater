@@ -37,18 +37,18 @@
 ///   work          W1: as many iterations as participants, 20 us each; W2: 1024
 ///                 iterations of 1 us: spreads of real work.
 ///   ramp          W3: one spread of 50 us, 200 us, 1 ms and 10 ms in all, as
-///                 many iterations as participants: how fast helpers arrive.
+///                 many iterations as participants: how fast workers arrive.
 ///                 The work and ramp rows run twice, on a pool whose workers
 ///                 still spin after the previous repetition (pool=spinning: a
 ///                 loop that spreads again and again) and on one whose workers
 ///                 have gone to sleep (pool=parked, --settle-us before each
-///                 repetition: how fast helpers arrive at a sleeping pool).
+///                 repetition: how fast workers arrive at a sleeping pool).
 ///   nested_work   N4: depth 2, fan-out = participants, 20 us leaves; N5: depth
 ///                 3, fan-out 8, 100 us leaves; N6: an outer spread of 4, each
 ///                 an inner one of 256 x 20 us (the outer one narrower than the
 ///                 pool: the inner ones must use the rest).
 ///   after_short   B2: a 10 us spread, then at once a 10 ms one: what an earlier
-///                 spread leaves behind must not cost the next one its helpers.
+///                 spread leaves behind must not cost the next one its workers.
 ///                 Each repetition starts on a parked pool (--settle-us), so
 ///                 that the row does not depend on the scenario run before it.
 ///   freed         B3: every thread of the pool held for 5 ms while a 100 ms
@@ -58,7 +58,7 @@
 ///                 the time of each spread, the spreads completed per ms by
 ///                 all callers together, and the threads that ran each one;
 ///                 the CPU time of the process per spread, how long the callers
-///                 waited for their helpers after their own last piece (mean,
+///                 waited for the workers after their own last piece (mean,
 ///                 and per 1000 spreads how often for more than 50 us, where
 ///                 the shop's events can be overridden), and how long a caller
 ///                 was off its core: the spreads that ran alone, and the share
@@ -88,7 +88,7 @@
 /// iteration: mean, p10, min) and when the 2nd, the half-th and the last of
 /// them ran their first iteration (ns after the call, p50/p99/max), and, where
 /// the shop's events can be overridden, how long the caller waited for its
-/// helpers after its own last piece (caller_join_ns).
+/// workers after its own last piece (caller_join_ns).
 /// Work is spin_work() calibrated at start-up to the stated ns per iteration.
 /// The speedup columns divide that nominal one-thread time of the work by the
 /// measured time. The work is a dependent multiply chain, which both hardware
@@ -117,7 +117,7 @@
 ///                  that the workers go to sleep (default 3000)
 ///   --caller-spin=N  shop::caller_spin_count before the run (where the
 ///                  revision has it): how long a caller that is not a worker
-///                  spins for its helpers
+///                  spins for the workers
 /// For an A/B: build both revisions with the same compiler and flags (copy this
 /// file and its block in test/CMakeLists.txt onto each), run them alternately on
 /// the same quiet machine, compare medians (p50) first, and count a difference
@@ -609,7 +609,7 @@ namespace
                 wait_until( [&] { return items( shop ) == 0; }, std::chrono::milliseconds{ 100 } );
             }
             // The latency of the fired item alone favours a revision whose
-            // spreads return later: their helpers have had more time to take
+            // spreads return later: their workers have had more time to take
             // what the spreads left queued. The burst and the time from its
             // start to the fired item's start show the whole.
             std::println( "after_spreads [burst={} iterations={} rounds={}] fire_{} stale_peak={} stale_mean={:.2f} burst_{} burst_and_fire_{}",
@@ -1049,7 +1049,7 @@ namespace
     }
 
     // ramp (W3): one spread of a given total length, as many iterations as
-    // there are participants: how fast the helpers arrive.
+    // there are participants: how fast the workers arrive.
     void bench_ramp( shop_t & shop, options const & opt )
     {
         auto const participants{ static_cast<iterations_t>( participants_of( shop ) ) };
@@ -1137,7 +1137,7 @@ namespace
     //   gather one dependent read per line from a table as large as the array,
     //          at a pseudo-random place: the memory latency decides.
     // Each row reports the pass time, who took part and when the last of them
-    // arrived, and how long the caller waited for its helpers.
+    // arrived, and how long the caller waited for the workers.
     //--------------------------------------------------------------------------
     enum class kernel : std::uint8_t { chain, stream, gather };
 

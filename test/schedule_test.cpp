@@ -131,7 +131,7 @@ namespace
     struct held_spread
     {
         std::thread::id            awaiting_thread{ std::this_thread::get_id() };
-        std::atomic<bool>          helper_inside{ false };
+        std::atomic<bool>          worker_inside{ false };
         std::atomic<bool>          caller_left  { false };
         std::atomic<std::uint32_t> remaining    { 1 };
     };
@@ -143,12 +143,12 @@ namespace
         {
             if ( std::this_thread::get_id() == held.awaiting_thread )
             {
-                held.helper_inside.wait( false );
+                held.worker_inside.wait( false );
             }
             else
             {
-                held.helper_inside.store( true );
-                held.helper_inside.notify_all();
+                held.worker_inside.store( true );
+                held.worker_inside.notify_all();
                 held.caller_left.wait( false );
             }
         } );

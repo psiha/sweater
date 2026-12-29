@@ -208,8 +208,8 @@ public:
     /// `co_await shop.spread_async( iterations, work )` runs the iterations as
     /// spread_the_sweat() does and resumes the coroutine once all of them are
     /// done. The awaiting thread runs pieces of the spread like any caller, but
-    /// it does not wait for its helpers: once it has no pieces left the
-    /// coroutine suspends, and the helper that leaves the spread last resumes
+    /// it does not wait for the workers: once it has no pieces left the
+    /// coroutine suspends, and the worker that leaves the spread last resumes
     /// it on its own thread, inline. The state of the spread lives in the
     /// awaiter, that is in the coroutine's frame, so nothing is allocated, and
     /// a coroutine on one of the pool's workers frees that worker while it
@@ -238,7 +238,7 @@ public:
     /// std::monostate for a child that returns nothing, or nothing when no
     /// child returns a value. It is spread_async() over the children, one
     /// iteration each: the awaiting thread runs children like any caller, the
-    /// helper that returns from the last child resumes the coroutine, and the
+    /// worker that returns from the last child resumes the coroutine, and the
     /// state, including the results, lives in the awaiter, so nothing is
     /// allocated. A throw from a child does not stop the others: every child
     /// runs, and when all of them have returned the co_await rethrows the first
@@ -566,7 +566,7 @@ private:
     struct stack_spread;
     struct spread_slot;
 
-    bool spread_with_helpers
+    bool spread_with_workers
     (
         spread_work_template_t const & work_part_template,
         iterations_t                   iterations,
@@ -622,16 +622,16 @@ private:
     static_assert( std::is_trivially_destructible_v<spread_work_template_t> );
 
     // Builds the spread in the state, runs pieces of it on this thread and
-    // returns whether the coroutine has to suspend (helpers are still in: the
+    // returns whether the coroutine has to suspend (workers are still in: the
     // last one to leave resumes it).
     bool spread_async_start ( async_spread &, spread_work_template_t const & piece, std::coroutine_handle<> awaiting ) noexcept;
-    // Releases the slot of the spread once every helper has left.
+    // Releases the slot of the spread once every worker has left.
     void spread_async_finish( async_spread & ) noexcept;
     static stack_spread & spread_in( async_spread & ) noexcept; // the spread in the state's storage
 
 #if PSI_SWEATER_SPIN_BEFORE_SUSPENSION
-    // How the caller of a spread spins for its helpers (see generic.cpp): for
-    // up to rounds, and, unless patience is 0, only while a helper leaves
+    // How the caller of a spread spins for the workers (see generic.cpp): for
+    // up to rounds, and, unless patience is 0, only while a worker leaves
     // every patience rounds.
     struct join_spin_t { std::uint32_t rounds; std::uint32_t patience; };
     join_spin_t join_spin( bool caller_is_worker ) const noexcept;
@@ -770,7 +770,7 @@ private:
     // the idle workers to the spread around this one, or found none idle.
     enum struct invite_result : std::uint8_t { sent, quiet, nobody_idle };
     void announce_unless_nested( spread_slot &, spread_slot const * p_enclosing ) noexcept;
-    invite_result invite_helpers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
+    invite_result invite_workers( spread_slot &, spread_slot const * p_enclosing, bool ticket_queued ) noexcept;
 
     // Tracked by the process-wide dispatch_tracking counter (in_flight_count()/
     // wait_until_idle()): used only by the fire_and_forget/dispatch path, whose
@@ -782,7 +782,7 @@ private:
     // the caller is blocked until every iteration has run, so there is no
     // fire-and-move-on window for in_flight_count()/wait_until_idle() to
     // observe). What a spread may leave queued after it returns is the
-    // ticket of its slot (see spread_with_helpers()): it is counted in
+    // ticket of its slot (see spread_with_workers()): it is counted in
     // number_of_items() until a worker discards it (or uses it for the next
     // spread in the slot), and it runs none of the caller's work. Routing a
     // spread's ticket and invites through the tracked work_added() above would
@@ -879,7 +879,7 @@ private:
 #   endif
 
     hardware_concurrency_t idle_workers() const noexcept; // how many are in the set (relaxed loads)
-    bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_helpers())
+    bool                   pool_sleeps () const noexcept; // every worker is in the set and the first one sleeps (see invite_workers())
 #else // PSI_SWEATER_EXACT_WORKER_SELECTION
     using worker_thread = thrd_lite::thread;
 
@@ -907,7 +907,7 @@ private:
     // its own cache line, so that workers that run out of work at the same
     // time (the end of a spread) do not all update the same line, nor do the
     // spinning workers that join a spread at the same time and leave the set
-    // (see spin_for_work()). With 16 workers to a line, 15 helpers that left
+    // (see spin_for_work()). With 16 workers to a line, 15 workers that left
     // the set at once took about 2 us longer to join a spread of 16 iterations
     // of 1.3 us each on a 16 core AMD Zen 5 machine than with 4 to a line (7.7
     // against 5.6 us per spread); with one worker to a line it was 5.6 us too.
@@ -974,7 +974,7 @@ public:
     bool await_ready  () const noexcept { return state_.iterations == 0; }
     // The piece is made here and not in the constructor: here the awaiter is
     // where it stays until the coroutine resumes. Once this has handed the
-    // coroutine to the helpers, the last of them may resume (and finish, and
+    // coroutine to the workers, the last of them may resume (and finish, and
     // destroy) it before this returns: nothing here reads the awaiter after.
     bool await_suspend( std::coroutine_handle<> const awaiting ) noexcept { return state_.pool->spread_async_start( state_, make_piece( work_ ), awaiting ); }
     void await_resume () noexcept { state_.pool->spread_async_finish( state_ ); }

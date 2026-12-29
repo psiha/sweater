@@ -612,7 +612,7 @@ TEST( NestedSpread, SpreadsNestedSeveralLevelsDeepRunEveryLeafOnce )
 TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
 {
     std::atomic<bool    > release    { false };
-    std::atomic<unsigned> helpers    { 0     }; // pieces held on a worker other than the spreading one
+    std::atomic<unsigned> held       { 0     }; // pieces held on a worker other than the spreading one
     std::atomic<unsigned> probed     { 0     };
     shop                  work_shop;
     test::releases_on_exit const guard{ release };
@@ -622,31 +622,31 @@ TEST( NestedSpread, FiredProbesRunWhileWorkersWaitForNestedSpreads )
         GTEST_SKIP() << "needs at least three worker threads";
 
     // Each spreader holds two workers: itself, waiting for the piece that a
-    // helper holds.
+    // other worker holds.
     auto const spreaders{ ( workers - 1 ) / 2 };
     for ( auto spreader{ 0u }; spreader < spreaders; ++spreader )
     {
         work_shop.fire_and_forget( [ & ]() noexcept
         {
             auto const        spreading_thread{ std::this_thread::get_id() };
-            std::atomic<bool> helped{ false };
+            std::atomic<bool> joined{ false };
             work_shop.spread_the_sweat( 2, [ & ]( std::uint32_t, std::uint32_t ) noexcept
             {
                 if ( std::this_thread::get_id() != spreading_thread )
                 {
-                    helped.store( true, std::memory_order_release );
-                    helpers.fetch_add( 1, std::memory_order_release );
+                    joined.store( true, std::memory_order_release );
+                    held.fetch_add( 1, std::memory_order_release );
                     release.wait( false, std::memory_order_acquire );
                 }
                 else
                 {
-                    // Takes one piece and leaves the other to a helper (if none turns up it runs it too).
-                    wait_for( [ & ] { return helped.load( std::memory_order_acquire ); }, std::chrono::seconds{ 2 } );
+                    // Takes one piece and leaves the other to another worker (if none turns up it runs it too).
+                    wait_for( [ & ] { return joined.load( std::memory_order_acquire ); }, std::chrono::seconds{ 2 } );
                 }
             } );
         } );
     }
-    ASSERT_TRUE( wait_for( [ & ] { return helpers.load( std::memory_order_acquire ) == spreaders; } ) ) << "not every spread was joined by a worker";
+    ASSERT_TRUE( wait_for( [ & ] { return held.load( std::memory_order_acquire ) == spreaders; } ) ) << "not every spread was joined by a worker";
 
     for ( auto probe{ 0u }; probe < 3; ++probe )
         work_shop.fire_and_forget( [ & ]() noexcept { probed.fetch_add( 1, std::memory_order_release ); } );
@@ -1093,10 +1093,10 @@ TEST( NestedSpread, SpreadingThreadsLeaveAtMostOneTicketEachOnABusyPool )
 }
 
 // A spread that starts right after another one on an idle pool, while what
-// the first one queued may still be waiting for a worker, gets as many helpers
+// the first one queued may still be waiting for a worker, gets as many workers
 // as a spread on a fresh pool: what an earlier spread left behind does not
 // limit a later one.
-TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsHelpers )
+TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsWorkers )
 {
     shop work_shop;
     auto const workers{ worker_threads( work_shop ) };
@@ -1105,7 +1105,7 @@ TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsHelpers )
 
     auto const    wanted    { workers / 2 };
     auto const    iterations{ static_cast<std::uint32_t>( work_shop.number_of_workers() ) * 16 };
-    std::uint32_t short_of_helpers{ 0 };
+    std::uint32_t short_of_workers{ 0 };
     for ( auto round{ 0 }; round < 200; ++round )
     {
         work_shop.spread_the_sweat( workers, []( std::uint32_t, std::uint32_t ) noexcept {} );
@@ -1115,9 +1115,9 @@ TEST( NestedSpread, ALongSpreadRightAfterAShortOneGetsItsHelpers )
             threads.add_current();
             wait_for( [ & ] { return threads.size() >= wanted; }, std::chrono::seconds{ 5 } );
         } );
-        short_of_helpers += ( threads.size() < wanted );
+        short_of_workers += ( threads.size() < wanted );
     }
-    EXPECT_EQ  ( short_of_helpers, 0u ) << "rounds in which fewer than " << wanted << " threads took part";
+    EXPECT_EQ  ( short_of_workers, 0u ) << "rounds in which fewer than " << wanted << " threads took part";
     EXPECT_TRUE( settles( work_shop ) );
 }
 
@@ -1208,10 +1208,10 @@ TEST( NestedSpread, WorkersThatBecomeFreeJoinASpreadThatIsRunning )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// The helpers of a spread arrive while its caller is still in its first
-// piece: the caller wakes one worker and every helper wakes more, so how many
+// The workers of a spread arrive while its caller is still in its first
+// piece: the caller wakes one worker and every worker that joins wakes more, so how many
 // threads take part does not depend on the caller ever getting past a piece.
-TEST( NestedSpread, HelpersArriveWhileTheCallerIsInItsFirstPiece )
+TEST( NestedSpread, WorkersArriveWhileTheCallerIsInItsFirstPiece )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 7 )
@@ -1279,7 +1279,7 @@ TEST( NestedSpread, TheLastPiecesOfASpreadAreSmallerThanItsFirst )
             EXPECT_EQ( pieces[ i - 1 ].second, pieces[ i ].first ) << iterations << " iterations, piece " << i;
 
         // A spread that ran on its caller alone (no shared slot free, or no
-        // helper in time) is one piece; otherwise the first piece is half a
+        // worker in time) is one piece; otherwise the first piece is half a
         // share and the last one about a sixteenth.
         if ( ( iterations >= 16 * participants ) && ( pieces.size() > 1 ) && ( threads.size() > 1 ) )
         {
@@ -1350,7 +1350,7 @@ TEST( NestedSpread, ARepeatedSpreadRunsItsFirstPiecesOnTheSameThreads )
 }
 
 // Spreads nested in an outer spread that has every thread of the pool inside
-// one of its pieces cannot get a helper, and they leave nothing to pile up:
+// one of its pieces cannot get another worker, and they leave nothing to pile up:
 // one ticket per thread, reused by each of its next spreads.
 TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
 {
@@ -1387,7 +1387,7 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
                 for ( auto peak{ peak_items.load( std::memory_order_relaxed ) }; ( items > peak ) && !peak_items.compare_exchange_weak( peak, items, std::memory_order_relaxed ); ) {}
             }
             // Nobody leaves before everyone is done: one that did would go
-            // looking for work, and help with the others' inner spreads.
+            // looking for work, and join the others' inner spreads.
             finished.fetch_add( 1, std::memory_order_acq_rel );
             wait_for( [ & ] { return ( finished.load( std::memory_order_acquire ) >= everyone ) || shared.load( std::memory_order_acquire ); } );
         } );
@@ -1402,9 +1402,10 @@ TEST( NestedSpread, NestedSpreadsOnASaturatedPoolLeaveOneTicketPerThread )
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION // otherwise the pool does not know that no worker is idle
 // A spread nested in an outer spread that has every thread of the pool inside
-// one of its pieces cannot get a helper and is run by its caller alone, which
-// then takes several pieces with each claim instead of one: as many pieces as
-// a share of the participants, not the five claims of every participant.
+// one of its pieces cannot get another worker and is run by its caller alone,
+// which then takes several pieces with each claim instead of one: as many
+// pieces as a share of the participants, not the five claims of every
+// participant.
 TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
 {
     shop work_shop;
@@ -1466,12 +1467,12 @@ TEST( NestedSpread, ANestedSpreadRunByItsCallerAloneClaimsFewerPieces )
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION
 
 // A spread nested in an outer spread that is narrower than the pool (here two
-// iterations, one helper) gets the idle workers that the outer one leaves:
-// the first inner spread starts, as a rule, before the outer one has its
-// helper, its pieces wait until three threads took part in it, and the other
-// outer iteration waits for that too, so its caller never gets to a second
-// piece and nobody else runs out of work: only helpers that it invites at its
-// start can make it.
+// iterations, one worker besides the caller) gets the idle workers that the
+// outer one leaves: the first inner spread starts, as a rule, before the outer
+// one has its other worker, its pieces wait until three threads took part in
+// it, and the other outer iteration waits for that too, so its caller never
+// gets to a second piece and nobody else runs out of work: only workers that it
+// invites at its start can make it.
 TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
 {
     shop work_shop;
@@ -1512,7 +1513,7 @@ TEST( NestedSpread, ANestedSpreadInsideANarrowOneGetsTheIdleWorkers )
         } );
         EXPECT_GE( first_inner .size(), wanted ) << "round " << round;
         EXPECT_GE( second_inner.size(), wanted ) << "round " << round;
-        // A spread that invited nobody at its start gets its helpers only after
+        // A spread that invited nobody at its start gets its workers only after
         // its caller gave up waiting in the first piece.
         EXPECT_FALSE( timed_out.load() ) << "a piece waited in vain for three threads, round " << round;
     }
@@ -1555,10 +1556,10 @@ TEST( NestedSpread, SpreadsOnABusyPoolDoNotLeaveTheWorkersASignalEach )
 
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && SWEATER_TEST_OVERRIDES_EVENTS
 // A worker invited to a spread wakes the next ones before it joins, so the
-// caller never waits for a helper that is still waking others. Here the one
+// caller never waits for a worker that is still waking others. Here the one
 // free worker is held up while it passes the wake on: had it joined first, the
 // caller would wait as long at the end of its spread.
-TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatIsWakingOthers )
+TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatIsWakingOthers )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
@@ -1773,12 +1774,12 @@ TEST( NestedSpread, ASpreadThatStartsWhileAnInviteIsQueuedGetsAllFreeWorkers )
 
 // A worker that was busy when a spread started takes the spread's ticket once
 // it is free. While seats are left it puts the ticket back and wakes the next
-// workers before it joins, so the caller never waits for a helper that is
+// workers before it joins, so the caller never waits for a worker that is
 // waking others. Here the one free worker is busy with a fired item when the
 // spread starts (so the spread has nobody to invite), is let go by the
 // spread's first piece, and is held up while it passes the wake on: had it
 // joined first, the caller would wait as long at the end of its spread.
-TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesOthers )
+TEST( NestedSpread, ACallerDoesNotWaitForAWorkerThatCameByTheTicketWhileItWakesOthers )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
@@ -1838,7 +1839,7 @@ TEST( NestedSpread, ACallerDoesNotWaitForAHelperThatCameByTheTicketWhileItWakesO
 // sleepers to the outer spread: it invites nobody at its start. It asks again
 // after each of its pieces, and invites once the outer spread has nothing
 // left. Counted, not timed: the wake of the pool (see propagate_spread_wake())
-// brings helpers either way.
+// brings workers either way.
 TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheIdleWorkers )
 {
     shop work_shop;
@@ -1859,7 +1860,7 @@ TEST( NestedSpread, ANestedSpreadInvitesOnlyOnceTheSpreadAroundItCannotSeatTheId
                 {
                     // On a held worker, inside a piece of the spread that holds
                     // the pool: an outer spread, with the one free worker as
-                    // its helper, and in its caller's first piece a nested one.
+                    // its other worker, and in its caller's first piece a nested one.
                     constexpr std::uint32_t    outer_iterations{ 1024 };
                     std::atomic<std::uint32_t> outer_ran       { 0     };
                     std::atomic<bool         > inner_started   { false };
@@ -2120,7 +2121,7 @@ TEST( NestedSpread, ACallerAloneOnABusyPoolClaimsFewerPieces )
 #if SWEATER_TEST_OVERRIDES_EVENTS
 // Only a pool that knows which workers sleep does this.
 #if PSI_SWEATER_EXACT_WORKER_SELECTION && ( defined( __x86_64__ ) || defined( __i386__ ) || defined( _M_X64 ) || defined( _M_IX86 ) ) && !defined( _M_ARM64EC )
-// On x86, a spread that finds the whole pool asleep wakes every helper it has
+// On x86, a spread that finds the whole pool asleep wakes every worker it has
 // a seat for itself, so that they arrive together instead of one level of
 // invites after the other.
 TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
@@ -2142,8 +2143,8 @@ TEST( NestedSpread, ASpreadOnASleepingPoolInvitesEverySeatAtOnce )
 }
 #endif // PSI_SWEATER_EXACT_WORKER_SELECTION && x86
 
-// While a worker runs, a spread invites one worker and the helpers pass the
-// wake on: here one worker is held by a fired item while the others sleep.
+// While a worker runs, a spread invites one worker and the ones that come pass
+// the wake on: here one worker is held by a fired item while the others sleep.
 TEST( NestedSpread, ASpreadInvitesOneWorkerWhileAnotherRuns )
 {
     shop work_shop;
@@ -2199,7 +2200,7 @@ TEST( NestedSpread, NumberOfItemsCountsMoreItemsThanWorkers )
     EXPECT_TRUE( settles( work_shop ) );
 }
 
-// A caller whose own pieces are done while its helpers still run theirs,
+// A caller whose own pieces are done while the other workers still run theirs,
 // each of which spreads again, runs pieces of those nested spreads instead of
 // only waiting (leapfrogging), and every leaf still runs once.
 TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
@@ -2218,21 +2219,21 @@ TEST( NestedSpread, ACallerThatWaitsRunsPiecesOfSpreadsNestedInItsOwn )
         iteration_counts  counts{ participants * inner };
         auto const        caller{ std::this_thread::get_id() };
         auto const        before{ test_events::leapfrogs };
-        std::atomic<bool> helper_began{ false };
+        std::atomic<bool> worker_began{ false };
         work_shop.spread_the_sweat( participants, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
         {
             for ( auto i{ start }; i < end; ++i )
             {
-                if ( std::this_thread::get_id() == caller ) // the caller's own pieces end as soon as a helper has taken one
+                if ( std::this_thread::get_id() == caller ) // the caller's own pieces end as soon as another worker has taken one
                 {
-                    // A caller that is quicker than the wake-up of its helpers
+                    // A caller that is quicker than the wake-up of the others
                     // runs the whole spread alone and has nothing to leapfrog
-                    // into: wait for a helper before ending the piece.
-                    wait_for( [ & ] { return helper_began.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 200 } );
+                    // into: wait for a worker before ending the piece.
+                    wait_for( [ & ] { return worker_began.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 200 } );
                     counts.ran( i * inner, ( i + 1 ) * inner );
                     continue;
                 }
-                helper_began.store( true, std::memory_order_release );
+                worker_began.store( true, std::memory_order_release );
                 work_shop.spread_the_sweat( inner, [ &, i ]( std::uint32_t const b, std::uint32_t const e ) noexcept
                 {
                     for ( auto j{ b }; j < e; ++j )

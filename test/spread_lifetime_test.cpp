@@ -266,10 +266,10 @@ TEST( SpreadLifetime, WorkersSpreadingAtEveryDepthNeverLeadToAStackThatWasLeft )
 }
 
 // A worker that spreads from inside a piece of its own spread uses a slot of
-// its own for the inner spread: the inner spread returns while a helper of the
+// its own for the inner spread: the inner spread returns while a worker of the
 // outer one is still inside a piece (here: one that waits for the inner spread
-// to return), and the outer spread stays open to helpers afterwards.
-TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheHelpersOfTheSpreadAroundIt )
+// to return), and the outer spread stays open to workers afterwards.
+TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheWorkersOfTheSpreadAroundIt )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
@@ -279,9 +279,9 @@ TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheHelpersOfTheSprea
     for ( auto round{ 0u }; ( round < scaled( 200 ) ) && ( tested < scaled( 20 ) ); ++round )
     {
         ASSERT_TRUE( settles( work_shop ) );
-        std::atomic<bool> helper_started{ false };
+        std::atomic<bool> worker_started{ false };
         std::atomic<bool> inner_done    { false };
-        std::atomic<bool> helper_waited_in_vain{ false };
+        std::atomic<bool> worker_waited_in_vain{ false };
         std::atomic<bool> done          { false };
         work_shop.fire_and_forget( [ & ]() noexcept
         {
@@ -291,31 +291,31 @@ TEST( SpreadLifetime, ANestedSpreadOfTheCallerDoesNotWaitForTheHelpersOfTheSprea
                 if ( std::this_thread::get_id() == caller )
                 {
                     if ( inner_done.load( std::memory_order_acquire ) )
-                        return; // the caller's second piece: no helper turned up
-                    if ( wait_for( [ & ] { return helper_started.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 500 } ) )
+                        return; // the caller's second piece: no other worker turned up
+                    if ( wait_for( [ & ] { return worker_started.load( std::memory_order_acquire ); }, std::chrono::milliseconds{ 500 } ) )
                         work_shop.spread_the_sweat( 64, []( std::uint32_t, std::uint32_t ) noexcept {} );
                     inner_done.store( true, std::memory_order_release );
                 }
                 else
                 {
-                    helper_started.store( true, std::memory_order_release );
+                    worker_started.store( true, std::memory_order_release );
                     if ( !wait_for( [ & ] { return inner_done.load( std::memory_order_acquire ); }, std::chrono::seconds{ 5 } ) )
-                        helper_waited_in_vain.store( true, std::memory_order_release );
+                        worker_waited_in_vain.store( true, std::memory_order_release );
                 }
             } );
             done.store( true, std::memory_order_release );
         } );
         ASSERT_TRUE( wait_for( [ & ] { return done.load( std::memory_order_acquire ); } ) ) << "round " << round;
-        ASSERT_FALSE( helper_waited_in_vain.load() ) << "the inner spread did not return while a helper of the outer one was in a piece, round " << round;
-        tested += helper_started.load();
+        ASSERT_FALSE( worker_waited_in_vain.load() ) << "the inner spread did not return while a worker of the outer one was in a piece, round " << round;
+        tested += worker_started.load();
     }
-    EXPECT_GT( tested, 0u ) << "no round had a helper in the outer spread: the test did not test what it says";
+    EXPECT_GT( tested, 0u ) << "no round had another worker in the outer spread: the test did not test what it says";
     EXPECT_TRUE( settles( work_shop ) );
 }
 
 // The number of threads is changed right after spreads returned, while what
 // they queued (a ticket, invites on their way to workers that have not woken
-// yet) may still be there and helpers may still be on their way out.
+// yet) may still be there and workers may still be on their way out.
 TEST( SpreadLifetime, ThePoolIsResizedRightAfterSpreads )
 {
     shop work_shop;
@@ -385,13 +385,13 @@ TEST( SpreadLifetime, AShopIsDestroyedWithEntriesOfReturnedSpreadsQueued )
     expect_clean( result );
 }
 
-// What the helpers of a spread wrote is the caller's to read once the spread
+// What the workers of a spread wrote is the caller's to read once the spread
 // returned, without any synchronisation of the caller's own: the results here
 // are plain memory, so that a tool that tracks what happens before what
-// (ThreadSanitizer) sees whether the spread orders every helper's last write
-// before its return - also the writes of helpers that left long before the
-// last one, and those of helpers that were done before the caller was.
-TEST( SpreadLifetime, WhatTheHelpersWroteIsTheCallersToReadOnceTheSpreadReturned )
+// (ThreadSanitizer) sees whether the spread orders every worker's last write
+// before its return - also the writes of workers that left long before the
+// last one, and those of workers that were done before the caller was.
+TEST( SpreadLifetime, WhatTheWorkersWroteIsTheCallersToReadOnceTheSpreadReturned )
 {
     shop work_shop;
     if ( worker_threads( work_shop ) < 2 )
@@ -403,14 +403,14 @@ TEST( SpreadLifetime, WhatTheHelpersWroteIsTheCallersToReadOnceTheSpreadReturned
     for ( auto round{ 0u }; round < scaled( 300 ); ++round )
     {
         std::vector<std::uint64_t> results( iterations, 0 );
-        // Odd rounds: the caller is done first and waits for the helpers.
-        // Even rounds: the helpers are done before the caller is.
-        auto const helpers_linger{ ( round % 2 ) != 0 };
+        // Odd rounds: the caller is done first and waits for the workers.
+        // Even rounds: the workers are done before the caller is.
+        auto const workers_linger{ ( round % 2 ) != 0 };
         work_shop.spread_the_sweat( iterations, [ & ]( std::uint32_t const start, std::uint32_t const end ) noexcept
         {
             for ( auto i{ start }; i < end; ++i )
                 results[ i ] = std::uint64_t{ i } + 1 + round;
-            if ( ( std::this_thread::get_id() != caller ) == helpers_linger )
+            if ( ( std::this_thread::get_id() != caller ) == workers_linger )
                 std::this_thread::sleep_for( std::chrono::microseconds{ 50 } );
         } );
         for ( std::uint32_t i{ 0 }; i < iterations; ++i )
